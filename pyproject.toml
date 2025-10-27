@@ -1,0 +1,18 @@
+[project]
+name = "base-repo"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18.1",
+    "ruff>=0.12.11",
+    "toml>=0.10.2",
+]
+
+[tool.mypy]
+ignore_missing_imports = true
+disable_error_code = "import-untyped"
