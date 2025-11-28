@@ -1,7 +1,9 @@
 #import pretty_midi
-from .note import Note
+from note import Note
 from typing import List, Tuple
-from .common.io import load_midi
+from common.io import load_midi
+from common import get_logger
+logger = get_logger(__name__)
 # Define the type for a single note event for clarity
 NoteEvent = Tuple[int, float, float, int]
 

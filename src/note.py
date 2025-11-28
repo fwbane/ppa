@@ -1,4 +1,8 @@
 from dataclasses import dataclass
+from common import get_logger
+
+logger = get_logger(__name__)
+
 
 @dataclass
 class Note:
@@ -8,16 +12,22 @@ class Note:
     end_time: float
     velocity: int
     
-    # New Fields for Visualization
-    signed_timing_error: float = 0.0  # Raw error (seconds): Positive=Late, Negative=Early
-    pitch_mismatch_error: int = 0     # Raw error (semitones)
-    error_category: str = 'neutral'   # e.g., 'very_early', 'late_3', 'missed', 'additional'
-    match_type: str = 'unaligned'     # e.g., 'matched', 'missed', 'additional'    
-    # --- Attributes for Analysis/Visualization ---
-    # These will be populated AFTER DTW alignment
-    ref_note_index: int = -1 # Index of the aligned reference note (for path tracing)
-    error_cost: float = 0.0  # The total error cost accumulated for this note (for color-coding)
-    match_type: str = 'unaligned' # e.g., 'match', 'missed', 'additional'
+    # --- Analysis Attributes (Populated by Performance.process_dtw_results) ---
+    
+    # Visualization State
+    match_type: str = 'unaligned'     # 'matched', 'missed', 'additional'
+    error_category: str = 'neutral'   # e.g., 'very_early', 'late_3', 'missed'
+    
+    # Calculated Errors
+    signed_timing_error: float = 0.0  # Seconds. Positive=Late, Negative=Early
+    pitch_mismatch_error: int = 0     # Semitones
+    error_cost: float = 0.0           # Aggregated cost for coloring/scoring
+    
+    # Linkage
+    ref_note_index: int = -1          # Index of the aligned note in the reference list
+    
+    # Positioning for Extra Notes
+    mapped_start_time: float = None   # Where this note "fits" in the reference timeline
 
     @property
     def duration(self):
