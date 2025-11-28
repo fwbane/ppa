@@ -2,6 +2,11 @@
 
 import json
 from pathlib import Path
+import pretty_midi
+
+def load_midi(path: str | Path) -> pretty_midi.PrettyMIDI:
+    pm = pretty_midi.PrettyMIDI(path)
+    return pm
 
 
 def load_json(path: str | Path) -> dict:

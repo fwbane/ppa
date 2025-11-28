@@ -1,10 +1,15 @@
 [project]
-name = "base-repo"
-version = "0.1.0"
-description = "Add your description here"
+name = "piano-practice-analyzer"
+version = "0.0.1"
+description = "Analyze my piano practice"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "flask>=3.1.2",
+    "numpy>=2.2.6",
+    "pretty-midi>=0.2.11",
+    "scipy>=1.15.3",
+]
 
 [dependency-groups]
 dev = [
