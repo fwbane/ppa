@@ -1,16 +1,19 @@
-#import pretty_midi
-from note import Note
+# import pretty_midi
 from typing import List, Tuple
-from common.io import load_midi
+
 from common import get_logger
+from common.io import load_midi
+from note import Note
+
 logger = get_logger(__name__)
 # Define the type for a single note event for clarity
 NoteEvent = Tuple[int, float, float, int]
 
+
 def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
     """
     Loads a MIDI file and extracts essential note event data for DTW analysis.
-    
+
     The output format is a list of tuples: (pitch, start_time, end_time, velocity).
 
     Args:
@@ -19,9 +22,9 @@ def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
     Returns:
         A list of NoteEvent tuples.
     """
-    
+
     print(f"Loading MIDI file: {midi_file_path}")
-    
+
     try:
         # Load the MIDI file using pretty_midi
         midi_data = load_midi(midi_file_path)
@@ -37,7 +40,7 @@ def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
         # Note: pretty_midi infers instrument type, which may not be perfect.
         if instrument.is_drum:
             continue
-            
+
         # Iterate over the notes of the current instrument
         for note in instrument.notes:
             # Extract the required features: pitch, start time, end time, velocity
@@ -46,12 +49,14 @@ def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
                     pitch=note.pitch,
                     start_time=note.start,
                     end_time=note.end,
-                    velocity=note.velocity
+                    velocity=note.velocity,
                 )
             )
 
-    note_events.sort(key=lambda x: x.start_time) # Sort by start_time (index 1)
-    
+    note_events.sort(
+        key=lambda x: x.start_time
+    )  # Sort by start_time (index 1)
+
     print(f"Successfully extracted {len(note_events)} note events.")
-    
+
     return note_events
