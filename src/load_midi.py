@@ -1,9 +1,9 @@
 # import pretty_midi
 from typing import List, Tuple
 
-from common import get_logger
-from common.io import load_midi
-from note import Note
+from .common import get_logger
+from .common.io import load_midi
+from .note import Note
 
 logger = get_logger(__name__)
 # Define the type for a single note event for clarity
@@ -60,3 +60,15 @@ def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
     print(f"Successfully extracted {len(note_events)} note events.")
 
     return note_events
+
+def create_pitch_vector(midi_notes: List[Note]) -> str:
+    """
+    Creates the pitch sequence vector (V_R) for fast subsequence scanning.
+    
+    Returns:
+        A comma-separated string of pitches (e.g., "60,62,64,65").
+    """
+    if not midi_notes:
+        return ""
+    pitches = [str(note.pitch) for note in midi_notes]
+    return ",".join(pitches)

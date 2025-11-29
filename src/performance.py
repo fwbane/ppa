@@ -2,10 +2,10 @@ from typing import Dict, List
 
 import numpy as np
 
-from common import get_logger
-from dtw import calculate_midi_dtw_score
-from load_midi import load_midi_notes
-from note import Note
+from .common import get_logger
+from .dtw import calculate_midi_dtw_score
+from .load_midi import load_midi_notes
+from .note import Note
 from typing import Dict, List, Tuple
 
 logger = get_logger(__name__)

@@ -2,8 +2,8 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 
-from common import get_logger
-from note import Note
+from .common import get_logger
+from .note import Note
 
 logger = get_logger(__name__)
 

@@ -6,8 +6,8 @@ from typing import Dict
 
 import numpy as np
 
-from common import get_logger
-from performance import Performance
+from .common import get_logger
+from .performance import Performance
 
 logger = get_logger(__name__)
 
