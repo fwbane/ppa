@@ -85,7 +85,8 @@ def print_summary(analysis: Performance) -> None:
         )
 
     print("Min, Max, Mean and STD of Errors")
-    print(f"  Min: {np.min([n.error_cost for n in analysis.reference_notes])}")
+    # Get second minimum since first note is always 0 lolz
+    print(f"  Min: {np.partition([n.error_cost for n in analysis.reference_notes], 1)[1]}") 
     print(f"  Max: {np.max([n.error_cost for n in analysis.reference_notes])}")
     print(
         f"  Mean: {np.mean([n.error_cost for n in analysis.reference_notes])}"
