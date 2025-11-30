@@ -1,8 +1,13 @@
 import sqlite3
 import json
 from typing import List, Dict, Optional, Tuple, Any
+from .common import get_logger
+from .load_midi import load_midi_notes, create_pitch_vector
+import os
 
+logger = get_logger(__name__)
 DB_PATH = './data/reference_library.db'
+TEST_DB_PATH = './data/reference_library_test.db'
 REF_TABLE = 'reference_midis'
 SESSION_TABLE = 'practice_sessions'
 
@@ -48,18 +53,21 @@ def init_db(db_path: str = DB_PATH):
 # --- Reference MIDI Functions (Already updated, retaining here for completeness) ---
 
 def add_reference_midi(
-    title: str, 
-    composer: str, 
-    performer: str, 
     filepath: str, 
-    note_count: int, 
-    feature_vector: str, 
+    title: str = "Unknown", 
+    composer: str = "Unknown", 
+    performer: str = "Unknown", 
     db_path: str = DB_PATH
 ) -> Optional[int]:
     """
     Adds a new reference MIDI or returns the ID of the existing one.
     """
     conn = None
+    if title == "Unknown":
+        title = os.path.basename(filepath)
+    note_events = load_midi_notes(filepath)
+    feature_vector = create_pitch_vector(note_events)
+    note_count = len(note_events)
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
@@ -70,22 +78,31 @@ def add_reference_midi(
         
         if existing_id:
             existing_id = existing_id[0]
-            print(f"File '{filepath}' already exists in DB. Reusing ID: {existing_id}.")
+            logger.info(f"File '{filepath}' already exists in DB. Reusing ID: {existing_id}.")
             return existing_id
 
         # Insert New Entry
+        # Convert "Unknown" values to None (NULL) for database insertion
+        values = (
+            title if title != "Unknown" else None,
+            composer if composer != "Unknown" else None,
+            performer if performer != "Unknown" else None,
+            filepath if filepath != "Unknown" else None,
+            note_count if note_count != "Unknown" else None,
+            feature_vector if feature_vector != "Unknown" else None
+        )
         cursor.execute(f"""
             INSERT INTO {REF_TABLE} (title, composer, performer, filename, note_count, feature_vector)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, (title, composer, performer, filepath, note_count, feature_vector))
+        """, values)
         
         conn.commit()
         new_id = cursor.lastrowid
-        print(f"Added new reference '{title}'. New ID: {new_id}")
+        logger.info(f"Added new reference '{title}'. New ID: {new_id}")
         return new_id
         
     except sqlite3.Error as e:
-        print(f"Error processing reference: {e}")
+        logger.info(f"Error processing reference: {e}")
         return None
     finally:
         if conn:
@@ -107,13 +124,11 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
         
         for row in rows:
             ref_data = dict(zip(cols, row))
-            if ref_data['feature_vector']:
-                ref_data['feature_vector'] = [int(p) for p in ref_data['feature_vector'].split(',')]
             references.append(ref_data)
             
         return references
     except sqlite3.Error as e:
-        print(f"Error retrieving references: {e}")
+        logger.info(f"Error retrieving references: {e}")
         return []
     finally:
         if conn:
