@@ -1,4 +1,4 @@
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import numpy as np
 
@@ -6,7 +6,6 @@ from .common import get_logger
 from .dtw import calculate_midi_dtw_score
 from .load_midi import load_midi_notes
 from .note import Note
-from typing import Dict, List, Tuple
 
 logger = get_logger(__name__)
 
@@ -27,14 +26,45 @@ class Performance:
     
     LOCAL_PRED_WINDOW = 5
 
-    def __init__(self, reference_path: str, performance_path: str) -> None:
-        self.reference_notes: List[Note] = load_midi_notes(reference_path)
-        self.performance_notes: List[Note] = load_midi_notes(performance_path)
+    def __init__(self, reference_path: str = None, performance_path: str = None, 
+                 reference_notes: List[Note] = None, performance_notes: List[Note] = None) -> None:
+        """
+        Initialize Performance with either file paths or Note lists.
+        
+        Args:
+            reference_path: Path to reference MIDI file (if not using reference_notes)
+            performance_path: Path to performance MIDI file (if not using performance_notes)
+            reference_notes: List of Note objects for reference (if not using reference_path)
+            performance_notes: List of Note objects for performance (if not using performance_path)
+        """
+        if reference_notes is not None:
+            self.reference_notes: List[Note] = reference_notes
+        elif reference_path is not None:
+            self.reference_notes: List[Note] = load_midi_notes(reference_path)
+        else:
+            raise ValueError("Must provide either reference_path or reference_notes")
+            
+        if performance_notes is not None:
+            self.performance_notes: List[Note] = performance_notes
+        elif performance_path is not None:
+            self.performance_notes: List[Note] = load_midi_notes(performance_path)
+        else:
+            raise ValueError("Must provide either performance_path or performance_notes")
+            
         self.alignment_score: float = 0.0
         self.alignment_path: np.ndarray = None
         self.weights: Dict[str, float] = {}
 
-    def run_dtw_analysis(self, weights: Dict = None) -> None: 
+    def run_dtw_analysis(self, weights: Dict = None, sakoe_chiba_band: float = None) -> None: 
+        """
+        Run DTW analysis on the performance against the reference.
+        
+        Args:
+            weights: Optional dictionary of feature weights for DTW
+            sakoe_chiba_band: Optional Sakoe-Chiba band width as fraction of sequence length.
+                            If None, defaults to 15% of max sequence length.
+                            Constrains warping path to stay within diagonal band.
+        """
         self.weights = (
             weights
             if weights is not None
@@ -47,13 +77,20 @@ class Performance:
             }
         )
 
+        # Calculate default Sakoe-Chiba band if not provided (10-20% of sequence length)
+        if sakoe_chiba_band is None:
+            # Default to 15% of sequence length
+            sakoe_chiba_band = 0.15
+
         # Run DTW
         self.alignment_score, self.alignment_path = calculate_midi_dtw_score(
-            self.reference_notes, self.performance_notes, self.weights
+            self.reference_notes, self.performance_notes, self.weights,
+            sakoe_chiba_band=sakoe_chiba_band
         )
 
         # Post-process for visualization
         self.process_dtw_results()
+        
     def _get_local_tempo_ratio(self, matched_notes: List[Tuple[Note, Note]], current_index: int) -> float:
         """
         Calculates the average duration ratio (Perf/Ref) of the last K matched notes.
@@ -119,7 +156,7 @@ class Performance:
         for i, ref_note in enumerate(self.reference_notes):
             if i in ref_to_perf:
                 # --- Matched Note ---
-                j = ref_to_perf[i]
+                j = ref_to_perf[i] 
                 perf_note = self.performance_notes[j]
                 
                 # Tagging
@@ -183,10 +220,20 @@ class Performance:
         
             if 42 < i < 48 or i == 2:
                 logger.info(
-                    f"""\ni = {i}\n{ref_note}\n{T_expected_start}, {T_expected_start + D_expected}\n{perf_note}"""
+                    "\ni = %s\n%s\n%s, %s\n%s",
+                    i,
+                    ref_note,
+                    T_expected_start,
+                    T_expected_start + D_expected,
+                    perf_note
                 )
             else:
-                logger.info(f"\ni = {i}\n{T_expected_start}, {T_expected_start + D_expected}")
+                logger.info(
+                    "\ni = %s\n%s, %s",
+                    i,
+                    T_expected_start,
+                    T_expected_start + D_expected
+                )
 
         # Re-tag Additional Notes (Requires an inverse map, which is complex without interpolation)
         # Note: If we remove global interpolation, mapping "additional" notes back to the score 

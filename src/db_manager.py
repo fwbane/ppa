@@ -1,6 +1,6 @@
 import sqlite3
 import json
-from typing import List, Dict, Optional, Tuple, Any
+from typing import List, Dict, Optional, Any
 from .common import get_logger
 from .load_midi import load_midi_notes, create_pitch_vector
 import os
@@ -78,7 +78,7 @@ def add_reference_midi(
         
         if existing_id:
             existing_id = existing_id[0]
-            logger.info(f"File '{filepath}' already exists in DB. Reusing ID: {existing_id}.")
+            #logger.info(f"File '{filepath}' already exists in DB. Reusing ID: {existing_id}.")
             return existing_id
 
         # Insert New Entry
@@ -98,11 +98,11 @@ def add_reference_midi(
         
         conn.commit()
         new_id = cursor.lastrowid
-        logger.info(f"Added new reference '{title}'. New ID: {new_id}")
+        logger.info("Added new reference '%s'. New ID: %s", title, new_id)
         return new_id
         
     except sqlite3.Error as e:
-        logger.info(f"Error processing reference: {e}")
+        logger.info("Error processing reference: %s", e)
         return None
     finally:
         if conn:
@@ -128,7 +128,7 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
             
         return references
     except sqlite3.Error as e:
-        logger.info(f"Error retrieving references: {e}")
+        logger.info("Error retrieving references: %s", e)
         return []
     finally:
         if conn:
@@ -181,13 +181,13 @@ def get_session_by_id(session_id: int, db_path: str = DB_PATH) -> Optional[Dict]
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
         
-        cursor.execute(f"SELECT timestamp, filename, duration, spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,))
+        cursor.execute(f"SELECT id, timestamp, filename, duration, spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,))
         row = cursor.fetchone()
         
         if not row:
             return None
         
-        cols = ['timestamp', 'filename', 'duration', 'spans_data']
+        cols = ['id', 'timestamp', 'filename', 'duration', 'spans_data']
         session_data = dict(zip(cols, row))
         
         # Convert the JSON string back into a Python list/dict structure
@@ -200,6 +200,47 @@ def get_session_by_id(session_id: int, db_path: str = DB_PATH) -> Optional[Dict]
     except sqlite3.Error as e:
         print(f"Error retrieving session: {e}")
         return None
+    finally:
+        if conn:
+            conn.close()
+
+def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
+    """
+    Retrieves all practice sessions from the database.
+    Returns a list of sessions with basic info for listing purposes.
+    """
+    conn = None
+    sessions = []
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute(f"SELECT id, timestamp, filename, duration FROM {SESSION_TABLE} ORDER BY timestamp DESC")
+        rows = cursor.fetchall()
+        
+        cols = ['id', 'timestamp', 'filename', 'duration']
+        
+        for row in rows:
+            session_data = dict(zip(cols, row))
+            # Extract title from filename (basename without extension)
+            filename = session_data['filename']
+            title = os.path.basename(filename)
+            if title.endswith('.mid') or title.endswith('.midi'):
+                title = title[:-4]
+            
+            # Format for frontend
+            session_info = {
+                'id': f"sess-{session_data['id']}",  # Frontend expects string IDs like 'sess-101'
+                'title': title,
+                'date': session_data['timestamp'].split('T')[0] if 'T' in session_data['timestamp'] else session_data['timestamp'][:10],
+                'status': 'Analyzed',  # Default status
+            }
+            sessions.append(session_info)
+            
+        return sessions
+    except sqlite3.Error as e:
+        logger.info("Error retrieving sessions: %s", e)
+        return []
     finally:
         if conn:
             conn.close()

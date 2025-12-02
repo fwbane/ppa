@@ -6,11 +6,9 @@ from .common.io import load_midi
 from .note import Note
 
 logger = get_logger(__name__)
-# Define the type for a single note event for clarity
-NoteEvent = Tuple[int, float, float, int]
 
 
-def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
+def load_midi_notes(midi_file_path: str) -> List[Note]:
     """
     Loads a MIDI file and extracts essential note event data for DTW analysis.
 
@@ -20,7 +18,7 @@ def load_midi_notes(midi_file_path: str) -> List[NoteEvent]:
         midi_file_path: The full path to the MIDI file.
 
     Returns:
-        A list of NoteEvent tuples.
+        A list of Note objects.
     """
 
     print(f"Loading MIDI file: {midi_file_path}")

@@ -55,7 +55,7 @@ def create_mock_notes(pitches: List[int], start_time_offset: float = 0.0) -> Lis
 
 
 def create_pitch_vector_mock(midi_notes: List[Note]) -> str:
-    # ... (function body remains the same) ...
+    """Mock implementation of the feature extraction from load_midi.py"""
     if not midi_notes:
         return ""
     pitches = [str(note.pitch) for note in midi_notes]
@@ -67,8 +67,8 @@ def prepare_reference_library(ref_dir: str, db_path = TEST_DB_PATH) -> None:
     """Adds all references from a directory (or dummy data) to the DB."""
     
     
-    if os.path.exists(db_path) and db_path == TEST_DB_PATH:
-        os.remove(db_path)
+    # if os.path.exists(db_path) and db_path == TEST_DB_PATH:
+    #     os.remove(db_path)
     init_db(db_path)
     print("--- ⚙️ Database Initialized ---")
 

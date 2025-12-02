@@ -11,6 +11,7 @@ PITCH_TOLERANCE_THRESHOLD = 0.85  # Average pitch deviation allowed per note (fo
 L1_WEIGHT = 0.3                   # Weight for L1 distance in combined score (0.0-1.0)
 EXACT_MATCH_WEIGHT = 0.7          # Weight for exact match ratio in combined score (0.0-1.0)
 COMBINED_SCORE_THRESHOLD = 0.55   # Minimum combined score to accept a match (0.0-1.0)
+SILENCE_TIME_THRESHOLD = 0.09      # Minimum time gap (seconds) to consider as silence boundary
 # --------------------------------------------------------------------------
 
 def _scan_single_reference(
@@ -277,15 +278,499 @@ def _scan_single_reference_sequential(
 
     return ref_id, matches
 
+def generate_candidate_refinements(
+    start_idx: int,
+    end_idx: int,
+    performance_notes: List[Note],
+    max_expansion_factor: float = 2.5,
+    reference_pitches: List[int] = None
+) -> List[Tuple[int, int]]:
+    """
+    Generates multiple candidate refinements for a given span by trying different
+    expansion strategies.
+    
+    Args:
+        start_idx: Original start index of the span
+        end_idx: Original end index of the span
+        performance_notes: Full list of performance notes
+        max_expansion_factor: Maximum expansion factor (e.g., 2.5 = 2.5x original length)
+        
+    Returns:
+        List of candidate (start_idx, end_idx) tuples
+    """
+    if not performance_notes:
+        return [(start_idx, end_idx)]
+    
+    perf_len = len(performance_notes)
+    original_length = end_idx - start_idx + 1
+    max_length = int(original_length * max_expansion_factor)
+    
+    candidates = []
+    
+    # Candidate 1: Original span (no expansion)
+    candidates.append((start_idx, end_idx))
+    
+    # Helper function to check if expanded region matches reference pitch pattern
+    def check_pitch_match(expanded_start: int, expanded_end: int, 
+                         reference_pitches: List[int] = None) -> bool:
+        """
+        Quick pitch matching check to ensure expanded region still matches reference.
+        Returns True if pitch pattern is reasonable, False otherwise.
+        """
+        if reference_pitches is None or len(reference_pitches) == 0:
+            return True  # No reference to check against
+        
+        expanded_notes = performance_notes[expanded_start:expanded_end + 1]
+        if len(expanded_notes) == 0:
+            return False
+        
+        expanded_pitches = [n.pitch for n in expanded_notes]
+        
+        # Check if any of the expanded pitches match the reference pattern
+        # Simple heuristic: at least 30% of expanded pitches should match reference pitches
+        matching_pitches = sum(1 for p in expanded_pitches if p in reference_pitches)
+        match_ratio = matching_pitches / len(expanded_pitches) if expanded_pitches else 0
+        
+        return match_ratio >= 0.3
+    
+    # Helper function to expand backward until silence
+    def expand_backward_until_silence(start: int, reference_pitches: List[int] = None) -> int:
+        refined_start = start
+        while refined_start > 0:
+            prev_note_end = performance_notes[refined_start - 1].end_time
+            current_note_start = performance_notes[refined_start].start_time
+            time_gap = current_note_start - prev_note_end
+            if time_gap > SILENCE_TIME_THRESHOLD:
+                break
+            
+            # Check expansion limit
+            candidate_start = refined_start - 1
+            if (end_idx - candidate_start + 1) > max_length:
+                break
+            
+            # Check pitch matching if reference provided
+            if reference_pitches is not None:
+                if not check_pitch_match(candidate_start, end_idx, reference_pitches):
+                    break  # Stop expanding if pitch match degrades
+            
+            refined_start = candidate_start
+        return refined_start
+    
+    # Helper function to expand forward until silence
+    def expand_forward_until_silence(end: int, reference_pitches: List[int] = None) -> int:
+        refined_end = end
+        while refined_end < perf_len - 1:
+            current_note_end = performance_notes[refined_end].end_time
+            next_note_start = performance_notes[refined_end + 1].start_time
+            time_gap = next_note_start - current_note_end
+            if time_gap > SILENCE_TIME_THRESHOLD:
+                break
+            
+            # Check expansion limit
+            candidate_end = refined_end + 1
+            if (candidate_end - start_idx + 1) > max_length:
+                break
+            
+            # Check pitch matching if reference provided
+            if reference_pitches is not None:
+                if not check_pitch_match(start_idx, candidate_end, reference_pitches):
+                    break  # Stop expanding if pitch match degrades
+            
+            refined_end = candidate_end
+        return refined_end
+    
+    # Candidate 2: Expand backward only until silence
+    back_start = expand_backward_until_silence(start_idx, reference_pitches)
+    if back_start < start_idx:
+        candidates.append((back_start, end_idx))
+    
+    # Candidate 3: Expand forward only until silence
+    forward_end = expand_forward_until_silence(end_idx, reference_pitches)
+    if forward_end > end_idx:
+        candidates.append((start_idx, forward_end))
+    
+    # Candidate 4: Expand both until silence (current approach)
+    both_start = expand_backward_until_silence(start_idx, reference_pitches)
+    both_end = expand_forward_until_silence(end_idx, reference_pitches)
+    if both_start < start_idx or both_end > end_idx:
+        candidates.append((both_start, both_end))
+    
+    # Candidate 5-7: Limited expansions (1.2x, 1.5x, 2.0x of original length)
+    for factor in [1.2, 1.5, 2.0]:
+        target_length = int(original_length * factor)
+        expansion = target_length - original_length
+        half_expansion = expansion // 2
+        
+        limited_start = max(0, start_idx - half_expansion)
+        limited_end = min(perf_len - 1, end_idx + half_expansion)
+        
+        # Only add if different from original
+        if limited_start < start_idx or limited_end > end_idx:
+            candidates.append((limited_start, limited_end))
+    
+    # Remove duplicates while preserving order
+    seen = set()
+    unique_candidates = []
+    for candidate in candidates:
+        if candidate not in seen:
+            seen.add(candidate)
+            unique_candidates.append(candidate)
+    
+    return unique_candidates
+
+
+def refine_span_progressively_with_dtw(
+    start_idx: int,
+    end_idx: int,
+    performance_notes: List[Note],
+    reference_notes: List[Note],
+    dtw_weights: Dict[str, float],
+    max_expansion_factor: float = 2.5
+) -> Tuple[int, int]:
+    """
+    Progressively expands a span using DTW quality as stopping criterion.
+    Expands in small steps and stops when DTW score degrades.
+    
+    Args:
+        start_idx: Original start index
+        end_idx: Original end index
+        performance_notes: Full list of performance notes
+        reference_notes: Full reference notes
+        dtw_weights: DTW weights dictionary
+        max_expansion_factor: Maximum expansion factor
+        
+    Returns:
+        Best (start_idx, end_idx) tuple based on DTW quality
+    """
+    from .dtw import calculate_midi_dtw_score
+    
+    perf_len = len(performance_notes)
+    original_length = end_idx - start_idx + 1
+    max_length = int(original_length * max_expansion_factor)
+    
+    # Start with original span
+    best_start = start_idx
+    best_end = end_idx
+    best_score = None
+    
+    # Evaluate original span
+    original_perf_notes = performance_notes[start_idx:end_idx + 1]
+    if original_perf_notes:
+        try:
+            dtw_score, _ = calculate_midi_dtw_score(
+                reference_notes, original_perf_notes, dtw_weights
+            )
+            normalized_score = dtw_score / len(original_perf_notes) if len(original_perf_notes) > 0 else dtw_score
+            best_score = normalized_score
+        except (ValueError, IndexError, AttributeError):
+            pass
+    
+    if best_score is None:
+        return (start_idx, end_idx)
+    
+    # Progressive backward expansion
+    current_start = start_idx
+    while current_start > 0:
+        # Check expansion limit
+        if (end_idx - current_start + 1) > max_length:
+            break
+        
+        # Check silence boundary
+        if current_start > 0:
+            prev_note_end = performance_notes[current_start - 1].end_time
+            current_note_start = performance_notes[current_start].start_time
+            if (current_note_start - prev_note_end) > SILENCE_TIME_THRESHOLD:
+                break
+        
+        # Try expanding one note backward
+        candidate_start = current_start - 1
+        candidate_perf_notes = performance_notes[candidate_start:end_idx + 1]
+        
+        if not candidate_perf_notes:
+            break
+        
+        try:
+            dtw_score, _ = calculate_midi_dtw_score(
+                reference_notes, candidate_perf_notes, dtw_weights
+            )
+            normalized_score = dtw_score / len(candidate_perf_notes) if len(candidate_perf_notes) > 0 else dtw_score
+            
+            # If score improved or stayed similar (within 5% tolerance), accept expansion
+            if normalized_score <= best_score * 1.05:
+                best_score = normalized_score
+                best_start = candidate_start
+                current_start = candidate_start
+            else:
+                # Score degraded, stop expanding backward
+                break
+        except (ValueError, IndexError, AttributeError):
+            break
+    
+    # Progressive forward expansion
+    current_end = end_idx
+    while current_end < perf_len - 1:
+        # Check expansion limit
+        if (current_end - best_start + 1) > max_length:
+            break
+        
+        # Check silence boundary
+        if current_end < perf_len - 1:
+            current_note_end = performance_notes[current_end].end_time
+            next_note_start = performance_notes[current_end + 1].start_time
+            if (next_note_start - current_note_end) > SILENCE_TIME_THRESHOLD:
+                break
+        
+        # Try expanding one note forward
+        candidate_end = current_end + 1
+        candidate_perf_notes = performance_notes[best_start:candidate_end + 1]
+        
+        if not candidate_perf_notes:
+            break
+        
+        try:
+            dtw_score, _ = calculate_midi_dtw_score(
+                reference_notes, candidate_perf_notes, dtw_weights
+            )
+            normalized_score = dtw_score / len(candidate_perf_notes) if len(candidate_perf_notes) > 0 else dtw_score
+            
+            # If score improved or stayed similar (within 5% tolerance), accept expansion
+            if normalized_score <= best_score * 1.05:
+                best_score = normalized_score
+                best_end = candidate_end
+                current_end = candidate_end
+            else:
+                # Score degraded, stop expanding forward
+                break
+        except (ValueError, IndexError, AttributeError):
+            break
+    
+    return (best_start, best_end)
+
+
+def refine_spans_with_dtw_selection(
+    spans: List[Tuple[int, int]],
+    performance_notes: List[Note],
+    reference_notes: List[Note],
+    dtw_weights: Dict[str, float] = None,
+    use_progressive_expansion: bool = True
+) -> List[Tuple[int, int]]:
+    """
+    Refines detected spans by generating multiple candidate refinements and selecting
+    the one with the lowest DTW error against the full reference.
+    
+    Args:
+        spans: List of (start_idx, end_idx) tuples representing detected spans
+        performance_notes: Full list of performance notes
+        reference_notes: Full reference notes to align against
+        dtw_weights: Optional DTW weights dictionary
+        use_progressive_expansion: If True, use progressive expansion with DTW quality checks.
+                                  If False, generate all candidates upfront and select best.
+        
+    Returns:
+        List of refined (start_idx, end_idx) tuples with best candidates selected
+    """
+    from .dtw import calculate_midi_dtw_score
+    
+    if not spans or not performance_notes or not reference_notes:
+        return spans
+    
+    if dtw_weights is None:
+        dtw_weights = {
+            "pitch_mismatch": 5.0,
+            "timing_mismatch": 1.0,
+            "duration_mismatch": 0.5,
+            "velocity_mismatch": 0.1,
+            "gap_penalty": 20.0,
+        }
+    
+    refined_spans = []
+    perf_len = len(performance_notes)
+    reference_pitches = [n.pitch for n in reference_notes] if reference_notes else None
+    
+    for start_idx, end_idx in spans:
+        # Validate indices
+        if start_idx < 0 or end_idx >= perf_len or start_idx > end_idx:
+            continue
+        
+        if use_progressive_expansion:
+            # Use progressive expansion with DTW quality checks
+            best_candidate = refine_span_progressively_with_dtw(
+                start_idx, end_idx, performance_notes, reference_notes,
+                dtw_weights, max_expansion_factor=2.5
+            )
+            refined_spans.append(best_candidate)
+            logger.debug("Progressive expansion selected %s for span (%d, %d)", 
+                        best_candidate, start_idx, end_idx)
+        else:
+            # Original approach: generate all candidates and select best
+            candidates = generate_candidate_refinements(
+                start_idx, end_idx, performance_notes,
+                reference_pitches=reference_pitches
+            )
+            
+            if not candidates:
+                refined_spans.append((start_idx, end_idx))
+                continue
+            
+            # Evaluate each candidate with DTW
+            best_candidate = None
+            best_score = float('inf')
+            
+            for cand_start, cand_end in candidates:
+                # Validate candidate indices
+                if cand_start < 0 or cand_end >= perf_len or cand_start > cand_end:
+                    continue
+                
+                # Extract performance notes for this candidate
+                candidate_perf_notes = performance_notes[cand_start:cand_end + 1]
+                
+                if not candidate_perf_notes:
+                    continue
+                
+                # Run DTW against full reference
+                try:
+                    dtw_score, _ = calculate_midi_dtw_score(
+                        reference_notes,
+                        candidate_perf_notes,
+                        dtw_weights
+                    )
+                    
+                    # Normalize score by candidate length to avoid bias toward longer spans
+                    # (longer spans might have higher absolute scores but better per-note alignment)
+                    normalized_score = dtw_score / len(candidate_perf_notes) if len(candidate_perf_notes) > 0 else dtw_score
+                    
+                    if normalized_score < best_score:
+                        best_score = normalized_score
+                        best_candidate = (cand_start, cand_end)
+                        
+                except (ValueError, IndexError, AttributeError) as e:
+                    logger.warning("DTW evaluation failed for candidate (%d, %d): %s", cand_start, cand_end, e)
+                    continue
+            
+            # Use best candidate, or fall back to original if all failed
+            if best_candidate is not None:
+                refined_spans.append(best_candidate)
+                logger.debug("Selected candidate %s with score %.2f for span (%d, %d)", 
+                            best_candidate, best_score, start_idx, end_idx)
+            else:
+                refined_spans.append((start_idx, end_idx))
+                logger.warning("All candidates failed for span (%d, %d), using original", start_idx, end_idx)
+    
+    return refined_spans
+
+
+def refine_spans_with_silence(
+    spans: List[Tuple[int, int]], 
+    performance_notes: List[Note]
+) -> List[Tuple[int, int]]:
+    """
+    Refines detected spans by expanding them backward and forward until silence boundaries.
+    
+    For each span, expands the boundaries until encountering a time gap that exceeds
+    SILENCE_TIME_THRESHOLD, indicating a silence boundary.
+    
+    Args:
+        spans: List of (start_idx, end_idx) tuples representing detected spans
+        performance_notes: Full list of performance notes with timing information
+        
+    Returns:
+        List of refined (start_idx, end_idx) tuples with expanded boundaries
+    """
+    if not spans or not performance_notes:
+        return spans
+    
+    refined_spans = []
+    perf_len = len(performance_notes) # TODO: do not use this to bound search space, instead use next start index (need to sort the spans!)
+    
+    for start_idx, end_idx in spans:
+        # Validate indices
+        if start_idx < 0 or end_idx >= perf_len or start_idx > end_idx:
+            continue
+        
+        refined_start = start_idx
+        refined_end = end_idx
+        
+        # Expand backward: check time gap between previous note and current span start
+        while refined_start > 0:
+            prev_note_end = performance_notes[refined_start - 1].end_time
+            current_note_start = performance_notes[refined_start].start_time
+            time_gap = current_note_start - prev_note_end
+            
+            if time_gap > SILENCE_TIME_THRESHOLD:
+                # Found silence boundary, stop expanding backward
+                break
+            else:
+                # No silence, expand backward
+                refined_start -= 1
+        
+        # Expand forward: check time gap between current span end and next note
+        # TODO: do not use perf_len to bound search space, instead use next end index (need to sort the spans!)
+        while refined_end < perf_len - 1:
+            current_note_end = performance_notes[refined_end].end_time
+            next_note_start = performance_notes[refined_end + 1].start_time
+            time_gap = next_note_start - current_note_end
+            
+            if time_gap > SILENCE_TIME_THRESHOLD:
+                # Found silence boundary, stop expanding forward
+                break
+            else:
+                # No silence, expand forward
+                refined_end += 1
+        
+        refined_spans.append((refined_start, refined_end))
+    
+    return refined_spans
+
+def analyze_unclassified_spans(
+    all_spans: Dict[int, List[Tuple[int, int]]], 
+    performance_notes: List[Note], 
+    reference_library: List[Dict]
+) -> Dict[int, List[Tuple[int, int]]]:
+    """
+    Analyzes unclassified spans (gaps between detected spans) to find partial matches.
+    
+    This is a placeholder for future implementation. Will analyze the performance regions
+    that are not yet classified as matches to find partial matches using a different
+    algorithm (e.g., more lenient thresholds, DTW, or histogram matching).
+    
+    Args:
+        all_spans: Dictionary mapping ref_id to list of detected spans (start_idx, end_idx)
+        performance_notes: Full list of performance notes
+        reference_library: List of reference dictionaries with 'id' and 'feature_vector'
+        
+    Returns:
+        Dictionary mapping ref_id to list of additional partial match spans
+    """
+    # TODO: Implement partial match analysis for unclassified spans
+    # Strategy:
+    # 1. Identify gaps between classified spans
+    # 2. For each gap, try matching against all references using a more lenient algorithm
+    # 3. Return additional partial matches found in unclassified regions
+    return {}
+
 def scan_performance(
     performance_notes: List[Note], 
     reference_library: List[Dict], 
-    max_workers: int = MAX_WORKERS
+    max_workers: int = MAX_WORKERS,
+    use_dtw_refinement: bool = True,
+    dtw_weights: Dict[str, float] = None,
+    use_progressive_expansion: bool = True
 ) -> Dict[int, List[Tuple[int, int]]]:
     """
     Scans a long performance against all references using multi-processing
     for parallel execution.
+    
+    Args:
+        performance_notes: Full list of performance notes
+        reference_library: List of reference dictionaries with 'id', 'feature_vector', and 'filename'
+        max_workers: Maximum number of parallel workers
+        use_dtw_refinement: If True, use DTW-based candidate selection for refinement
+        dtw_weights: Optional DTW weights dictionary for refinement
+    
+    Returns:
+        Dictionary mapping ref_id to list of refined (start_idx, end_idx) spans
     """
+    from .load_midi import load_midi_notes
     
     # 1. Prepare Performance Feature Vector (V_P)
     V_P = np.array([n.pitch for n in performance_notes])
@@ -314,7 +799,45 @@ def scan_performance(
             try:
                 ref_id, spans = future.result()
                 all_spans[ref_id] = spans
-            except Exception as exc:
-                print(f"Reference ID {futures[future]} generated an exception: {exc}")
-                
-    return all_spans
+            except (ValueError, IndexError, RuntimeError) as exc:
+                ref_id = futures.get(future, "unknown")
+                logger.warning("Reference ID %s generated an exception: %s", ref_id, exc)
+    
+    # Stage 2: Refine spans
+    if use_dtw_refinement:
+        print("Refining detected spans with DTW-based candidate selection...")
+        refined_spans_dict = {}
+        for ref_id, spans in all_spans.items():
+            if spans:
+                # Find the reference data to load reference notes
+                ref_data = next((r for r in reference_library if r['id'] == ref_id), None)
+                if ref_data and ref_data.get('filename'):
+                    try:
+                        reference_notes = load_midi_notes(ref_data['filename'])
+                        refined_spans = refine_spans_with_dtw_selection(
+                            spans, performance_notes, reference_notes, dtw_weights,
+                            use_progressive_expansion=use_progressive_expansion
+                        )
+                        refined_spans_dict[ref_id] = refined_spans
+                    except (ValueError, IOError, OSError) as e:
+                        logger.warning("Failed to refine spans for ref_id %d with DTW: %s", ref_id, e)
+                        # Fall back to silence-based refinement
+                        refined_spans = refine_spans_with_silence(spans, performance_notes)
+                        refined_spans_dict[ref_id] = refined_spans
+                else:
+                    # No reference file available, use silence-based refinement
+                    refined_spans = refine_spans_with_silence(spans, performance_notes)
+                    refined_spans_dict[ref_id] = refined_spans
+            else:
+                refined_spans_dict[ref_id] = spans
+    else:
+        print("Refining detected spans with silence boundary expansion...")
+        refined_spans_dict = {}
+        for ref_id, spans in all_spans.items():
+            if spans:
+                refined_spans = refine_spans_with_silence(spans, performance_notes)
+                refined_spans_dict[ref_id] = refined_spans
+            else:
+                refined_spans_dict[ref_id] = spans
+    
+    return refined_spans_dict

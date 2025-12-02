@@ -6,6 +6,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "flask>=3.1.2",
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "python-multipart>=0.0.6",
     "numpy>=2.2.6",
     "pretty-midi>=0.2.11",
     "scipy>=1.15.3",
@@ -16,6 +19,7 @@ dev = [
     "mypy>=1.18.1",
     "ruff>=0.12.11",
     "toml>=0.10.2",
+    "pytest>=8.3.0",
 ]
 
 [tool.mypy]
