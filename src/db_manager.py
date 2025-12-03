@@ -1,8 +1,8 @@
 import sqlite3
 import json
 from typing import List, Dict, Optional, Any
-from .common import get_logger
-from .load_midi import load_midi_notes, create_pitch_vector
+from src.common import get_logger
+from src.load_midi import load_midi_notes, create_pitch_vector
 import os
 
 logger = get_logger(__name__)

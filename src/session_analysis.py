@@ -425,11 +425,12 @@ def refine_span_progressively_with_dtw(
     performance_notes: List[Note],
     reference_notes: List[Note],
     dtw_weights: Dict[str, float],
-    max_expansion_factor: float = 2.5
+    max_expansion_factor: float = 2.5,
+    contraction_steps: int = 5
 ) -> Tuple[int, int]:
     """
-    Progressively expands a span using DTW quality as stopping criterion.
-    Expands in small steps and stops when DTW score degrades.
+    Progressively refines a span by trying both expansion and contraction.
+    Tests moving boundaries both inward and outward to find the best DTW alignment.
     
     Args:
         start_idx: Original start index
@@ -438,6 +439,7 @@ def refine_span_progressively_with_dtw(
         reference_notes: Full reference notes
         dtw_weights: DTW weights dictionary
         max_expansion_factor: Maximum expansion factor
+        contraction_steps: Maximum number of notes to contract inward from each boundary
         
     Returns:
         Best (start_idx, end_idx) tuple based on DTW quality
@@ -447,32 +449,61 @@ def refine_span_progressively_with_dtw(
     perf_len = len(performance_notes)
     original_length = end_idx - start_idx + 1
     max_length = int(original_length * max_expansion_factor)
+    min_length = max(1, original_length - contraction_steps * 2)  # Don't contract too much
+    
+    def evaluate_span(s_idx: int, e_idx: int) -> float:
+        """Evaluate a span and return normalized DTW score."""
+        if s_idx < 0 or e_idx >= perf_len or s_idx > e_idx:
+            return float('inf')
+        
+        span_perf_notes = performance_notes[s_idx:e_idx + 1]
+        if not span_perf_notes or len(span_perf_notes) < min_length:
+            return float('inf')
+        
+        try:
+            dtw_score, _ = calculate_midi_dtw_score(
+                reference_notes, span_perf_notes, dtw_weights
+            )
+            # Normalize by length to compare spans of different sizes
+            normalized = dtw_score / len(span_perf_notes) if len(span_perf_notes) > 0 else dtw_score
+            return normalized
+        except (ValueError, IndexError, AttributeError):
+            return float('inf')
     
     # Start with original span
     best_start = start_idx
     best_end = end_idx
-    best_score = None
+    best_score = evaluate_span(start_idx, end_idx)
     
-    # Evaluate original span
-    original_perf_notes = performance_notes[start_idx:end_idx + 1]
-    if original_perf_notes:
-        try:
-            dtw_score, _ = calculate_midi_dtw_score(
-                reference_notes, original_perf_notes, dtw_weights
-            )
-            normalized_score = dtw_score / len(original_perf_notes) if len(original_perf_notes) > 0 else dtw_score
-            best_score = normalized_score
-        except (ValueError, IndexError, AttributeError):
-            pass
-    
-    if best_score is None:
+    if best_score == float('inf'):
         return (start_idx, end_idx)
     
-    # Progressive backward expansion
-    current_start = start_idx
-    while current_start > 0:
-        # Check expansion limit
-        if (end_idx - current_start + 1) > max_length:
+    # Try contracting from start (move start inward)
+    for step in range(1, contraction_steps + 1):
+        candidate_start = start_idx + step
+        if candidate_start > end_idx:
+            break
+        score = evaluate_span(candidate_start, end_idx)
+        if score < best_score:
+            best_score = score
+            best_start = candidate_start
+    
+    # Try contracting from end (move end inward)
+    for step in range(1, contraction_steps + 1):
+        candidate_end = end_idx - step
+        if candidate_end < best_start:
+            break
+        score = evaluate_span(best_start, candidate_end)
+        if score < best_score:
+            best_score = score
+            best_end = candidate_end
+    
+    # Try expanding backward (move start outward)
+    current_start = best_start
+    for step in range(1, 20):  # Try up to 20 steps backward
+        if current_start <= 0:
+            break
+        if (best_end - current_start + 1) > max_length:
             break
         
         # Check silence boundary
@@ -482,34 +513,23 @@ def refine_span_progressively_with_dtw(
             if (current_note_start - prev_note_end) > SILENCE_TIME_THRESHOLD:
                 break
         
-        # Try expanding one note backward
         candidate_start = current_start - 1
-        candidate_perf_notes = performance_notes[candidate_start:end_idx + 1]
+        score = evaluate_span(candidate_start, best_end)
         
-        if not candidate_perf_notes:
-            break
-        
-        try:
-            dtw_score, _ = calculate_midi_dtw_score(
-                reference_notes, candidate_perf_notes, dtw_weights
-            )
-            normalized_score = dtw_score / len(candidate_perf_notes) if len(candidate_perf_notes) > 0 else dtw_score
-            
-            # If score improved or stayed similar (within 5% tolerance), accept expansion
-            if normalized_score <= best_score * 1.05:
-                best_score = normalized_score
-                best_start = candidate_start
-                current_start = candidate_start
-            else:
-                # Score degraded, stop expanding backward
-                break
-        except (ValueError, IndexError, AttributeError):
+        # Accept if score improves (no tolerance - be more selective)
+        if score < best_score:
+            best_score = score
+            best_start = candidate_start
+            current_start = candidate_start
+        else:
+            # Score didn't improve, stop expanding backward
             break
     
-    # Progressive forward expansion
-    current_end = end_idx
-    while current_end < perf_len - 1:
-        # Check expansion limit
+    # Try expanding forward (move end outward)
+    current_end = best_end
+    for step in range(1, 20):  # Try up to 20 steps forward
+        if current_end >= perf_len - 1:
+            break
         if (current_end - best_start + 1) > max_length:
             break
         
@@ -520,28 +540,16 @@ def refine_span_progressively_with_dtw(
             if (next_note_start - current_note_end) > SILENCE_TIME_THRESHOLD:
                 break
         
-        # Try expanding one note forward
         candidate_end = current_end + 1
-        candidate_perf_notes = performance_notes[best_start:candidate_end + 1]
+        score = evaluate_span(best_start, candidate_end)
         
-        if not candidate_perf_notes:
-            break
-        
-        try:
-            dtw_score, _ = calculate_midi_dtw_score(
-                reference_notes, candidate_perf_notes, dtw_weights
-            )
-            normalized_score = dtw_score / len(candidate_perf_notes) if len(candidate_perf_notes) > 0 else dtw_score
-            
-            # If score improved or stayed similar (within 5% tolerance), accept expansion
-            if normalized_score <= best_score * 1.05:
-                best_score = normalized_score
-                best_end = candidate_end
-                current_end = candidate_end
-            else:
-                # Score degraded, stop expanding forward
-                break
-        except (ValueError, IndexError, AttributeError):
+        # Accept if score improves (no tolerance - be more selective)
+        if score < best_score:
+            best_score = score
+            best_end = candidate_end
+            current_end = candidate_end
+        else:
+            # Score didn't improve, stop expanding forward
             break
     
     return (best_start, best_end)

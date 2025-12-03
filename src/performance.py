@@ -62,8 +62,8 @@ class Performance:
         Args:
             weights: Optional dictionary of feature weights for DTW
             sakoe_chiba_band: Optional Sakoe-Chiba band width as fraction of sequence length.
-                            If None, defaults to 15% of max sequence length.
-                            Constrains warping path to stay within diagonal band.
+                            If None, no band constraint is applied (full DTW).
+                            If provided, constrains warping path to stay within diagonal band.
         """
         self.weights = (
             weights
@@ -77,15 +77,12 @@ class Performance:
             }
         )
 
-        # Calculate default Sakoe-Chiba band if not provided (10-20% of sequence length)
-        if sakoe_chiba_band is None:
-            # Default to 15% of sequence length
-            sakoe_chiba_band = 0.15
-
         # Run DTW
+        # Note: sakoe_chiba_band=None means no band constraint (backward compatible)
+        # Only apply band if explicitly requested to avoid regression
         self.alignment_score, self.alignment_path = calculate_midi_dtw_score(
             self.reference_notes, self.performance_notes, self.weights,
-            sakoe_chiba_band=sakoe_chiba_band
+            sakoe_chiba_band=sakoe_chiba_band  # None by default = no constraint
         )
 
         # Post-process for visualization
@@ -94,6 +91,7 @@ class Performance:
     def _get_local_tempo_ratio(self, matched_notes: List[Tuple[Note, Note]], current_index: int) -> float:
         """
         Calculates the average duration ratio (Perf/Ref) of the last K matched notes.
+        TODO: discard max and min ratios in window if they are more than 2 standard deviations from the mean
         """
         # Determine the start index for the look-back window
         start_index = max(0, current_index - self.LOCAL_PRED_WINDOW)
@@ -209,31 +207,25 @@ class Performance:
             else: # Missed or Additional notes handling (simplified)
                 # Note: Handling missed/additional notes in this iterative model requires 
                 # a decision on how they affect the prediction state. 
+                ref_note.match_type = 'missed'
+                ref_note.error_category = 'missed'
                 
-                if i in ref_to_perf:
-                    # Missed Note (handled by DTW path, but no prediction update)
-                    ref_note.match_type = 'missed'
-                    ref_note.error_category = 'missed'
-                elif i not in ref_to_perf and i < len(self.reference_notes):
-                    # Additional Note - Requires inverse map logic (not available here)
-                    pass 
-        
-            if 42 < i < 48 or i == 2:
-                logger.info(
-                    "\ni = %s\n%s\n%s, %s\n%s",
-                    i,
-                    ref_note,
-                    T_expected_start,
-                    T_expected_start + D_expected,
-                    perf_note
-                )
-            else:
-                logger.info(
-                    "\ni = %s\n%s, %s",
-                    i,
-                    T_expected_start,
-                    T_expected_start + D_expected
-                )
+            # if 42 < i < 48 or i == 2:
+            #     logger.info(
+            #         "\ni = %s\n%s\n%s, %s\n%s",
+            #         i,
+            #         ref_note,
+            #         T_expected_start,
+            #         T_expected_start + D_expected,
+            #         perf_note
+            #     )
+            # else:
+            #     logger.info(
+            #         "\ni = %s\n%s, %s",
+            #         i,
+            #         T_expected_start,
+            #         T_expected_start + D_expected
+            #     )
 
         # Re-tag Additional Notes (Requires an inverse map, which is complex without interpolation)
         # Note: If we remove global interpolation, mapping "additional" notes back to the score 
