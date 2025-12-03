@@ -1,5 +1,5 @@
 # import pretty_midi
-from typing import List, Tuple
+from typing import List
 
 from .common import get_logger
 from .common.io import load_midi
@@ -59,10 +59,11 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
 
     return note_events
 
+
 def create_pitch_vector(midi_notes: List[Note]) -> str:
     """
     Creates the pitch sequence vector (V_R) for fast subsequence scanning.
-    
+
     Returns:
         A comma-separated string of pitches (e.g., "60,62,64,65").
     """

@@ -1,0 +1,1599 @@
+App.css
+#root {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 2rem;
+  text-align: center;
+}
+
+.logo {
+  height: 6em;
+  padding: 1.5em;
+  will-change: filter;
+  transition: filter 300ms;
+}
+.logo:hover {
+  filter: drop-shadow(0 0 2em #646cffaa);
+}
+.logo.react:hover {
+  filter: drop-shadow(0 0 2em #61dafbaa);
+}
+
+@keyframes logo-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  a:nth-of-type(2) .logo {
+    animation: logo-spin infinite 20s linear;
+  }
+}
+
+.card {
+  padding: 2em;
+}
+
+.read-the-docs {
+  color: #888;
+}
+index.css
+:root {
+  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+
+  color-scheme: light dark;
+  color: rgba(255, 255, 255, 0.87);
+  background-color: #242424;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  font-weight: 500;
+  color: #646cff;
+  text-decoration: inherit;
+}
+a:hover {
+  color: #535bf2;
+}
+
+body {
+  margin: 0;
+  display: flex;
+  place-items: center;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+h1 {
+  font-size: 3.2em;
+  line-height: 1.1;
+}
+
+button {
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 0.6em 1.2em;
+  font-size: 1em;
+  font-weight: 500;
+  font-family: inherit;
+  background-color: #1a1a1a;
+  cursor: pointer;
+  transition: border-color 0.25s;
+}
+button:hover {
+  border-color: #646cff;
+}
+button:focus,
+button:focus-visible {
+  outline: 4px auto -webkit-focus-ring-color;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color: #213547;
+    background-color: #ffffff;
+  }
+  a:hover {
+    color: #747bff;
+  }
+  button {
+    background-color: #f9f9f9;
+  }
+}
+App.jsx
+import * as React from 'react'
+import {
+  AppBar,
+  Box,
+  Button,
+  CssBaseline,
+  Toolbar,
+  Typography,
+} from '@mui/material'
+import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
+import HomePage from './HomePage.jsx'
+import PracticeAnatomyPage from './PracticeAnatomyPage.jsx'
+import DetailedAnalysisView from './DetailedAnalysisView.jsx'
+import ReferenceDetailsView from './ReferenceDetailsView.jsx'
+
+function App() {
+  const navigate = useNavigate()
+  const location = useLocation()
+
+  const navItems = [
+    { label: 'Upload/Home', key: 'home', path: '/' },
+    { label: 'Practice Anatomy', key: 'practice-anatomy', path: '/practice-anatomy' },
+    { label: 'Reference Library', key: 'reference-library', path: '/reference-library' },
+  ]
+
+  const getCurrentKey = () => {
+    const currentPath = location.pathname
+    const item = navItems.find((item) => item.path === currentPath)
+    return item ? item.key : 'home'
+  }
+
+  const selectedKey = getCurrentKey()
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
+      <CssBaseline />
+
+      {/* Top app bar with navigation */}
+      <AppBar
+        position="fixed"
+        sx={{
+          zIndex: (theme) => theme.zIndex.drawer + 1,
+        }}
+      >
+        <Toolbar>
+          <Typography variant="h6" noWrap component="div" sx={{ flexGrow: 1 }}>
+            Practice Performance Analyzer
+          </Typography>
+          {navItems.map((item) => (
+            <Button
+              key={item.key}
+              color={selectedKey === item.key ? 'inherit' : 'secondary'}
+              sx={{
+                ml: 1,
+                textTransform: 'none',
+                borderBottom:
+                  selectedKey === item.key ? '2px solid white' : 'none',
+                borderRadius: 0,
+              }}
+              onClick={() => navigate(item.path)}
+            >
+              {item.label}
+            </Button>
+          ))}
+        </Toolbar>
+      </AppBar>
+
+      {/* Main content area */}
+      <Box
+        component="main"
+        sx={{
+          flexGrow: 1,
+          p: 3,
+          mt: 8, // space for AppBar
+        }}
+      >
+        <Toolbar />
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/practice-anatomy" element={<PracticeAnatomyPage />} />
+          <Route
+            path="/analysis/:sessionId"
+            element={<DetailedAnalysisView />}
+          />
+          <Route
+            path="/reference/:referenceId"
+            element={<ReferenceDetailsView />}
+          />
+          <Route
+            path="/reference-library"
+            element={
+              <Typography variant="body1" color="text.secondary">
+                Reference Library content will go here.
+              </Typography>
+            }
+          />
+        </Routes>
+      </Box>
+    </Box>
+  )
+}
+
+export default App
+AudioPlayer.jsx
+import * as React from 'react'
+
+/**
+ * AudioPlayer component that embeds the native HTML <audio> element
+ * and reports current playback time to parent every 100ms.
+ *
+ * Props:
+ * - src: string - URL of the audio file
+ * - onTimeUpdate: (currentTime: number) => void - Callback called every 100ms with current time
+ * - controls?: boolean - Show native audio controls (default: true)
+ * - autoPlay?: boolean - Auto-play the audio (default: false)
+ * - ...other standard audio element props
+ */
+const AudioPlayer = ({
+  src,
+  onTimeUpdate,
+  controls = true,
+  autoPlay = false,
+  ...otherProps
+}) => {
+  const audioRef = React.useRef(null)
+  const lastUpdateRef = React.useRef(0)
+
+  React.useEffect(() => {
+    const audio = audioRef.current
+    if (!audio || !onTimeUpdate) return
+
+    const handleTimeUpdate = () => {
+      const currentTime = audio.currentTime
+      const now = Date.now()
+
+      // Throttle updates to every 100ms
+      if (now - lastUpdateRef.current >= 100) {
+        onTimeUpdate(currentTime)
+        lastUpdateRef.current = now
+      }
+    }
+
+    audio.addEventListener('timeupdate', handleTimeUpdate)
+
+    return () => {
+      audio.removeEventListener('timeupdate', handleTimeUpdate)
+    }
+  }, [onTimeUpdate])
+
+  return (
+    <audio
+      ref={audioRef}
+      src={src}
+      controls={controls}
+      autoPlay={autoPlay}
+      {...otherProps}
+    />
+  )
+}
+
+export default AudioPlayer
+
+DetailedAnalysisView.jsx
+import * as React from 'react'
+import { useParams, useLocation } from 'react-router-dom'
+import { Box, Paper, Typography, Grid, CircularProgress, Alert } from '@mui/material'
+import AudioPlayer from './AudioPlayer.jsx'
+import PianoRollChart from './PianoRollChart.jsx'
+import { useAnalysis } from './hooks/useAnalysis'
+
+/**
+ * DetailedAnalysisView component
+ * 
+ * Fetches analysis data and displays:
+ * - AudioPlayer and PianoRollChart side-by-side
+ * - Synchronized currentTime between player and chart
+ * 
+ * Expected data format (from API):
+ * {
+ *   id: number,
+ *   filename: string,
+ *   duration: number,
+ *   spans: Array<{
+ *     ref_id: number,
+ *     ref_title: string,
+ *     start_note_index: number,
+ *     end_note_index: number,
+ *     analysis_results: {
+ *       dtw_cost: number,
+ *       avg_tempo_ratio: number,
+ *       notes: Array<{
+ *         pitch: number,
+ *         start_time: number,
+ *         end_time: number,
+ *         velocity: number,
+ *         match_type: 'matched' | 'missed' | 'additional',
+ *         error_category: 'very_early' | 'early_3' | 'early_1' | 'neutral' | 'late_1' | 'late_3' | 'very_late',
+ *         signed_timing_error: number
+ *       }>
+ *     }
+ *   }>
+ * }
+ */
+const DetailedAnalysisView = () => {
+  const { sessionId } = useParams()
+  const location = useLocation()
+  const file = location.state?.file
+
+  const [currentTime, setCurrentTime] = React.useState(0)
+  const [audioUrl, setAudioUrl] = React.useState(null)
+
+  // Fetch analysis data
+  const {
+    data: analysisData,
+    isLoading,
+    isError,
+    error,
+  } = useAnalysis(sessionId)
+
+  // Transform analysis data to PianoRollChart format
+  const notes = React.useMemo(() => {
+    if (!analysisData?.spans) {
+      return []
+    }
+
+    // Flatten all notes from all spans
+    const allNotes = []
+    analysisData.spans.forEach((span) => {
+      if (span.analysis_results?.notes) {
+        span.analysis_results.notes.forEach((note) => {
+          // Map match_type to status for PianoRollChart
+          let status = 'correct'
+          if (note.match_type === 'missed') {
+            status = 'missed'
+          } else if (note.match_type === 'additional') {
+            status = 'extra'
+          } else if (note.match_type === 'matched') {
+            status = 'correct'
+          }
+
+          allNotes.push({
+            time_start: note.start_time,
+            pitch: note.pitch,
+            status: status,
+            error_category: note.error_category || null,
+          })
+        })
+      }
+    })
+
+    // Sort by time_start
+    return allNotes.sort((a, b) => a.time_start - b.time_start)
+  }, [analysisData])
+
+  // Create blob URL from file if available
+  React.useEffect(() => {
+    if (file) {
+      const url = URL.createObjectURL(file)
+      setAudioUrl(url)
+
+      return () => {
+        URL.revokeObjectURL(url)
+      }
+    }
+  }, [file])
+
+  const handleTimeUpdate = React.useCallback((time) => {
+    setCurrentTime(time)
+  }, [])
+
+  // Loading state
+  if (isLoading) {
+    return (
+      <Box
+        sx={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          minHeight: '400px',
+        }}
+      >
+        <CircularProgress />
+      </Box>
+    )
+  }
+
+  // Error state
+  if (isError) {
+    return (
+      <Alert severity="error">
+        Failed to load analysis data: {error?.message || 'Unknown error'}
+      </Alert>
+    )
+  }
+
+  // No data state
+  if (!analysisData) {
+    return (
+      <Alert severity="info">
+        No analysis data available for this session.
+      </Alert>
+    )
+  }
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {/* Header */}
+      <Paper elevation={2} sx={{ p: 2 }}>
+        <Typography variant="h5" gutterBottom>
+          Detailed Analysis
+        </Typography>
+        {analysisData.filename && (
+          <Typography variant="body2" color="text.secondary">
+            File: {analysisData.filename}
+          </Typography>
+        )}
+        {analysisData.duration && (
+          <Typography variant="body2" color="text.secondary">
+            Duration: {analysisData.duration.toFixed(2)}s
+          </Typography>
+        )}
+      </Paper>
+
+      {/* Audio Player and Piano Roll Chart - Side by Side */}
+      <Grid container spacing={3}>
+        {/* Left Column: Audio Player */}
+        <Grid item xs={12} md={6}>
+          <Paper elevation={3} sx={{ p: 3, height: '100%' }}>
+            <Typography variant="h6" gutterBottom>
+              Audio Player
+            </Typography>
+            {audioUrl ? (
+              <AudioPlayer
+                src={audioUrl}
+                onTimeUpdate={handleTimeUpdate}
+                controls={true}
+              />
+            ) : (
+              <Typography variant="body2" color="text.secondary">
+                No audio file available. Please upload a file to view analysis.
+              </Typography>
+            )}
+          </Paper>
+        </Grid>
+
+        {/* Right Column: Piano Roll Chart */}
+        <Grid item xs={12} md={6}>
+          <Paper elevation={3} sx={{ p: 3, height: '100%' }}>
+            <Typography variant="h6" gutterBottom>
+              Piano Roll Visualization
+            </Typography>
+            {notes.length > 0 ? (
+              <PianoRollChart notes={notes} currentTime={currentTime} />
+            ) : (
+              <Typography variant="body2" color="text.secondary">
+                No note data available for visualization.
+              </Typography>
+            )}
+          </Paper>
+        </Grid>
+      </Grid>
+
+      {/* Analysis Summary */}
+      {analysisData.spans && analysisData.spans.length > 0 && (
+        <Paper elevation={3} sx={{ p: 3 }}>
+          <Typography variant="h6" gutterBottom>
+            Analysis Summary
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {analysisData.spans.length} reference piece(s) detected in this
+            practice session.
+          </Typography>
+        </Paper>
+      )}
+    </Box>
+  )
+}
+
+export default DetailedAnalysisView
+
+FileTable.jsx
+import * as React from 'react'
+import { DataGrid } from '@mui/x-data-grid'
+
+/**
+ * Reusable table for displaying files.
+ *
+ * Props:
+ * - data: Array<{ id: string | number, title: string, date: string, status: string }>
+ * - onRowClick: (row) => void
+ */
+const FileTable = ({ data, onRowClick }) => {
+  const columns = React.useMemo(
+    () => [
+      { field: 'title', headerName: 'Title', flex: 2, sortable: true },
+      { field: 'date', headerName: 'Date', flex: 1, sortable: true },
+      { field: 'status', headerName: 'Status', flex: 1, sortable: true },
+    ],
+    [],
+  )
+
+  return (
+    <div style={{ width: '100%', height: 400 }}>
+      <DataGrid
+        rows={data}
+        columns={columns}
+        disableRowSelectionOnClick
+        sortingOrder={['asc', 'desc']}
+        onRowClick={(params) => {
+          if (onRowClick) {
+            onRowClick(params.row)
+          }
+        }}
+      />
+    </div>
+  )
+}
+
+export default FileTable
+
+
+FileUploader.jsx
+import * as React from 'react'
+import { useDropzone } from 'react-dropzone'
+import { Box, Paper, Typography, Button, Stack } from '@mui/material'
+
+/**
+ * FileUploader component
+ * Props:
+ * - onFileSelected: (file: File) => void - Called when a file is selected
+ * - onAnalyze: (file: File) => void - Called when Analyze button is clicked
+ */
+const FileUploader = ({ onFileSelected, onAnalyze }) => {
+  const [selectedFile, setSelectedFile] = React.useState(null)
+
+  const onDrop = React.useCallback(
+    (acceptedFiles) => {
+      if (acceptedFiles && acceptedFiles.length > 0) {
+        const file = acceptedFiles[0]
+        setSelectedFile(file)
+        if (onFileSelected) {
+          onFileSelected(file)
+        }
+      }
+    },
+    [onFileSelected],
+  )
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    multiple: false,
+  })
+
+  const handleAnalyze = () => {
+    if (selectedFile && onAnalyze) {
+      onAnalyze(selectedFile)
+    }
+  }
+
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        p: 3,
+        width: '100%',
+        maxWidth: 600,
+      }}
+    >
+      <Box
+        {...getRootProps()}
+        sx={{
+          border: '2px dashed',
+          borderColor: isDragActive ? 'primary.main' : 'grey.400',
+          borderRadius: 2,
+          p: 4,
+          textAlign: 'center',
+          cursor: 'pointer',
+          bgcolor: isDragActive ? 'action.hover' : 'background.paper',
+        }}
+      >
+        <input {...getInputProps()} />
+        <Typography variant="h6" gutterBottom>
+          Drag &amp; drop a file here, or click to select
+        </Typography>
+        <Typography variant="body2" color="text.secondary">
+          Supported formats: audio or MIDI files for practice analysis.
+        </Typography>
+      </Box>
+
+      <Stack
+        direction="row"
+        alignItems="center"
+        justifyContent="space-between"
+        sx={{ mt: 2 }}
+      >
+        <Typography variant="body2" color="text.secondary">
+          {selectedFile
+            ? `Selected file: ${selectedFile.name}`
+            : 'No file selected yet.'}
+        </Typography>
+
+        <Button
+          variant="contained"
+          color="primary"
+          onClick={handleAnalyze}
+          disabled={!selectedFile}
+        >
+          Analyze
+        </Button>
+      </Stack>
+    </Paper>
+  )
+}
+
+export default FileUploader
+
+
+HistoricalLineChart.jsx
+import * as React from 'react'
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+} from 'recharts'
+
+/**
+ * HistoricalLineChart component
+ *
+ * Displays a line graph showing alignment scores over time.
+ *
+ * Props:
+ * - data: Array<{
+ *     date: string | Date,  // Date in ISO string format or Date object
+ *     alignment_score: number  // Score between 0 and 100
+ *   }>
+ * - dataKey?: string - Key for the data series (default: 'alignment_score')
+ * - color?: string - Color of the line (default: '#1976d2')
+ * - height?: number - Chart height in pixels (default: 300)
+ */
+const HistoricalLineChart = ({
+  data = [],
+  dataKey = 'alignment_score',
+  color = '#1976d2',
+  height = 300,
+}) => {
+  // Format date for display
+  const formatDate = (dateValue) => {
+    if (!dateValue) return ''
+    const date = typeof dateValue === 'string' ? new Date(dateValue) : dateValue
+    if (isNaN(date.getTime())) return dateValue.toString()
+
+    // Format as MM/DD/YYYY or use a more readable format
+    return date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    })
+  }
+
+  // Custom tooltip component
+  const CustomTooltip = ({ active, payload, label }) => {
+    if (active && payload && payload.length > 0) {
+      const data = payload[0].payload
+      const score = data[dataKey] ?? payload[0].value
+
+      return (
+        <div
+          style={{
+            backgroundColor: 'white',
+            border: '1px solid #ccc',
+            borderRadius: '4px',
+            padding: '8px 12px',
+            boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+          }}
+        >
+          <p style={{ margin: '0 0 4px 0', fontWeight: 'bold' }}>
+            {formatDate(label)}
+          </p>
+          <p style={{ margin: 0, color: color }}>
+            {`Alignment Score: ${score.toFixed(1)}`}
+          </p>
+        </div>
+      )
+    }
+    return null
+  }
+
+  // Prepare data - ensure dates are properly formatted
+  const chartData = React.useMemo(() => {
+    return data.map((item) => ({
+      ...item,
+      // Ensure date is in a format Recharts can handle
+      date:
+        item.date instanceof Date
+          ? item.date.toISOString()
+          : typeof item.date === 'string'
+            ? item.date
+            : item.date,
+    }))
+  }, [data])
+
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <LineChart
+        data={chartData}
+        margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
+      >
+        <CartesianGrid strokeDasharray="3 3" />
+        <XAxis
+          dataKey="date"
+          tickFormatter={formatDate}
+          tick={{ fontSize: 12 }}
+          angle={-45}
+          textAnchor="end"
+          height={60}
+        />
+        <YAxis
+          domain={[0, 100]}
+          label={{
+            value: 'Alignment Score',
+            angle: -90,
+            position: 'insideLeft',
+            style: { textAnchor: 'middle' },
+          }}
+          tick={{ fontSize: 12 }}
+        />
+        <Tooltip content={<CustomTooltip />} />
+        <Legend />
+        <Line
+          type="monotone"
+          dataKey={dataKey}
+          stroke={color}
+          strokeWidth={2}
+          dot={{ r: 4 }}
+          activeDot={{ r: 6 }}
+          name="Alignment Score"
+        />
+      </LineChart>
+    </ResponsiveContainer>
+  )
+}
+
+export default HistoricalLineChart
+
+HomePage.jsx
+import * as React from 'react'
+import { Box, Grid, Paper, Typography } from '@mui/material'
+import { useNavigate } from 'react-router-dom'
+import FileUploader from './FileUploader.jsx'
+import FileTable from './FileTable.jsx'
+import { usePractices } from './hooks/usePractices'
+
+/**
+ * HomePage layout:
+ * - Left column (40% width) split vertically:
+ *   - Top Left (20%)
+ *   - Bottom Left (20%)
+ * - Right column (60% width) for upload area.
+ */
+const HomePage = () => {
+  const navigate = useNavigate()
+  const [selectedFile, setSelectedFile] = React.useState(null)
+
+  const handleFileSelected = (file) => {
+    setSelectedFile(file)
+  }
+
+  const handleAnalyze = (file) => {
+    // Navigate to practice-anatomy page with file data in state
+    navigate('/practice-anatomy', { state: { file } })
+  }
+
+  // Mock data for Reference Library (still static for now)
+  const referenceLibraryData = React.useMemo(
+    () => [
+      {
+        id: 'ref-1',
+        title: 'Bach Cello Suite No.1 - Prelude',
+        date: '2025-10-01',
+        status: 'Curated',
+      },
+      {
+        id: 'ref-2',
+        title: 'Mozart Violin Concerto No.3 - 1st Movement',
+        date: '2025-10-12',
+        status: 'Curated',
+      },
+      {
+        id: 'ref-3',
+        title: 'Chopin Etude Op.10 No.3',
+        date: '2025-11-05',
+        status: 'Curated',
+      },
+    ],
+    [],
+  )
+
+  const {
+    data: practices = [],
+    isLoading: isPracticesLoading,
+    isError: isPracticesError,
+    error: practicesError,
+  } = usePractices()
+
+  const handlePreviousPracticeClick = (row) => {
+    if (row?.id) {
+      navigate(`/practice/${row.id}`)
+    }
+  }
+
+  return (
+    <Box
+      sx={{
+        flexGrow: 1,
+        height: 'calc(100vh - 64px)', // adjust for AppBar height
+        p: 2,
+      }}
+    >
+      <Grid container spacing={2} sx={{ height: '100%' }}>
+        {/* Left column: 40% (using 5/12 ≈ 41.7%) */}
+        <Grid item xs={12} md={5} sx={{ height: '100%' }}>
+          <Grid
+            container
+            direction="column"
+            spacing={2}
+            sx={{ height: '100%' }}
+          >
+            {/* Top Left (20%) */}
+            <Grid item sx={{ flex: 1 }}>
+              <Paper
+                elevation={3}
+                sx={{
+                  height: '100%',
+                  p: 2,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                }}
+              >
+                <Typography variant="h6" gutterBottom>
+                  Reference Library
+                </Typography>
+                <FileTable
+                  data={referenceLibraryData}
+                  onRowClick={(row) => {
+                    // Future: navigate to reference detail if desired
+                    console.log('Reference Library row clicked', row)
+                  }}
+                />
+              </Paper>
+            </Grid>
+
+            {/* Bottom Left (20%) */}
+            <Grid item sx={{ flex: 1 }}>
+              <Paper
+                elevation={3}
+                sx={{
+                  height: '100%',
+                  p: 2,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                }}
+              >
+                <Typography variant="h6" gutterBottom>
+                  Previous Practices
+                </Typography>
+                {isPracticesLoading && (
+                  <Typography variant="body2" color="text.secondary">
+                    Loading practices...
+                  </Typography>
+                )}
+                {isPracticesError && (
+                  <Typography variant="body2" color="error">
+                    {practicesError?.message || 'Failed to load practices.'}
+                  </Typography>
+                )}
+                {!isPracticesLoading && !isPracticesError && (
+                  <FileTable
+                    data={practices}
+                    onRowClick={handlePreviousPracticeClick}
+                  />
+                )}
+              </Paper>
+            </Grid>
+          </Grid>
+        </Grid>
+
+        {/* Right column: 60% (using 7/12 ≈ 58.3%) for upload area */}
+        <Grid item xs={12} md={7} sx={{ height: '100%' }}>
+          <Paper
+            elevation={3}
+            sx={{
+              height: '100%',
+              p: 3,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'flex-start',
+              alignItems: 'center',
+              gap: 2,
+            }}
+          >
+            <Typography variant="h5" gutterBottom>
+              Upload Area
+            </Typography>
+            <Typography variant="body1" color="text.secondary" align="center">
+              This section will host the upload widget for practice recordings,
+              along with any related controls or status indicators.
+            </Typography>
+            <FileUploader
+              onFileSelected={handleFileSelected}
+              onAnalyze={handleAnalyze}
+            />
+          </Paper>
+        </Grid>
+      </Grid>
+    </Box>
+  )
+}
+
+export default HomePage
+
+
+PianoRollChart.jsx
+import * as React from 'react'
+import {
+  ScatterChart,
+  Scatter,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  ReferenceLine,
+} from 'recharts'
+
+/**
+ * PianoRollChart
+ *
+ * Props:
+ * - notes: Array<{
+ *     time_start: number;        // seconds or beats
+ *     pitch: number;             // MIDI note number
+ *     status: 'correct' | 'extra' | 'missed';
+ *     error_category?:           // for correct notes only
+ *       | 'very_late'
+ *       | 'late_3'
+ *       | 'late_1'
+ *       | 'very_early'
+ *       | 'early_3'
+ *       | 'early_1';
+ *   }>
+ * - currentTime: number (default: 0) // X-coordinate for the vertical reference line
+ */
+const PianoRollChart = ({ notes, currentTime = 0 }) => {
+  // Map incoming notes to the data format Recharts expects
+  const data = React.useMemo(
+    () =>
+      (notes || []).map((n, index) => ({
+        id: index,
+        x: n.time_start,
+        y: n.pitch,
+        status: n.status || 'correct',
+        error_category: n.error_category || null,
+      })),
+    [notes],
+  )
+
+  // MIDI note number -> note name (e.g., 60 -> C4)
+  const midiToNoteName = (midi) => {
+    if (typeof midi !== 'number' || Number.isNaN(midi)) return ''
+    const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+    const noteIndex = ((midi % 12) + 12) % 12
+    const octave = Math.floor(midi / 12) - 1
+    return `${names[noteIndex]}${octave}`
+  }
+
+  // Color mapping based on status + error_category
+  const getColor = (status, errorCategory) => {
+    if (status === 'extra') {
+      return '#ff9800' // Orange
+    }
+    if (status === 'missed') {
+      return '#b0b0b0' // Gray (or #9e9e9e or #808080?)
+    }
+
+    // status === 'correct' (or default)
+    switch (errorCategory) {
+      case 'very_late':
+        return '#8B0000' // dark red
+      case 'late_3':
+        return '#FF0000' // red
+      case 'late_1':
+        return '#FF9999' // slightly red
+      case 'very_early':
+        return '#00008B' // dark blue
+      case 'early_3':
+        return '#0000FF' // blue
+      case 'early_1':
+        return '#9999FF' // slightly blue
+      default:
+        return '#000000' // default correct: black
+    }
+  }
+
+  return (
+    <ResponsiveContainer width="100%" height={300}>
+      <ScatterChart
+        margin={{
+          top: 20,
+          right: 20,
+          bottom: 20,
+          left: 20,
+        }}
+      >
+        <CartesianGrid strokeDasharray="3 3" />
+        <XAxis
+          type="number"
+          dataKey="x"
+          name="Time"
+          unit="s"
+          tick={{ fontSize: 12 }}
+        />
+        <YAxis
+          type="number"
+          dataKey="y"
+          name="Pitch"
+          tick={{ fontSize: 12 }}
+          domain={['dataMin - 1', 'dataMax + 1']}
+          tickFormatter={midiToNoteName}
+        />
+        <ReferenceLine
+          x={currentTime}
+          stroke="#ff0000"
+          strokeWidth={2}
+          strokeDasharray="5 5"
+        />
+        <Tooltip
+          cursor={{ strokeDasharray: '3 3' }}
+          formatter={(value, name, props) => {
+            if (name === 'x') return [value, 'Time']
+            if (name === 'y') return [midiToNoteName(value), 'Pitch']
+            if (name === 'status') return [value, 'Status']
+            if (name === 'error_category') return [value, 'Error Category']
+            return [value, name]
+          }}
+        />
+        <Scatter
+          name="Notes"
+          data={data}
+          fillOpacity={0.9}
+          shape={(props) => {
+            const { cx, cy, payload } = props
+            const color = getColor(payload.status, payload.error_category)
+            // Simple circular "note head"; swap to <rect> if you prefer rectangles
+            return <circle cx={cx} cy={cy} r={4} fill={color} />
+          }}
+        />
+      </ScatterChart>
+    </ResponsiveContainer>
+  )
+}
+
+export default PianoRollChart
+
+
+PracticeAnatomyPage.jsx
+import * as React from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import {
+  Box,
+  Paper,
+  Typography,
+  Button,
+  Stack,
+  Input,
+} from '@mui/material'
+import { DataGrid } from '@mui/x-data-grid'
+import AudioPlayer from './AudioPlayer.jsx'
+import PianoRollChart from './PianoRollChart.jsx'
+
+const PracticeAnatomyPage = () => {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const file = location.state?.file
+
+  const [currentTime, setCurrentTime] = React.useState(0)
+  const [audioUrl, setAudioUrl] = React.useState(null)
+
+  // Dummy notes data for PianoRollChart
+  const dummyNotes = React.useMemo(
+    () => [
+      { time_start: 0.5, pitch: 60, status: 'correct', error_category: 'late_1' },
+      { time_start: 1.0, pitch: 62, status: 'correct', error_category: null },
+      { time_start: 1.5, pitch: 64, status: 'correct', error_category: 'early_1' },
+      { time_start: 2.0, pitch: 65, status: 'extra' },
+      { time_start: 2.5, pitch: 67, status: 'correct', error_category: 'very_late' },
+      { time_start: 3.0, pitch: 69, status: 'missed' },
+      { time_start: 3.5, pitch: 60, status: 'correct', error_category: 'very_early' },
+      { time_start: 4.0, pitch: 62, status: 'correct', error_category: 'late_3' },
+      { time_start: 4.5, pitch: 64, status: 'correct', error_category: 'early_3' },
+      { time_start: 5.0, pitch: 65, status: 'correct', error_category: null },
+    ],
+    [],
+  )
+
+  // Dummy segmentation data - now with start/end times in seconds
+  const [segments, setSegments] = React.useState([
+    {
+      id: 1,
+      title: 'Bach Cello Suite No.1 - Prelude',
+      startTime: 0.0,
+      endTime: 45.5,
+    },
+    {
+      id: 2,
+      title: 'Mozart Violin Concerto No.3 - 1st Movement',
+      startTime: 50.2,
+      endTime: 120.8,
+    },
+    {
+      id: 3,
+      title: 'Chopin Etude Op.10 No.3',
+      startTime: 125.0,
+      endTime: 180.3,
+    },
+  ])
+
+  // Handle segment time updates
+  const handleSegmentTimeUpdate = React.useCallback(
+    (id, field, value) => {
+      setSegments((prev) =>
+        prev.map((seg) => {
+          if (seg.id === id) {
+            const numValue = parseFloat(value)
+            if (!isNaN(numValue)) {
+              return { ...seg, [field]: numValue }
+            }
+          }
+          return seg
+        }),
+      )
+    },
+    [],
+  )
+
+  // DataGrid columns with editable time fields
+  const segmentColumns = React.useMemo(
+    () => [
+      {
+        field: 'title',
+        headerName: 'Segment Title',
+        flex: 2,
+        sortable: true,
+        editable: false,
+      },
+      {
+        field: 'startTime',
+        headerName: 'Start Time (s)',
+        flex: 1,
+        sortable: true,
+        editable: true,
+        type: 'number',
+        renderCell: (params) => (
+          <Input
+            type="number"
+            value={params.value}
+            onChange={(e) =>
+              handleSegmentTimeUpdate(params.row.id, 'startTime', e.target.value)
+            }
+            inputProps={{
+              step: 0.1,
+              min: 0,
+              style: { textAlign: 'right', width: '100%' },
+            }}
+            sx={{ width: '100%' }}
+          />
+        ),
+      },
+      {
+        field: 'endTime',
+        headerName: 'End Time (s)',
+        flex: 1,
+        sortable: true,
+        editable: true,
+        type: 'number',
+        renderCell: (params) => (
+          <Input
+            type="number"
+            value={params.value}
+            onChange={(e) =>
+              handleSegmentTimeUpdate(params.row.id, 'endTime', e.target.value)
+            }
+            inputProps={{
+              step: 0.1,
+              min: 0,
+              style: { textAlign: 'right', width: '100%' },
+            }}
+            sx={{ width: '100%' }}
+          />
+        ),
+      },
+    ],
+    [handleSegmentTimeUpdate],
+  )
+
+  // Create blob URL from file
+  React.useEffect(() => {
+    if (file) {
+      const url = URL.createObjectURL(file)
+      setAudioUrl(url)
+
+      // Cleanup: revoke object URL when component unmounts
+      return () => {
+        URL.revokeObjectURL(url)
+      }
+    } else {
+      // If no file, redirect back to home
+      navigate('/')
+    }
+  }, [file, navigate])
+
+  const handleTimeUpdate = React.useCallback((time) => {
+    setCurrentTime(time)
+  }, [])
+
+  if (!file) {
+    return null // Will redirect in useEffect
+  }
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {/* Header with back button */}
+      <Stack direction="row" alignItems="center" spacing={2}>
+        <Button variant="outlined" onClick={() => navigate('/')}>
+          Back to Home
+        </Button>
+        <Typography variant="h5">
+          Practice Anatomy: {file.name}
+        </Typography>
+      </Stack>
+
+      {/* Audio Player Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Audio Player
+        </Typography>
+        {audioUrl ? (
+          <AudioPlayer
+            src={audioUrl}
+            onTimeUpdate={handleTimeUpdate}
+            controls={true}
+          />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            Loading audio...
+          </Typography>
+        )}
+      </Paper>
+
+      {/* Full Recording Piano Roll Chart Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Full Recording Piano Roll
+        </Typography>
+        <PianoRollChart notes={dummyNotes} currentTime={currentTime} />
+      </Paper>
+
+      {/* Segments Table Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Segments
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          Edit the start and end times for each detected segment:
+        </Typography>
+        <Box sx={{ height: 400, width: '100%' }}>
+          <DataGrid
+            rows={segments}
+            columns={segmentColumns}
+            disableRowSelectionOnClick
+            sortingOrder={['asc', 'desc']}
+            initialState={{
+              sorting: {
+                sortModel: [{ field: 'startTime', sort: 'asc' }],
+              },
+            }}
+          />
+        </Box>
+      </Paper>
+    </Box>
+  )
+}
+
+export default PracticeAnatomyPage
+
+ReferenceDetailsView.jsx
+import * as React from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import { Box, Paper, Typography, Button, Stack, CircularProgress, Alert } from '@mui/material'
+import HistoricalLineChart from './HistoricalLineChart.jsx'
+import PianoRollChart from './PianoRollChart.jsx'
+
+/**
+ * ReferenceDetailsView component
+ *
+ * Displays historical practice data and the reference piece piano roll.
+ * Fetches mock data for a single reference piece.
+ *
+ * Route: /reference/:referenceId
+ */
+const ReferenceDetailsView = () => {
+  const { referenceId } = useParams()
+  const navigate = useNavigate()
+
+  const [isLoading, setIsLoading] = React.useState(true)
+  const [referenceData, setReferenceData] = React.useState(null)
+  const [historicalData, setHistoricalData] = React.useState([])
+  const [referenceNotes, setReferenceNotes] = React.useState([])
+
+  // Mock data fetch - simulate API call
+  React.useEffect(() => {
+    // Simulate loading
+    const timer = setTimeout(() => {
+      // Mock reference piece data
+      const mockReference = {
+        id: referenceId || 1,
+        title: 'Bach Cello Suite No.1 - Prelude',
+        composer: 'Johann Sebastian Bach',
+        performer: 'Reference Performance',
+        note_count: 150,
+      }
+
+      // Mock historical practice data (last 10 practice sessions)
+      const mockHistorical = [
+        { date: '2024-10-15', alignment_score: 72.5 },
+        { date: '2024-10-22', alignment_score: 75.2 },
+        { date: '2024-10-29', alignment_score: 78.1 },
+        { date: '2024-11-05', alignment_score: 76.8 },
+        { date: '2024-11-12', alignment_score: 81.3 },
+        { date: '2024-11-19', alignment_score: 83.7 },
+        { date: '2024-11-26', alignment_score: 85.2 },
+        { date: '2024-12-03', alignment_score: 87.9 },
+        { date: '2024-12-10', alignment_score: 89.4 },
+        { date: '2024-12-17', alignment_score: 91.2 },
+      ]
+
+      // Mock reference notes (un-annotated, all correct)
+      // Creating a simple melody pattern for demonstration
+      const mockReferenceNotes = []
+      const pitches = [60, 62, 64, 65, 67, 69, 71, 72] // C major scale
+      let currentTime = 0.5
+
+      for (let i = 0; i < 50; i++) {
+        const pitchIndex = i % pitches.length
+        const pitch = pitches[pitchIndex]
+
+        // Add some variation to create a melody
+        if (i % 8 === 0) {
+          // Every 8th note, add an octave jump
+          mockReferenceNotes.push({
+            time_start: currentTime,
+            pitch: pitch + 12, // Octave higher
+            status: 'correct',
+            error_category: null,
+          })
+        } else {
+          mockReferenceNotes.push({
+            time_start: currentTime,
+            pitch: pitch,
+            status: 'correct',
+            error_category: null,
+          })
+        }
+
+        // Increment time (quarter notes at 120 BPM = 0.5s each)
+        currentTime += 0.5
+
+        // Add some rhythm variation
+        if (i % 4 === 0) {
+          currentTime += 0.25 // Slight pause
+        }
+      }
+
+      setReferenceData(mockReference)
+      setReferenceNotes(mockReferenceNotes)
+      setHistoricalData(mockHistorical)
+      setIsLoading(false)
+    }, 500) // Simulate 500ms loading time
+
+    return () => clearTimeout(timer)
+  }, [referenceId])
+
+  if (isLoading) {
+    return (
+      <Box
+        sx={{
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          minHeight: '400px',
+        }}
+      >
+        <CircularProgress />
+      </Box>
+    )
+  }
+
+  if (!referenceData) {
+    return (
+      <Alert severity="error">
+        Reference piece not found.
+      </Alert>
+    )
+  }
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {/* Header */}
+      <Stack direction="row" alignItems="center" spacing={2}>
+        <Button variant="outlined" onClick={() => navigate('/')}>
+          Back to Home
+        </Button>
+        <Box>
+          <Typography variant="h5" gutterBottom>
+            {referenceData.title}
+          </Typography>
+          {referenceData.composer && (
+            <Typography variant="body2" color="text.secondary">
+              {referenceData.composer}
+            </Typography>
+          )}
+        </Box>
+      </Stack>
+
+      {/* Historical Line Chart Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Historical Practice Performance
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          Alignment scores over time for this reference piece
+        </Typography>
+        {historicalData.length > 0 ? (
+          <HistoricalLineChart
+            data={historicalData}
+            color="#1976d2"
+            height={300}
+          />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            No historical data available.
+          </Typography>
+        )}
+      </Paper>
+
+      {/* Reference Piano Roll Chart Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Reference Piece Piano Roll
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          Un-annotated reference score visualization
+        </Typography>
+        {referenceNotes.length > 0 ? (
+          <PianoRollChart notes={referenceNotes} currentTime={0} />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            No reference notes available.
+          </Typography>
+        )}
+      </Paper>
+    </Box>
+  )
+}
+
+export default ReferenceDetailsView
+
+main.jsx
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { BrowserRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import './index.css'
+import App from './App.jsx'
+
+const queryClient = new QueryClient()
+
+createRoot(document.getElementById('root')).render(
+  <StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
+    </QueryClientProvider>
+  </StrictMode>,
+)
+hooks/useAnalysis.js
+import { useQuery } from '@tanstack/react-query'
+
+/**
+ * Fetches detailed analysis data for a session
+ * @param {number|string} sessionId - The session ID to fetch analysis for
+ * @returns {Object} Query result with analysis data
+ */
+export const useAnalysis = (sessionId) => {
+  return useQuery({
+    queryKey: ['analysis', sessionId],
+    queryFn: async () => {
+      if (!sessionId) {
+        throw new Error('Session ID is required')
+      }
+
+      const response = await fetch(`/api/v1/sessions/${sessionId}`)
+
+      if (!response.ok) {
+        const contentType = response.headers.get('content-type') || ''
+        if (!contentType.includes('application/json')) {
+          throw new Error('Backend not returning JSON, using mock data')
+        }
+        throw new Error(`Failed to fetch analysis: ${response.statusText}`)
+      }
+
+      const data = await response.json()
+      return data
+    },
+    enabled: !!sessionId,
+  })
+}
+
+hooks/usePractices.js
+import { useQuery } from '@tanstack/react-query'
+
+// Mock fetch for /api/practices.
+// In development, this simulates a backend and avoids JSON parse errors
+// when the endpoint is not yet implemented.
+const fetchPractices = async () => {
+  // Try hitting the endpoint; if it fails or returns non-JSON, fall back to mock data.
+  try {
+    const response = await fetch('/api/practices')
+
+    const contentType = response.headers.get('content-type') || ''
+
+    if (!response.ok || !contentType.includes('application/json')) {
+      throw new Error('Backend not returning JSON, using mock data')
+    }
+
+    const data = await response.json()
+    return data
+  } catch (err) {
+    // Fallback mock data
+    return [
+      {
+        id: 'sess-101',
+        title: 'Morning practice - Bach Prelude',
+        date: '2025-11-28',
+        status: 'Analyzed',
+      },
+      {
+        id: 'sess-102',
+        title: 'Intonation focus - Mozart Concerto',
+        date: '2025-11-29',
+        status: 'In Progress',
+      },
+      {
+        id: 'sess-103',
+        title: 'Evening run-through - Chopin Etude',
+        date: '2025-11-30',
+        status: 'Analyzed',
+      },
+    ]
+  }
+}
+
+export const usePractices = () => {
+  return useQuery({
+    queryKey: ['practices'],
+    queryFn: fetchPractices,
+  })
+}
+

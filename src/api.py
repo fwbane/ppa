@@ -9,23 +9,23 @@ Provides REST API endpoints for:
 """
 
 import os
-import tempfile
 import shutil
+import tempfile
 from contextlib import asynccontextmanager
-from typing import List, Dict, Optional
 from pathlib import Path
+from typing import Optional
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, status
+from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from .common import get_logger
 from .db_manager import (
-    init_db, 
-    get_all_references, 
-    get_all_sessions, 
-    get_session_by_id,
+    DB_PATH,
     add_reference_midi,
-    DB_PATH
+    get_all_references,
+    get_all_sessions,
+    get_session_by_id,
+    init_db,
 )
 from .session import Session
 
@@ -48,7 +48,7 @@ app = FastAPI(
     title="Piano Practice Analyzer API",
     description="API for analyzing piano practice sessions",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 # Configure CORS
@@ -85,7 +85,7 @@ async def get_practices():
         logger.error(f"Error retrieving practices: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error retrieving practices: {str(e)}"
+            detail=f"Error retrieving practices: {str(e)}",
         )
 
 
@@ -93,7 +93,7 @@ async def get_practices():
 async def get_session(session_id: str):
     """
     Get detailed session analysis by ID.
-    
+
     Returns session data with full performance analysis including:
     - Session metadata (id, timestamp, filename, duration)
     - Spans array with detected reference pieces
@@ -101,38 +101,38 @@ async def get_session(session_id: str):
       - DTW cost and statistics
       - Full note-level data (notes array) with pitch, timing, errors, etc.
       - Reference notes for comparison
-    
+
     Args:
         session_id: Session ID (can be 'sess-123' format or just '123')
     """
     try:
         # Handle both 'sess-123' and '123' formats
-        if session_id.startswith('sess-'):
-            session_id_int = int(session_id.replace('sess-', ''))
+        if session_id.startswith("sess-"):
+            session_id_int = int(session_id.replace("sess-", ""))
         else:
             session_id_int = int(session_id)
-        
+
         session_data = get_session_by_id(session_id_int, DB_PATH)
-        
+
         if not session_data:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Session {session_id} not found"
+                detail=f"Session {session_id} not found",
             )
-        
+
         # Return session data with full performance analysis
         # Format: { id, timestamp, filename, duration, spans: [{ ref_id, ref_title, ..., analysis_results: { notes: [...] } }] }
         return session_data
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid session ID format: {session_id}"
+            detail=f"Invalid session ID format: {session_id}",
         )
     except Exception as e:
         logger.error(f"Error retrieving session {session_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error retrieving session: {str(e)}"
+            detail=f"Error retrieving session: {str(e)}",
         )
 
 
@@ -140,87 +140,92 @@ async def get_session(session_id: str):
 async def upload_and_analyze_session(file: UploadFile = File(...)):
     """
     Upload a MIDI file and run full analysis pipeline.
-    
+
     Args:
         file: Uploaded MIDI file
-        
+
     Returns:
         Session ID and basic info
     """
     # Validate file type
-    if not file.filename.endswith(('.mid', '.midi')):
+    if not file.filename.endswith((".mid", ".midi")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File must be a MIDI file (.mid or .midi)"
+            detail="File must be a MIDI file (.mid or .midi)",
         )
-    
+
     # Create temporary file for upload
     temp_file = None
     temp_file_path = None
-    
+
     try:
         # Save uploaded file to temporary location
         suffix = Path(file.filename).suffix
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=suffix
+        ) as temp_file:
             shutil.copyfileobj(file.file, temp_file)
             temp_file_path = temp_file.name
-        
+
         logger.info(f"Uploaded file saved to: {temp_file_path}")
-        
+
         # Load reference library
         reference_library = get_all_references(DB_PATH)
         if not reference_library:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="No references found in database. Please add references first."
+                detail="No references found in database. Please add references first.",
             )
-        
+
         # Create Session
         logger.info("Creating session...")
         session = Session(performance_file_path=temp_file_path)
-        
+
         if not session.performance_notes:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Failed to load notes from MIDI file"
+                detail="Failed to load notes from MIDI file",
             )
-        
+
         # Run full pipeline
         logger.info("Running full analysis pipeline...")
         session.scan_and_identify(reference_library)
         session.create_performances(reference_library)
         session.run_dtw_analysis()
         session.process_all_results()
-        
+
         # Save to database
         logger.info("Saving session to database...")
         session_id = session.save_to_db(DB_PATH)
-        
+
         if not session_id:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to save session to database"
+                detail="Failed to save session to database",
             )
-        
+
         # Return response
         return {
             "id": f"sess-{session_id}",
             "session_id": session_id,
             "filename": file.filename,
             "duration": session.duration,
-            "spans_count": sum(len(spans) for spans in session.detected_spans.values()),
-            "message": "Session analyzed and saved successfully"
+            "spans_count": sum(
+                len(spans) for spans in session.detected_spans.values()
+            ),
+            "message": "Session analyzed and saved successfully",
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error processing session: {e}")
         import traceback
+
         traceback.print_exc()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error processing session: {str(e)}"
+            detail=f"Error processing session: {str(e)}",
         )
     finally:
         # Clean up temporary file
@@ -244,7 +249,7 @@ async def get_references():
         logger.error(f"Error retrieving references: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error retrieving references: {str(e)}"
+            detail=f"Error retrieving references: {str(e)}",
         )
 
 
@@ -253,11 +258,11 @@ async def add_reference(
     file: UploadFile = File(...),
     title: Optional[str] = None,
     composer: Optional[str] = None,
-    performer: Optional[str] = None
+    performer: Optional[str] = None,
 ):
     """
     Add a new reference MIDI file to the library.
-    
+
     Args:
         file: Uploaded MIDI file
         title: Optional title for the reference
@@ -265,59 +270,61 @@ async def add_reference(
         performer: Optional performer name
     """
     # Validate file type
-    if not file.filename.endswith(('.mid', '.midi')):
+    if not file.filename.endswith((".mid", ".midi")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File must be a MIDI file (.mid or .midi)"
+            detail="File must be a MIDI file (.mid or .midi)",
         )
-    
+
     # Create temporary file for upload
     temp_file_path = None
-    
+
     try:
         # Save uploaded file to temporary location
         suffix = Path(file.filename).suffix
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=suffix
+        ) as temp_file:
             shutil.copyfileobj(file.file, temp_file)
             temp_file_path = temp_file.name
-        
+
         # Use filename as title if not provided
         if not title:
             title = os.path.basename(file.filename)
-            if title.endswith('.mid') or title.endswith('.midi'):
+            if title.endswith(".mid") or title.endswith(".midi"):
                 title = title[:-4]
-        
+
         # Add reference to database
         ref_id = add_reference_midi(
             filepath=temp_file_path,
             title=title or "Unknown",
             composer=composer or "Unknown",
             performer=performer or "Unknown",
-            db_path=DB_PATH
+            db_path=DB_PATH,
         )
-        
+
         if not ref_id:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to add reference to database"
+                detail="Failed to add reference to database",
             )
-        
+
         return {
             "id": ref_id,
             "title": title,
             "composer": composer,
             "performer": performer,
             "filename": file.filename,
-            "message": "Reference added successfully"
+            "message": "Reference added successfully",
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error adding reference: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error adding reference: {str(e)}"
+            detail=f"Error adding reference: {str(e)}",
         )
     finally:
         # Clean up temporary file
@@ -332,4 +339,3 @@ async def add_reference(
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy"}
-

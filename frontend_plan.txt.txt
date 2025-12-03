@@ -1,0 +1,352 @@
+# Main idea
+The app is for analysis of piano practice sessions. There is a library of reference pieces in midi that are used to compare against the practice recording. Practice recordings are uploaded, and a preliminary scan is run to roughly match each reference file against the new practice recording. The user can edit the pieces that were detected, or their start/stop times, then after confirming the recording is analyzed (what pieces were played from the reference library? What are the start/end indexes of each?) and we collect metadata about performance (bpm, alignment cost, etc.). After that analysis, the user can open a view to explore how their performance aligns with the reference (where was it faster, slower, late, early? What notes were missed or additional?). The user can also open a dedicated view for each reference piece, where they see trends over time (bpm or alignment error of historical practices where this piece was played), common errors, etc.
+# Desired views
+For now there are four main views in the scope. 
+1) Home screen; When the app is accessed, the home screen shows the following: reference files loaded in the database (list in top half of left panel), previous practice files that were analyzed (list in lower half of left panel), in the center an area to upload a file (drag and drop area or button to browse file explorer), on the right some BI dashboard style stuff (TBD? Practices by their average alignment cost over time??) After a practice file is uploaded, the user clicks an analyze button which takes us to view 2 with that practice file. Clicking on another practice on the left panel takes us to view 2 with the corresponding practice file. Clicking on a reference file in the library takes us to view 4 for the corresponding reference file
+2) Practice anatomy view; on the top there is a view of the spectrogram of the loaded practice file (files are uploaded in midi) with a midi player. The spectrogram should be zoomable in time and frequency space with mouse wheel or control + mouse wheel. Below the player is a list of detected reference matches and their start/end indexes. Detected reference matches should be shown on the spectrogram based on their start/end indexes, represented with partially transparent colored highlight boxes. These boxes can be dragged left or right to adjust the start and end indexes. Highlighting a span of time should allow the user to assign a reference label to that span. Once all desired spans have been labeled with reference files, the user can confirm the labels, then deeper analysis will be run and everything saved to the DB. After the analysis is complete, the user can click on any of the assigned pieces (either on the spectrogram or the list) and view 3 is opened.
+3) detailled piece analysis view; This view provides a midi player to playback the performance. There is a score representation of the reference midi file, with the appearance attributes of each note determined by properties of the aligned performance note (color change for early/late onset, etc.). The score should scroll as the recording is played or by the mouse wheel. We can also animate the notes like a karaoke reel or like DDR. Clicking the score should set the recording to playback from the time of the clicked note. Below the score should be the spectrogram of the performance. Clicking on the spectrogram should set playback to start at that time. At the bottom there should be a table with information about the performance (bpm, alignment cost, etc.)
+4) detailled reference file view; This view should show a score of the reference file with the visual attributes of the notes determined by averages of aligned performance notes (similar to in view 3 but historical weighted average of performances with this label rather than a single performance). We can also show charts of BPM over time, aligment cost over time, sections with most frequent errors, etc., this is not needed for MVP.
+Can you first identify any gaps in your knowledge and ask questions to clarify? Then we will produce a full dev spec for each view.
+# Full Spec (to be kept in mind as we do minimal development first)
+
+Since you requested Standard Sheet Music notation, we will use OpenSheetMusicDisplay (OSMD). It is the industry standard for rendering MusicXML/MIDI in the browser, though we will need to build a custom logic layer to inject your "color-coded error analysis" into their rendering engine.
+
+Frontend Architecture Specification
+
+1. Tech Stack Recommendation
+
+    Core Framework: React 18+ (TypeScript).
+
+    Build Tool: Vite.
+
+    State Management: TanStack Query (React Query) is crucial here. Your app is heavily dependent on "Server State" (fetching analysis, waiting for processing, loading history). Global client state (Zustand) can handle the UI state (zoom levels, playback cursor position).
+
+    Visualizations:
+
+        Piano Roll: Konva.js or Pixi.js. These are high-performance 2D canvas libraries. Writing raw Canvas API code is possible, but Konva makes handling "draggable regions" and zooming much easier.
+
+        Sheet Music: OpenSheetMusicDisplay (OSMD).
+
+        Charts: Recharts or VisX.
+
+    Audio Engine: Tone.js + a SoundFont player (e.g., splendid-grand-piano or smplr). Note: MIDI files don't make sound on their own; the browser needs a virtual instrument to play them.
+
+    Styling: Tailwind CSS + Shadcn/UI (for clean, consistent UI components).
+
+2. Shared Domain Models & API Contract (Assumptions)
+
+To make these views work, the Frontend expects the Python backend to provide data in this general shape:
+
+    ReferencePiece: { id, title, midi_data, musicjson_data }
+
+    PracticeSession: { id, timestamp, midi_data, spans_json }
+
+    AnalysisResult: The result of the "Deep Analysis" (DTW).
+
+        Example Data Point: { ref_note_index: 42, perf_note_index: 55, deviation: -20ms, status: very_early, match_type: 'matched' }
+
+3. Detailed View Specifications
+
+View 1: Home / Dashboard
+
+Goal: Ingestion and High-Level History.
+
+    Layout: 3-Column Grid.
+
+    Left Panel (Library & History):
+
+        Component: VirtualList (for performance if history is long).
+
+        Tabs: "Reference Library" vs "Past Practices".
+
+        Action: Clicking an item performs a navigation via React Router (/practice/:id or /reference/:id).
+
+    Center Panel (Upload):
+
+        Component: File Dropzone (react-dropzone).
+
+        Logic:
+
+            User drops MIDI file.
+
+            Frontend POST /api/upload.
+
+            Backend returns a session_id and immediately triggers the "Rough Scan".
+
+            Frontend redirects to View 2.
+
+    Right Panel (BI Dashboard):
+
+        Component: SummaryChart.
+
+        Data: GET /api/stats/user. Simple line chart showing "Average Alignment Cost" over the last 10 sessions.
+
+View 2: Practice Anatomy (The Editor)
+
+Goal: Segmentation and Labeling. The user acts as a "Human in the Loop" to correct the "Rough Scan."
+
+    Top Component: The Interactive Piano Roll
+
+        Tech: Konva.js (Canvas).
+
+        Rendering:
+
+            X-Axis: Time (Seconds).
+
+            Y-Axis: Pitch (MIDI Note Number 21-108).
+
+            Data: The uploaded MIDI notes rendered as small rectangles.
+
+        Interaction (Zoom): Capture wheel event. Modify the scaleX of the Canvas stage.
+
+        Interaction (Regions):
+
+            The "Rough Scan" API returns a list of suggested matches: [{ ref_id: 1, start: 10.5, end: 45.0 }].
+
+            Render these as semi-transparent colored rectangles over the notes.
+
+            Drag Logic: Users can click the edges of these rectangles to update start and end times.
+
+            Labeling: Right-click a region to open a Dropdown to change the ref_id (e.g., "Actually, this was Reference Piece B, not A").
+
+    Bottom Component: Region List
+
+        A table syncing with the Canvas regions. Changing a value here updates the Canvas.
+
+    Footer Action:
+
+        "Run Analysis" Button: Sends the finalized list of regions (start, end, ref_id) to the backend.
+
+        Loading State: Displays a progress bar while the backend runs the expensive DTW Python script.
+
+        Completion: Auto-navigates to View 3.
+
+View 3: Detailed Piece Analysis
+
+Goal: Performance Review. This is the most complex view.
+
+    State Management: PlaybackContext. We need a single "Current Time" variable that drives the Audio Player, The Sheet Music cursor, and the Piano Roll cursor simultaneously.
+
+    Component A: The Score (Top)
+
+        Tech: OpenSheetMusicDisplay (OSMD).
+
+        rendering: Load the Reference XML/MIDI.
+
+        The Coloring Logic (The Hard Part):
+
+            We need to traverse the OSMD visual note elements.
+
+            We match the OSMD note ID to the AnalysisResult data from the backend.
+
+            Style Rule:
+
+                If time_deviation < -50ms (Early) -> Color Note Red.
+
+                If time_deviation > 50ms (Late) -> Color Note Blue.
+
+                If velocity_diff is high (Too loud) -> Add a visual badge or bolder outline.
+
+        Animation: Use OSMD's cursor.show() method, updated inside a requestAnimationFrame loop synced to the Audio Player.
+
+    Component B: The Performance Piano Roll (Middle)
+
+        Tech: Konva.js.
+
+        Visuals: Show the actual user performance.
+
+        Interaction: Clicking a note here sets the global PlaybackContext time, jumping the audio and the sheet music cursor to that spot.
+
+    Component C: Metrics Table (Bottom)
+
+        Static data display: BPM, Total Error, missed notes count.
+
+View 4: Reference File Deep Dive
+
+Goal: Historical Trends.
+
+    Component A: The "Heatmap" Score
+
+        Tech: OSMD.
+
+        Logic: Instead of coloring based on one performance, we color based on the aggregate.
+
+        Algorithm:
+
+            Fetch all past performance errors for this specific note.
+
+            Calculate average error.
+
+            If avg_error is high, color the note Orange (Warning: Chronic Problem Area).
+
+    Component B: Trend Charts
+
+        Tech: Recharts.
+
+        Chart 1: "Speed over Time" (Are you playing this piece faster or slower over the weeks?).
+
+        Chart 2: "Accuracy over Time" (Is the alignment cost going down?).
+
+4. Development Roadmap & Priorities
+
+    Phase 1 (The Skeleton):
+
+        Setup React, Router, and Layouts.
+
+        Build the Backend API Connectors (Mocked at first).
+
+        Implement View 1 (Upload & File handling).
+
+    Phase 2 (The Canvas Engine):
+
+        Build the Piano Roll Component (View 2). This is tricky interactive work.
+
+        Implement the "Region" drag-and-drop logic.
+
+    Phase 3 (The Score Engine):
+
+        Implement OSMD for View 3.
+
+        Connect the Audio Player (Tone.js) to the visual cursor.
+
+        Implement the "Coloring" logic based on backend data.
+
+    Phase 4 (Polish):
+
+        Build View 4 (Charts).
+
+        Refine styling and responsiveness.
+
+Key Questions for the Backend Team
+
+To ensure I build the API connectors correctly, I need to ask the backend team:
+
+    Data Format: For View 3 coloring, can the API return a list of objects mapped to the Reference note indices? (e.g., errors: { [reference_note_index]: { deviation: -0.5, status: 'early' } }).
+
+    File Hosting: When I request a piece, will you serve a URL to the .mid and .musicxml files, or send the raw binary data in the JSON response? (URL is preferred for caching).
+
+
+# MVP Scope Specification 
+Designed to be the foundational layer for the full architecture.
+
+The MVP Core User Story
+
+    "As a pianist, I want to upload a MIDI recording of a specific piece and immediately see a sheet music view indicating which notes I played early or late, so I can correct my rhythm."
+
+1. Scope Adjustments (Cut vs. Keep)
+
+Feature	Full Scope	MVP Scope	Why?
+Authentication	User Accounts	Single User / No Auth	Simplifies DB/State. Assume one "Local User" for now.
+Upload	Drag & Drop + Batch	Standard File Picker	Native HTML input is free; DnD takes dev time.
+Home Dashboard	BI Charts	Simple List	Just show "My Last 5 Uploads."
+Segmentation	Complex Drag/Resize Canvas	Read-Only List	Trust the backend's "Rough Scan" for now. No editing start/stop times.
+Score View	Animated, Scrolling, Colored	Static, Colored, Playback	Animation is hard. Static coloring is the core value.
+Visualization	Sheet Music + Spectrogram	Sheet Music Only	The Spectrogram/Piano Roll is redundant for the MVP.
+History View	Aggregate Heatmaps	None	Out of scope.
+
+2. MVP View Specifications
+
+View 1: Home & Upload (Simplified)
+
+    Layout: A simple, clean page with two sections.
+
+    Section A (Upload):
+
+        A standard <input type="file" accept=".mid">.
+
+        Upon selection, show a "Processing..." spinner.
+
+        Architecture note: We still hit the POST /analyze endpoint. We just handle the response simpler.
+
+    Section B (Recent Activity):
+
+        A simple table: Date | Filename | Accuracy Score | Link.
+
+        Clicking a link goes to View 3.
+
+    Reference Library:
+
+        Hardcoded or a simple dropdown. For MVP, we might assume the system only knows about 3-5 specific pieces (e.g., "Moonlight Sonata", "Minuet in G") to test the specific backend logic.
+
+View 2: The "Confirmation" (Drastically Simplified)
+
+    Change: Instead of a complex timeline editor, this becomes a simple "Review Results" Modal or Interstitial Page.
+
+    Logic:
+
+        Backend runs the scan.
+
+        Frontend displays: "We detected Moonlight Sonata starting at 0:05. Proceed?"
+
+        Action: User clicks "Yes, Analyze."
+
+        Architecture note: This preserves the "step" in the flow. Later, we replace this simple text prompt with the complex Canvas Editor without changing the routing logic.
+
+View 3: Result & Playback (The Core Value)
+
+    Component A: The Player Control:
+
+        Play/Pause button.
+
+        A simple scrub bar (HTML <input type="range">).
+
+        Tech: Tone.js + SoundFont.
+
+    Component B: The Sheet Music (OSMD):
+
+        Load the Reference XML.
+
+        The MVP Feature: Apply static coloring once on load.
+
+            Iterate through the AnalysisResult.
+
+            If status === 'early', make note Red.
+
+            If status === 'late', make note Blue.
+
+            If status === 'missed', make note Grey/Transparent.
+
+        Interaction: Clicking a note plays the audio from that timestamp.
+
+    Component C: The Score Card:
+
+        Just one big number: "85% Alignment."
+
+3. Architecture Preservation (Future-Proofing)
+
+Even though we are simplifying the UI, the Code Structure will be ready for the full app:
+
+    State Management (Zustand):
+
+        We will still create a useProjectStore.
+
+        It will have fields for regions, currentCursorTime, zoomLevel.
+
+        MVP: We just won't use zoomLevel or editable regions yet, but the variable is there.
+
+    API Services:
+
+        We will write the full interface for AnalysisService.
+
+        fetchAnalysis(id) will be fully typed.
+
+    Component Isolation:
+
+        We will build <ScoreDisplay /> as an isolated component.
+
+        Later, we can easily drop <PianoRollDisplay /> right next to it without rewriting the Score component.
+
+4. MVP Development Plan (1-2 Weeks)
+
+    Day 1-2: Set up Repo, Tone.js, and OSMD. Get a hardcoded MIDI file to play sound in the browser. (This is often the hardest technical hurdle).
+
+    Day 3-4: Build the "Upload -> Backend -> Frontend" loop. Get the JSON data into the browser console.
+
+    Day 5-7: Implement the Coloring Logic on the Sheet Music. This is the "Wow" factor.
+
+    Day 8-9: Playback sync. Make the cursor move (even if it doesn't scroll) while audio plays.
+
+    Day 10: Polish and basic CSS.
+
+
+C:\Users\fwban\AppData\Local\Packages\Microsoft.Office.OneNote_8wekyb3d8bbwe\LocalState\AppData\Local\OneNote\16.0\Backup_UserInitiated

@@ -1,15 +1,17 @@
-import sqlite3
 import json
-from typing import List, Dict, Optional, Any
-from src.common import get_logger
-from src.load_midi import load_midi_notes, create_pitch_vector
 import os
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+from src.common import get_logger
+from src.load_midi import create_pitch_vector, load_midi_notes
 
 logger = get_logger(__name__)
-DB_PATH = './data/reference_library.db'
-TEST_DB_PATH = './data/reference_library_test.db'
-REF_TABLE = 'reference_midis'
-SESSION_TABLE = 'practice_sessions'
+DB_PATH = "./data/reference_library.db"
+TEST_DB_PATH = "./data/reference_library_test.db"
+REF_TABLE = "reference_midis"
+SESSION_TABLE = "practice_sessions"
+
 
 def init_db(db_path: str = DB_PATH):
     """Initializes the SQLite database and creates both reference and session tables."""
@@ -17,7 +19,7 @@ def init_db(db_path: str = DB_PATH):
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
+
         # 1. Reference MIDI Table (Existing)
         cursor.execute(f"""
             CREATE TABLE IF NOT EXISTS {REF_TABLE} (
@@ -41,7 +43,7 @@ def init_db(db_path: str = DB_PATH):
                 spans_data TEXT                   -- JSON list of identified spans and analysis results
             )
         """)
-        
+
         conn.commit()
         print(f"Database initialized at {db_path}.")
     except sqlite3.Error as e:
@@ -50,14 +52,16 @@ def init_db(db_path: str = DB_PATH):
         if conn:
             conn.close()
 
+
 # --- Reference MIDI Functions (Already updated, retaining here for completeness) ---
 
+
 def add_reference_midi(
-    filepath: str, 
-    title: str = "Unknown", 
-    composer: str = "Unknown", 
-    performer: str = "Unknown", 
-    db_path: str = DB_PATH
+    filepath: str,
+    title: str = "Unknown",
+    composer: str = "Unknown",
+    performer: str = "Unknown",
+    db_path: str = DB_PATH,
 ) -> Optional[int]:
     """
     Adds a new reference MIDI or returns the ID of the existing one.
@@ -71,14 +75,20 @@ def add_reference_midi(
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
+
         # Check for Existing Entry by filepath
-        cursor.execute(f"SELECT id FROM {REF_TABLE} WHERE filename = ?", (filepath,))
+        cursor.execute(
+            f"SELECT id FROM {REF_TABLE} WHERE filename = ?", (filepath,)
+        )
         existing = cursor.fetchone()
-        
+
         if existing:
             existing_id = existing[0]
-            logger.info("Reference file '%s' already exists in DB with ID: %s. Skipping duplicate.", filepath, existing_id)
+            logger.info(
+                "Reference file '%s' already exists in DB with ID: %s. Skipping duplicate.",
+                filepath,
+                existing_id,
+            )
             return existing_id
 
         # Insert New Entry
@@ -89,24 +99,28 @@ def add_reference_midi(
             performer if performer != "Unknown" else None,
             filepath if filepath != "Unknown" else None,
             note_count if note_count != "Unknown" else None,
-            feature_vector if feature_vector != "Unknown" else None
+            feature_vector if feature_vector != "Unknown" else None,
         )
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             INSERT INTO {REF_TABLE} (title, composer, performer, filename, note_count, feature_vector)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, values)
-        
+        """,
+            values,
+        )
+
         conn.commit()
         new_id = cursor.lastrowid
         logger.info("Added new reference '%s'. New ID: %s", title, new_id)
         return new_id
-        
+
     except sqlite3.Error as e:
         logger.info("Error processing reference: %s", e)
         return None
     finally:
         if conn:
             conn.close()
+
 
 def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
     """Retrieves all references from the database."""
@@ -116,16 +130,18 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
-        cursor.execute(f"SELECT id, title, composer, performer, filename, note_count, feature_vector FROM {REF_TABLE}")
+
+        cursor.execute(
+            f"SELECT id, title, composer, performer, filename, note_count, feature_vector FROM {REF_TABLE}"
+        )
         rows = cursor.fetchall()
-        
+
         cols = [column[0] for column in cursor.description]
-        
+
         for row in rows:
             ref_data = dict(zip(cols, row))
             references.append(ref_data)
-            
+
         return references
     except sqlite3.Error as e:
         logger.info("Error retrieving references: %s", e)
@@ -134,14 +150,16 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
         if conn:
             conn.close()
 
+
 # --- Practice Session Functions (NEW) ---
 
+
 def add_practice_session(
-    timestamp: str, 
-    filename: str, 
-    duration: float, 
-    spans_analysis: List[Dict[str, Any]], 
-    db_path: str = DB_PATH
+    timestamp: str,
+    filename: str,
+    duration: float,
+    spans_analysis: List[Dict[str, Any]],
+    db_path: str = DB_PATH,
 ) -> Optional[int]:
     """
     Adds a new practice session record, including the results of the span analysis.
@@ -151,35 +169,50 @@ def add_practice_session(
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
+
         # Check for Existing Entry by filename
-        cursor.execute(f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?", (filename,))
+        cursor.execute(
+            f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?", (filename,)
+        )
         existing = cursor.fetchone()
-        
+
         if existing:
             existing_id = existing[0]
-            logger.info("Practice session with filename '%s' already exists in DB with ID: %s. Skipping duplicate.", filename, existing_id)
+            logger.info(
+                "Practice session with filename '%s' already exists in DB with ID: %s. Skipping duplicate.",
+                filename,
+                existing_id,
+            )
             return existing_id
-        
+
         # Convert the complex list of spans into a JSON string for storage
         spans_json = json.dumps(spans_analysis)
-        
-        cursor.execute(f"""
+
+        cursor.execute(
+            f"""
             INSERT INTO {SESSION_TABLE} (timestamp, filename, duration, spans_data)
             VALUES (?, ?, ?, ?)
-        """, (timestamp, filename, duration, spans_json))
-        
+        """,
+            (timestamp, filename, duration, spans_json),
+        )
+
         conn.commit()
         new_id = cursor.lastrowid
         logger.info("Added new practice session: ID %s", new_id)
         return new_id
-        
+
     except sqlite3.IntegrityError:
         # Fallback: This should not happen if we check first, but handle it gracefully
-        logger.warning("Integrity error: Session with filename '%s' already exists (should have been caught by check).", filename)
+        logger.warning(
+            "Integrity error: Session with filename '%s' already exists (should have been caught by check).",
+            filename,
+        )
         # Try to get the existing ID
         try:
-            cursor.execute(f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?", (filename,))
+            cursor.execute(
+                f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?",
+                (filename,),
+            )
             existing = cursor.fetchone()
             if existing:
                 return existing[0]
@@ -193,35 +226,42 @@ def add_practice_session(
         if conn:
             conn.close()
 
-def get_session_by_id(session_id: int, db_path: str = DB_PATH) -> Optional[Dict]:
+
+def get_session_by_id(
+    session_id: int, db_path: str = DB_PATH
+) -> Optional[Dict]:
     """Retrieves a single practice session record and parses the spans data."""
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
-        cursor.execute(f"SELECT id, timestamp, filename, duration, spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,))
+
+        cursor.execute(
+            f"SELECT id, timestamp, filename, duration, spans_data FROM {SESSION_TABLE} WHERE id = ?",
+            (session_id,),
+        )
         row = cursor.fetchone()
-        
+
         if not row:
             return None
-        
-        cols = ['id', 'timestamp', 'filename', 'duration', 'spans_data']
+
+        cols = ["id", "timestamp", "filename", "duration", "spans_data"]
         session_data = dict(zip(cols, row))
-        
+
         # Convert the JSON string back into a Python list/dict structure
-        if session_data['spans_data']:
-            session_data['spans'] = json.loads(session_data['spans_data'])
-        del session_data['spans_data'] # Clean up the raw JSON key
-        
+        if session_data["spans_data"]:
+            session_data["spans"] = json.loads(session_data["spans_data"])
+        del session_data["spans_data"]  # Clean up the raw JSON key
+
         return session_data
-        
+
     except sqlite3.Error as e:
         print(f"Error retrieving session: {e}")
         return None
     finally:
         if conn:
             conn.close()
+
 
 def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
     """
@@ -233,29 +273,33 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
-        cursor.execute(f"SELECT id, timestamp, filename, duration FROM {SESSION_TABLE} ORDER BY timestamp DESC")
+
+        cursor.execute(
+            f"SELECT id, timestamp, filename, duration FROM {SESSION_TABLE} ORDER BY timestamp DESC"
+        )
         rows = cursor.fetchall()
-        
-        cols = ['id', 'timestamp', 'filename', 'duration']
-        
+
+        cols = ["id", "timestamp", "filename", "duration"]
+
         for row in rows:
             session_data = dict(zip(cols, row))
             # Extract title from filename (basename without extension)
-            filename = session_data['filename']
+            filename = session_data["filename"]
             title = os.path.basename(filename)
-            if title.endswith('.mid') or title.endswith('.midi'):
+            if title.endswith(".mid") or title.endswith(".midi"):
                 title = title[:-4]
-            
+
             # Format for frontend
             session_info = {
-                'id': f"sess-{session_data['id']}",  # Frontend expects string IDs like 'sess-101'
-                'title': title,
-                'date': session_data['timestamp'].split('T')[0] if 'T' in session_data['timestamp'] else session_data['timestamp'][:10],
-                'status': 'Analyzed',  # Default status
+                "id": f"sess-{session_data['id']}",  # Frontend expects string IDs like 'sess-101'
+                "title": title,
+                "date": session_data["timestamp"].split("T")[0]
+                if "T" in session_data["timestamp"]
+                else session_data["timestamp"][:10],
+                "status": "Analyzed",  # Default status
             }
             sessions.append(session_info)
-            
+
         return sessions
     except sqlite3.Error as e:
         logger.info("Error retrieving sessions: %s", e)
