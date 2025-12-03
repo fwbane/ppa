@@ -19,5 +19,3 @@ for id, perf in sorted(session.performances.items(), key=lambda x: x[1][0].perfo
     logger.info(f"Number of additional notes: {len([n for n in perf[0].performance_notes if n.match_type == 'additional'])}")
     logger.info(f"Number of missed notes: {len([n for n in perf[0].performance_notes if n.match_type == 'missed'])}")
     logger.info(f"Counter of error_types: {Counter([n.error_category for n in perf[0].performance_notes])}")
-
-perf[0].visualize(save_path='test.svg')

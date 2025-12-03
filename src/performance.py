@@ -528,5 +528,6 @@ class Performance:
             file_format = format_map.get(file_ext, 'png')
             plt.savefig(save_path, dpi=150, bbox_inches='tight', format=file_format)
             logger.info("Visualization saved to %s", save_path)
+            plt.close()
         else:
             plt.show()

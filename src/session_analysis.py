@@ -27,16 +27,23 @@ def _scan_single_reference(
     the performance within the pitch tolerance threshold.
     """
     ref_id = ref_data['id']
+    ref_title = ref_data.get('title', f'Ref {ref_id}')
+    
     if ref_data['feature_vector'] and type(ref_data['feature_vector']) == str:
         V_R = np.array([int(p) for p in ref_data['feature_vector'].split(',')])
     else:
         V_R = np.array(ref_data['feature_vector']) # V_R is already a list of ints
     R_len = len(V_R)
 
+    logger.debug("[%s] Sliding window scan: Reference length=%d, Performance length=%d", 
+                ref_title, R_len, P_len)
+
     if R_len == 0 or P_len < R_len:
+        logger.debug("[%s] Skipping: Reference empty or longer than performance", ref_title)
         return ref_id, [] # Return empty spans if invalid
 
     spans = []
+    matches_found = 0
     
     # Vectorized sliding window matching with weighted combination
     for i in range(P_len - R_len + 1):
@@ -68,7 +75,12 @@ def _scan_single_reference(
             # Match found: record as span (start_index, end_index)
             end_index = i + R_len - 1
             spans.append((i, end_index))
+            matches_found += 1
+            if matches_found <= 3:  # Log first few matches
+                logger.debug("[%s] Match at position %d: score=%.3f (exact=%.3f, L1=%.3f)", 
+                            ref_title, i, combined_score, exact_match_ratio, l1_score)
 
+    logger.debug("[%s] Sliding window scan complete: found %d match(es)", ref_title, len(spans))
     return ref_id, spans
 
 
@@ -177,12 +189,13 @@ def _scan_single_reference_histogram(
 # --- Constants ---
 # How many notes ahead we look for the next correct note before giving up.
 # If you play messy (lots of wrong notes in between), increase this.
-SEARCH_LOOKAHEAD = 8 
+SEARCH_LOOKAHEAD = 5
+SEARCH_LOOKBEHIND = 5
 
 # Minimum percentage of the reference notes that must be found to count as a match.
 # 1.0 = You must play every single note in the reference.
 # 0.8 = You can skip/miss 20% of the notes and still match.
-MATCH_COMPLETENESS_THRESHOLD = 0.9
+MATCH_COMPLETENESS_THRESHOLD = 0.7
 
 def _scan_single_reference_sequential(
     ref_data: Dict, 
@@ -194,6 +207,7 @@ def _scan_single_reference_sequential(
     Enforces order but allows for insertions (wrong notes) and tempo variation.
     """
     ref_id = ref_data['id']
+    ref_title = ref_data.get('title', f'Ref {ref_id}')
     
     # 1. Parse Reference Vector
     if isinstance(ref_data.get('feature_vector'), str):
@@ -202,15 +216,23 @@ def _scan_single_reference_sequential(
         V_R = np.array(ref_data['feature_vector'])
     
     R_len = len(V_R)
+    logger.debug("[%s] Starting scan: Reference length=%d, Performance length=%d", ref_title, R_len, P_len)
+    
     if R_len == 0 or P_len < R_len:
+        logger.debug("[%s] Skipping: Reference empty or longer than performance", ref_title)
         return ref_id, []
 
     matches = []
     
     # P_idx is our cursor in the Performance (V_P)
     P_idx = 0
+    search_attempts = 0
+    
+    logger.debug("[%s] Reference first 10 pitches: %s", ref_title, V_R[:10].tolist())
+    logger.debug("[%s] Performance first 50 pitches: %s", ref_title, V_P[:50].tolist())
     
     while P_idx < P_len:
+        search_attempts += 1
         # Optimization: Fast-forward to find the START note of the reference
         # We search in V_P starting from current P_idx
         start_note = V_R[0]
@@ -220,7 +242,13 @@ def _scan_single_reference_sequential(
         potential_starts = np.where(V_P[P_idx:] == start_note)[0]
         
         if len(potential_starts) == 0:
+            logger.debug("[%s] No more start notes (pitch %d) found after position %d/%d", 
+                        ref_title, start_note, P_idx, P_len)
             break # Reference start note never appears again
+        
+        if search_attempts <= 5:  # Log first few attempts
+            logger.debug("[%s] Found %d potential start(s) at position %d (pitch %d)", 
+                        ref_title, len(potential_starts), P_idx, start_note)
             
         # Move our global cursor to the first found instance of the start note
         current_p_idx = P_idx + potential_starts[0]
@@ -233,11 +261,18 @@ def _scan_single_reference_sequential(
         p_cursor = current_p_idx + 1 # Start searching performance from the next note
         
         notes_matched = 1
+        notes_skipped = 0
+        max_notes_to_log = 20  # Log details for first N notes
+        
+        if search_attempts <= 3:  # Log details for first few attempts
+            logger.debug("[%s] Starting match attempt %d at perf index %d (pitch %d)", 
+                        ref_title, search_attempts, current_p_idx, start_note)
         
         while r_cursor < R_len and p_cursor < P_len:
             target_note = V_R[r_cursor]
             
-            # Define the search window in the performance (from p_cursor to p_cursor + LOOKAHEAD)
+            # Define the search window in the performance (from p_cursor -LOOKBEHIND to p_cursor + LOOKAHEAD)
+            window_start = max(p_cursor - SEARCH_LOOKBEHIND, 0)
             window_end = min(p_cursor + SEARCH_LOOKAHEAD, P_len)
             search_window = V_P[p_cursor : window_end]
             
@@ -252,10 +287,19 @@ def _scan_single_reference_sequential(
                 r_cursor += 1
                 notes_matched += 1
                 match_end_index = p_cursor - 1 # Update the end of the match
+                
+                if search_attempts <= 3 and notes_matched <= max_notes_to_log:
+                    logger.debug("[%s]   ✓ Matched note %d/%d (pitch %d) at perf index %d", 
+                                ref_title, notes_matched, R_len, target_note, match_end_index)
             else:
                 # NOT FOUND within lookahead.
                 # This might be a missing note in your playing.
                 # We skip the reference note (give up on it) and try to find the NEXT reference note.
+                notes_skipped += 1
+                if search_attempts <= 3 and r_cursor <= max_notes_to_log:
+                    logger.debug("[%s]   ✗ Skipped note %d/%d (pitch %d) - not found in window [%d:%d]", 
+                                ref_title, r_cursor, R_len, target_note, p_cursor, window_end)
+                    logger.debug("[%s]     Window pitches: %s", ref_title, search_window.tolist())
                 r_cursor += 1
                 # We do NOT advance p_cursor substantially, essentially "waiting" 
                 # for the sequence to pick back up, but we prevent infinite loops.
@@ -265,17 +309,28 @@ def _scan_single_reference_sequential(
         # --- Evaluate the Candidate Span ---
         match_percentage = notes_matched / R_len
         
+        logger.debug("[%s] Match attempt %d: matched %d/%d notes (%.1f%%), skipped %d, threshold=%.1f%%", 
+                    ref_title, search_attempts, notes_matched, R_len, match_percentage * 100, 
+                    notes_skipped, MATCH_COMPLETENESS_THRESHOLD * 100)
+        
         if match_percentage >= MATCH_COMPLETENESS_THRESHOLD:
             # Valid Match
             matches.append((int(match_start_index), int(match_end_index)))
+            logger.debug("[%s] ✓ VALID MATCH: span [%d:%d], matched %d/%d notes (%.1f%%)", 
+                       ref_title, match_start_index, match_end_index, notes_matched, R_len, match_percentage * 100)
             # Move main P_idx past this match to avoid overlapping detection of the same notes
             P_idx = match_end_index + 1
         else:
             # Failed Match
             # We found the start, but the rest didn't follow.
+            if search_attempts <= 5:
+                logger.debug("[%s] ✗ Failed match: only %.1f%% matched (need %.1f%%)", 
+                            ref_title, match_percentage * 100, MATCH_COMPLETENESS_THRESHOLD * 100)
             # Advance P_idx by 1 so we can look for a new start note immediately after
             P_idx = match_start_index + 1
 
+    logger.debug("[%s] Scan complete: found %d match(es) after %d search attempts", 
+               ref_title, len(matches), search_attempts)
     return ref_id, matches
 
 def generate_candidate_refinements(
@@ -790,7 +845,9 @@ def scan_performance(
     # Calculate effective max workers (don't exceed the number of references)
     effective_workers = min(max_workers, len(reference_library))
 
-    print(f"Starting parallel scan with {effective_workers} processes...")
+    logger.info("Starting parallel scan with %d processes against %d references...", 
+               effective_workers, len(reference_library))
+    logger.debug("Performance vector length: %d notes", P_len)
 
     # Use ProcessPoolExecutor for CPU-bound tasks (the NumPy calculations)
     with concurrent.futures.ProcessPoolExecutor(max_workers=effective_workers) as executor:
@@ -807,6 +864,12 @@ def scan_performance(
             try:
                 ref_id, spans = future.result()
                 all_spans[ref_id] = spans
+                ref_info = next((r for r in reference_library if r['id'] == ref_id), None)
+                ref_title = ref_info.get('title', f'Ref {ref_id}') if ref_info else f'Ref {ref_id}'
+                if spans:
+                    logger.info("[%s] Found %d span(s)", ref_title, len(spans))
+                else:
+                    logger.debug("[%s] No spans found", ref_title)
             except (ValueError, IndexError, RuntimeError) as exc:
                 ref_id = futures.get(future, "unknown")
                 logger.warning("Reference ID %s generated an exception: %s", ref_id, exc)

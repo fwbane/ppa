@@ -72,13 +72,13 @@ def add_reference_midi(
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
         
-        # Check for Existing Entry
+        # Check for Existing Entry by filepath
         cursor.execute(f"SELECT id FROM {REF_TABLE} WHERE filename = ?", (filepath,))
-        existing_id = cursor.fetchone()
+        existing = cursor.fetchone()
         
-        if existing_id:
-            existing_id = existing_id[0]
-            #logger.info(f"File '{filepath}' already exists in DB. Reusing ID: {existing_id}.")
+        if existing:
+            existing_id = existing[0]
+            logger.info("Reference file '%s' already exists in DB with ID: %s. Skipping duplicate.", filepath, existing_id)
             return existing_id
 
         # Insert New Entry
@@ -145,11 +145,21 @@ def add_practice_session(
 ) -> Optional[int]:
     """
     Adds a new practice session record, including the results of the span analysis.
+    If a session with the same filename already exists, returns the existing ID instead of creating a duplicate.
     """
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
+        
+        # Check for Existing Entry by filename
+        cursor.execute(f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?", (filename,))
+        existing = cursor.fetchone()
+        
+        if existing:
+            existing_id = existing[0]
+            logger.info("Practice session with filename '%s' already exists in DB with ID: %s. Skipping duplicate.", filename, existing_id)
+            return existing_id
         
         # Convert the complex list of spans into a JSON string for storage
         spans_json = json.dumps(spans_analysis)
@@ -161,14 +171,23 @@ def add_practice_session(
         
         conn.commit()
         new_id = cursor.lastrowid
-        print(f"Added new practice session: ID {new_id}")
+        logger.info("Added new practice session: ID %s", new_id)
         return new_id
         
     except sqlite3.IntegrityError:
-        print(f"Error: Session with filename '{filename}' already exists.")
+        # Fallback: This should not happen if we check first, but handle it gracefully
+        logger.warning("Integrity error: Session with filename '%s' already exists (should have been caught by check).", filename)
+        # Try to get the existing ID
+        try:
+            cursor.execute(f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?", (filename,))
+            existing = cursor.fetchone()
+            if existing:
+                return existing[0]
+        except:
+            pass
         return None
     except sqlite3.Error as e:
-        print(f"Error adding practice session: {e}")
+        logger.error("Error adding practice session: %s", e)
         return None
     finally:
         if conn:

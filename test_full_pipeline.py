@@ -47,8 +47,8 @@ def scan_directory_for_references(ref_dir: str) -> List[str]:
 
 def prepare_reference_library(ref_dir: str, db_path: str = TEST_DB_PATH) -> None:
     """Adds all references from a directory (or dummy data) to the DB."""
-    if os.path.exists(db_path) and db_path == TEST_DB_PATH:
-        os.remove(db_path)
+    # if os.path.exists(db_path) and db_path == TEST_DB_PATH:
+    #     os.remove(db_path)
     init_db(db_path)
     print("--- ⚙️ Database Initialized ---")
 
@@ -213,16 +213,16 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
             safe_title = safe_title.replace(' ', '_')
             
             for i, performance in enumerate(performance_list):
-                # Create filename: title_span_index.svg
+                # Create filename: title_span_index.png
                 if len(performance_list) > 1:
-                    filename = f"{safe_title}_{i+1}.svg"
+                    filename = f"{safe_title}_{i+1}.png"
                 else:
-                    filename = f"{safe_title}.svg"
+                    filename = f"{safe_title}.png"
                 
-                svg_path = viz_dir / filename
+                png_path = viz_dir / filename
                 
                 try:
-                    performance.visualize(save_path=str(svg_path))
+                    performance.visualize(save_path=str(png_path))
                     viz_count += 1
                     print(f"  ✅ Saved: {filename}")
                 except Exception as viz_error:
