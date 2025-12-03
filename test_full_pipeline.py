@@ -14,8 +14,9 @@ Tests the complete workflow:
 """
 
 import os
-import sys
 import argparse
+import shutil
+from pathlib import Path
 from typing import List
 
 from src.common import get_logger
@@ -46,6 +47,8 @@ def scan_directory_for_references(ref_dir: str) -> List[str]:
 
 def prepare_reference_library(ref_dir: str, db_path: str = TEST_DB_PATH) -> None:
     """Adds all references from a directory (or dummy data) to the DB."""
+    if os.path.exists(db_path) and db_path == TEST_DB_PATH:
+        os.remove(db_path)
     init_db(db_path)
     print("--- ⚙️ Database Initialized ---")
 
@@ -116,9 +119,9 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
     print(f"Performance File: {perf_path}")
     
     # 5. Create Session Object
-    print("\n[Step 4/9] Creating Session object...")
+    print("\n[Step 4/10] Creating Session object...")
     try:
-        session = Session(performance_path=perf_path)
+        session = Session(performance_file_path=perf_path)
         print(f"Loaded {len(session.performance_notes)} performance notes")
         print(f"Session duration: {session.duration:.2f} seconds")
     except Exception as e:
@@ -126,7 +129,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         return
     
     # 6. Scan and Identify Spans
-    print("\n[Step 5/9] Scanning performance and identifying spans...")
+    print("\n[Step 5/10] Scanning performance and identifying spans...")
     try:
         session.scan_and_identify(reference_library)
         total_spans = sum(len(spans) for spans in session.detected_spans.values())
@@ -142,7 +145,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         return
     
     # 7. Create Performance Objects
-    print("\n[Step 6/9] Creating Performance objects for each span...")
+    print("\n[Step 6/10] Creating Performance objects for each span...")
     try:
         session.create_performances(reference_library)
         total_performances = sum(len(perfs) for perfs in session.performances.values())
@@ -154,7 +157,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         return
     
     # 8. Run DTW Analysis
-    print("\n[Step 7/9] Running DTW analysis on all performances...")
+    print("\n[Step 7/10] Running DTW analysis on all performances...")
     try:
         session.run_dtw_analysis()
         print("DTW analysis completed")
@@ -165,7 +168,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         return
     
     # 9. Process Results
-    print("\n[Step 8/9] Processing DTW results...")
+    print("\n[Step 8/10] Processing DTW results...")
     try:
         session.process_all_results()
         print("Results processing completed")
@@ -175,8 +178,65 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         traceback.print_exc()
         return
     
-    # 10. Save to Database
-    print("\n[Step 9/9] Saving session to database...")
+    # 10. Save Visualizations
+    print("\n[Step 9/10] Saving visualizations...")
+    try:
+        # Get basename of performance file (without extension)
+        perf_basename = Path(perf_path).stem
+        
+        # Create visualization directory
+        viz_dir = Path("visualizations") / perf_basename
+        
+        # If directory exists, delete all contents before creating new visualizations
+        if viz_dir.exists():
+            for item in viz_dir.iterdir():
+                if item.is_file():
+                    item.unlink()
+                elif item.is_dir():
+                    shutil.rmtree(item)
+            print(f"Cleaned existing directory: {viz_dir}")
+        
+        # Create directory (if it doesn't exist)
+        viz_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create a lookup dict for reference titles
+        ref_lookup = {ref['id']: ref for ref in reference_library}
+        
+        # Save visualization for each performance
+        viz_count = 0
+        for ref_id, performance_list in session.performances.items():
+            ref_data = ref_lookup.get(ref_id, {})
+            ref_title = ref_data.get('title', f"Reference_{ref_id}")
+            
+            # Sanitize filename (remove invalid characters)
+            safe_title = "".join(c for c in ref_title if c.isalnum() or c in (' ', '-', '_')).strip()
+            safe_title = safe_title.replace(' ', '_')
+            
+            for i, performance in enumerate(performance_list):
+                # Create filename: title_span_index.svg
+                if len(performance_list) > 1:
+                    filename = f"{safe_title}_{i+1}.svg"
+                else:
+                    filename = f"{safe_title}.svg"
+                
+                svg_path = viz_dir / filename
+                
+                try:
+                    performance.visualize(save_path=str(svg_path))
+                    viz_count += 1
+                    print(f"  ✅ Saved: {filename}")
+                except Exception as viz_error:
+                    print(f"  ⚠️  Failed to save {filename}: {viz_error}")
+        
+        print(f"✅ Saved {viz_count} visualization(s) to {viz_dir}")
+    except Exception as e:
+        print(f"🚫 Error saving visualizations: {e}")
+        import traceback
+        traceback.print_exc()
+        # Don't return - continue with database save
+    
+    # 11. Save to Database
+    print("\n[Step 10/10] Saving session to database...")
     try:
         session_id = session.save_to_db(db_path=db_path)
         if session_id:
@@ -190,7 +250,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         traceback.print_exc()
         return
     
-    # 11. Verify Database Entry
+    # 12. Verify Database Entry
     print("\n[Verification] Verifying database entry...")
     try:
         saved_session = get_session_by_id(session_id, db_path)
@@ -205,7 +265,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
     except Exception as e:
         print(f"🚫 Error verifying database entry: {e}")
     
-    # 12. Print Summary
+    # 13. Print Summary
     print("\n" + "="*60)
     print("--- 📊 Pipeline Test Summary ---")
     print("="*60)
