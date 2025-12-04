@@ -11,7 +11,7 @@ logger = get_logger(__name__)
 from src.db_manager import init_db, add_reference_midi, get_all_references, add_practice_session, TEST_DB_PATH
 from src.session_analysis import scan_performance
 from src.note import Note 
-from src.load_midi import load_midi_notes
+from src.load_midi import load_midi_notes, scan_directory_for_references, prepare_reference_library
 # --- Constants for Fallback ---
 DUMMY_REF_FILENAME = "./data/ref_c_scale_dummy.mid"
 DUMMY_PERF_FILENAME = "./data/perf_session_dummy.mid"
@@ -67,8 +67,8 @@ def prepare_reference_library(ref_dir: str, db_path = TEST_DB_PATH) -> None:
     """Adds all references from a directory (or dummy data) to the DB."""
     
     
-    # if os.path.exists(db_path) and db_path == TEST_DB_PATH:
-    #     os.remove(db_path)
+    if os.path.exists(db_path) and db_path == TEST_DB_PATH:
+        os.remove(db_path)
     init_db(db_path)
     print("--- ⚙️ Database Initialized ---")
 

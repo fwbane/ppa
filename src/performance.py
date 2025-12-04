@@ -5,7 +5,7 @@ from typing import Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from .common import get_logger
-from .dtw import calculate_midi_dtw_score
+from .dtw import calculate_pitch_dtw_score
 from .load_midi import load_midi_notes
 from .note import Note
 
@@ -37,9 +37,8 @@ class Performance:
 
     def __init__(
         self,
-        reference_path: str = None,
+        ref_id: int = None,
         performance_path: str = None,
-        reference_notes: List[Note] = None,
         performance_notes: List[Note] = None,
     ) -> None:
         """
@@ -51,13 +50,11 @@ class Performance:
             reference_notes: List of Note objects for reference (if not using reference_path)
             performance_notes: List of Note objects for performance (if not using performance_path)
         """
-        if reference_notes is not None:
-            self.reference_notes: List[Note] = reference_notes
-        elif reference_path is not None:
-            self.reference_notes: List[Note] = load_midi_notes(reference_path)
+        if ref_id is not None:
+            self.ref_id: int = ref_id
         else:
             raise ValueError(
-                "Must provide either reference_path or reference_notes"
+                "Must provide ref_id"
             )
 
         if performance_notes is not None:
@@ -72,7 +69,7 @@ class Performance:
             )
 
         self.alignment_score: float = 0.0
-        self.alignment_path: np.ndarray = None
+        self.alignment_path: List[Tuple[int,int]] = None
         self.weights: Dict[str, float] = {}
 
     def run_dtw_analysis(
@@ -137,6 +134,7 @@ class Performance:
 
         ratios = []
         for ref_note, perf_note in history:
+            
             ref_dur = ref_note.duration
             perf_dur = perf_note.duration
 

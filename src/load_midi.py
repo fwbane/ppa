@@ -1,12 +1,13 @@
 # import pretty_midi
 from typing import List
+import os
 
 from .common import get_logger
 from .common.io import load_midi
 from .note import Note
+from .dtw import preprocess_sort_chords
 
 logger = get_logger(__name__)
-
 
 def load_midi_notes(midi_file_path: str) -> List[Note]:
     """
@@ -21,13 +22,13 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
         A list of Note objects.
     """
 
-    print(f"Loading MIDI file: {midi_file_path}")
+    logger.debug(f"Loading MIDI file: {midi_file_path}")
 
     try:
         # Load the MIDI file using pretty_midi
         midi_data = load_midi(midi_file_path)
     except Exception as e:
-        print(f"Error loading MIDI file: {e}")
+        logger.info(f"Error loading MIDI file: {e}")
         return []
 
     note_events: List[Note] = []
@@ -54,20 +55,33 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
     note_events.sort(
         key=lambda x: x.start_time
     )  # Sort by start_time (index 1)
-
-    print(f"Successfully extracted {len(note_events)} note events.")
-
+    # add previous_time_offset and next_time_offset
+    previous_note = None
+    for i, note in enumerate(note_events):
+        if i == 0:
+            note.previous_time_offset = 0.0
+        elif i == len(note_events) - 1:
+            note.previous_time_offset = note.start_time - previous_note.start_time
+            note.next_time_offset = 0.0
+        else:
+            note.previous_time_offset = note.start_time - previous_note.start_time
+            previous_note.next_time_offset = note.start_time - previous_note.start_time
+        previous_note = note
+    logger.debug(f"Successfully extracted {len(note_events)} note events.")
     return note_events
 
 
-def create_pitch_vector(midi_notes: List[Note]) -> str:
+def create_pitch_vector(midi_notes: List[Note], num_notes: int = 100) -> str:
     """
     Creates the pitch sequence vector (V_R) for fast subsequence scanning.
 
     Returns:
-        A comma-separated string of pitches (e.g., "60,62,64,65").
+        A list of pitches (e.g., [60,62,64,65]).
     """
     if not midi_notes:
         return ""
-    pitches = [str(note.pitch) for note in midi_notes]
-    return ",".join(pitches)
+    if len(midi_notes) < num_notes:
+        num_notes = len(midi_notes)
+    notes = preprocess_sort_chords(midi_notes[:num_notes])
+    pitches = [int(note.pitch) for note in notes]
+    return pitches

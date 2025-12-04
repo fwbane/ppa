@@ -13,6 +13,8 @@ class Note:
     start_time: float
     end_time: float
     velocity: int
+    previous_time_offset: float = 0.0
+    next_time_offset: float = 0.0
 
     # --- Analysis Attributes (Populated by Performance.process_dtw_results) ---
 

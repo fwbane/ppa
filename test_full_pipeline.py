@@ -159,7 +159,7 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
     # 8. Run DTW Analysis
     print("\n[Step 7/10] Running DTW analysis on all performances...")
     try:
-        session.run_dtw_analysis()
+        session.run_dtw_analysis(sakoe_chiba_band=0.15)
         print("DTW analysis completed")
     except Exception as e:
         print(f"🚫 Error during DTW analysis: {e}")

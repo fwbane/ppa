@@ -71,6 +71,7 @@ def add_reference_midi(
         title = os.path.basename(filepath)
     note_events = load_midi_notes(filepath)
     feature_vector = create_pitch_vector(note_events)
+    feature_vector = ",".join([str(p) for p in feature_vector])
     note_count = len(note_events)
     try:
         conn = sqlite3.connect(db_path)
@@ -111,7 +112,7 @@ def add_reference_midi(
 
         conn.commit()
         new_id = cursor.lastrowid
-        logger.info("Added new reference '%s'. New ID: %s", title, new_id)
+        logger.debug("Added new reference '%s'. New ID: %s", title, new_id)
         return new_id
 
     except sqlite3.Error as e:
@@ -140,6 +141,9 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
 
         for row in rows:
             ref_data = dict(zip(cols, row))
+            if ref_data['feature_vector']:
+                feature_vector = list(map(int, ref_data['feature_vector'].split(',')))
+                ref_data['feature_vector'] = feature_vector            
             references.append(ref_data)
 
         return references
