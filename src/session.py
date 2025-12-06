@@ -7,7 +7,9 @@ from .db_manager import DB_PATH, add_practice_session
 from .load_midi import load_midi_notes
 from .note import Note
 from .performance import Performance
-from .session_analysis import scan_performance
+from .session_analysis import scan_performance, refine_match
+from .dtw import preprocess_sort_chords
+from .library_manager import get_reference_by_id
 
 logger = get_logger(__name__)
 
@@ -30,9 +32,7 @@ class Session:
         self.performance_notes: List[Note] = load_midi_notes(
             performance_file_path
         )
-        self.detected_spans: Dict[
-            int, List[Tuple[int, int]]
-        ] = {}  # ref_id -> list of (start_idx, end_idx)
+        self.detected_spans: List[Tuple[int, float, int, int]] = {}  #ref_id, cost, start_idx, end_idx
         self.performances: Dict[
             int, List[Performance]
         ] = {}  # ref_id -> list of Performance objects
@@ -41,41 +41,52 @@ class Session:
         ] = []  # Store reference library for later use
         self.timestamp: str = datetime.now().isoformat()
         self.duration: float = 0.0
+        
 
         if self.performance_notes:
             self.duration = (
-                self.performance_notes[-1].end_time
+                self.performance_notes[-1].end_time - self.performance_notes[0].start_time
                 if self.performance_notes
                 else 0.0
             )
+            self.feature_vector: List[int] = [n.pitch for n in preprocess_sort_chords(self.performance_notes)]
 
     def scan_and_identify(
         self,
         reference_library: List[Dict],
-        use_dtw_refinement: bool = True,
-        dtw_weights: Optional[Dict[str, float]] = None,
-        use_progressive_expansion: bool = True,
     ) -> None:
         """
         Scan the performance against all references and identify matching spans.
 
         Args:
             reference_library: List of reference dictionaries with 'id', 'feature_vector', and 'filename'
-            use_dtw_refinement: If True, use DTW-based candidate selection for refinement (requires 'filename' in refs)
-            dtw_weights: Optional DTW weights dictionary for refinement
         """
         self.reference_library = reference_library
+
         logger.info(
             f"Scanning performance against {len(reference_library)} references..."
         )
-        self.detected_spans = scan_performance(
-            self.performance_notes,
+
+        detected_spans = scan_performance(
+            self.feature_vector,
             reference_library,
-            use_dtw_refinement=use_dtw_refinement,
-            dtw_weights=dtw_weights,
-            use_progressive_expansion=use_progressive_expansion,
+
         )
+        refined_matches = []
+        for match in detected_spans:
+            ref = get_reference_by_id(reference_library, match[0])
+            reference_notes = load_midi_notes(ref['filename'])
+            cost, startidx, endidx = refine_match(
+                reference_notes=reference_notes,
+                performance_notes=self.performance_notes,
+                start_idx=match[2],
+                end_idx=match[3],
+            )
+            if cost is not None:
+                refined_matches.append((match[0], cost, startidx, endidx))
         logger.info(f"Found matches for {len(self.detected_spans)} references")
+        self.detected_spans = refined_matches
+    
 
     def create_performances(self, reference_library: List[Dict]) -> None:
         """
@@ -88,14 +99,13 @@ class Session:
 
         # Create a lookup dict for reference data
         ref_lookup = {ref["id"]: ref for ref in reference_library}
-
-        for ref_id, spans in self.detected_spans.items():
+        for span in self.detected_spans:
+            ref_id, cost, start_idx, end_idx = span
             if ref_id not in ref_lookup:
                 logger.warning(
                     f"Reference ID {ref_id} not found in library, skipping"
                 )
                 continue
-
             ref_data = ref_lookup[ref_id]
             ref_filename = ref_data.get("filename")
 
@@ -105,60 +115,22 @@ class Session:
                 )
                 continue
 
-            # Load reference notes once per reference
-            ref_notes = load_midi_notes(ref_filename)
-
-            performance_list = []
-            for start_idx, end_idx in spans:
-                # Extract performance notes for this span
-                span_perf_notes = self.performance_notes[
+            span_perf_notes = self.performance_notes[
                     start_idx : end_idx + 1
-                ]
+            ]
+            performance = Performance(
+                ref_id=ref_id,
+                performance_notes=span_perf_notes,
+            )
+            performance.alignment_score = cost
+            if self.performances.get(ref_id):
+                self.performances[ref_id].append(performance)
+            else:
+                self.performances[ref_id] = [performance]
+            logger.info(
+                f"Added Performance objects for ref_id {ref_id}"
+            )
 
-                if not span_perf_notes:
-                    logger.warning(
-                        f"Empty span at ({start_idx}, {end_idx}), skipping"
-                    )
-                    continue
-
-                # Create Performance object with Note lists
-                performance = Performance(
-                    reference_notes=ref_notes,
-                    performance_notes=span_perf_notes,
-                )
-                performance_list.append(performance)
-
-            if performance_list:
-                self.performances[ref_id] = performance_list
-                logger.info(
-                    f"Created {len(performance_list)} Performance objects for ref_id {ref_id}"
-                )
-
-    def run_dtw_analysis(
-        self, weights: Optional[Dict[str, float]] = None
-    ) -> None:
-        """
-        Run DTW analysis on all Performance objects.
-
-        Args:
-            weights: Optional DTW weights dictionary
-        """
-        logger.info("Running DTW analysis on all performances...")
-        total_performances = sum(
-            len(perfs) for perfs in self.performances.values()
-        )
-        count = 0
-
-        for ref_id, performance_list in self.performances.items():
-            for performance in performance_list:
-                performance.run_dtw_analysis(weights=weights)
-                count += 1
-                if count % 10 == 0:
-                    logger.info(
-                        f"Processed {count}/{total_performances} performances..."
-                    )
-
-        logger.info(f"Completed DTW analysis on {count} performances")
 
     def process_all_results(self) -> None:
         """Process DTW results for all Performance objects (already called in run_dtw_analysis, but kept for explicit control)."""
