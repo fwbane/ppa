@@ -40,6 +40,7 @@ class Performance:
         ref_id: int = None,
         performance_path: str = None,
         performance_notes: List[Note] = None,
+        
     ) -> None:
         """
         Initialize Performance with either file paths or Note lists.
@@ -69,45 +70,45 @@ class Performance:
             )
 
         self.alignment_score: float = 0.0
-        self.alignment_path: List[Tuple[int,int]] = None
+        self.alignment_path: List[Tuple[int, int]] = None
         self.weights: Dict[str, float] = {}
 
-    def run_dtw_analysis(
-        self, weights: Dict = None, sakoe_chiba_band: float = None
-    ) -> None:
-        """
-        Run DTW analysis on the performance against the reference.
+    # def run_dtw_analysis(
+    #     self, weights: Dict = None, sakoe_chiba_band: float = None
+    # ) -> None:
+    #     """
+    #     Run DTW analysis on the performance against the reference.
 
-        Args:
-            weights: Optional dictionary of feature weights for DTW
-            sakoe_chiba_band: Optional Sakoe-Chiba band width as fraction of sequence length.
-                            If None, no band constraint is applied (full DTW).
-                            If provided, constrains warping path to stay within diagonal band.
-        """
-        self.weights = (
-            weights
-            if weights is not None
-            else {
-                "pitch_mismatch": 5.0,
-                "timing_mismatch": 1.0,
-                "duration_mismatch": 0.5,
-                "velocity_mismatch": 0.1,
-                "gap_penalty": 20.0,
-            }
-        )
+    #     Args:
+    #         weights: Optional dictionary of feature weights for DTW
+    #         sakoe_chiba_band: Optional Sakoe-Chiba band width as fraction of sequence length.
+    #                         If None, no band constraint is applied (full DTW).
+    #                         If provided, constrains warping path to stay within diagonal band.
+    #     """
+    #     self.weights = (
+    #         weights
+    #         if weights is not None
+    #         else {
+    #             "pitch_mismatch": 5.0,
+    #             "timing_mismatch": 1.0,
+    #             "duration_mismatch": 0.5,
+    #             "velocity_mismatch": 0.1,
+    #             "gap_penalty": 20.0,
+    #         }
+    #     )
 
-        # Run DTW
-        # Note: sakoe_chiba_band=None means no band constraint (backward compatible)
-        # Only apply band if explicitly requested to avoid regression
-        self.alignment_score, self.alignment_path = calculate_midi_dtw_score(
-            self.reference_notes,
-            self.performance_notes,
-            self.weights,
-            sakoe_chiba_band=sakoe_chiba_band,  # None by default = no constraint
-        )
+    #     # Run DTW
+    #     # Note: sakoe_chiba_band=None means no band constraint (backward compatible)
+    #     # Only apply band if explicitly requested to avoid regression
+    #     self.alignment_score, self.alignment_path = calculate_midi_dtw_score(
+    #         self.reference_notes,
+    #         self.performance_notes,
+    #         self.weights,
+    #         sakoe_chiba_band=sakoe_chiba_band,  # None by default = no constraint
+    #     )
 
-        # Post-process for visualization
-        self.process_dtw_results()
+    #     # Post-process for visualization
+    #     self.process_dtw_results()
 
     def _get_local_tempo_ratio(
         self,
@@ -249,9 +250,8 @@ class Performance:
         # Create a list of (Ref_Note, Perf_Note) pairs indexed by reference note index
         # This is used for tempo ratio calculations and should only include primary matches
         matched_notes_data = []
-        for i in range(len(self.reference_notes)):
+        for i, ref_note in enumerate(self.reference_notes):
             if i in ref_to_perf:
-                ref_note = self.reference_notes[i]
                 perf_note = self.performance_notes[ref_to_perf[i]]
                 matched_notes_data.append((ref_note, perf_note))
             else:
@@ -292,8 +292,9 @@ class Performance:
                     # For rubato analysis, setting the first error to 0 is common.
                     T_expected_start = perf_note.start_time
                     D_expected = (
-                        perf_note.duration
+                        ref_note.duration
                     )  # Use raw duration for the first one
+                    O_expected = ref_note.previous_time_offset
                 else:
                     # Case 2: Notes n > 1
                     T_expected_start = T_perf_predicted_next
@@ -302,7 +303,8 @@ class Performance:
                     alpha_avg = self._get_local_tempo_ratio(
                         matched_notes_data, i
                     )
-                    D_expected = ref_note.duration * alpha_avg
+                    D_expected = ref_note.duration  * alpha_avg
+                    O_expected = ref_note.previous_time_offset * alpha_avg
 
                 # Errors
                 # This is the deviation from the local prediction
@@ -335,15 +337,16 @@ class Performance:
                 # --- Update Prediction for the NEXT matched note (n+1) ---
                 T_perf_last_matched_start = perf_note.start_time
                 D_ref_last_matched = ref_note.duration
+                O_ref_last_matched = ref_note.next_time_offset
 
                 # Calculate new alpha based on the history *including* the current note
                 alpha_next = self._get_local_tempo_ratio(
                     matched_notes_data, i + 1
-                )
+                ) # TODO: Should we just re-use alpha_avg to avoid extra computation?
 
-                # T_expected, n+1 = T_Perf Start, n + D_Ref, n * alpha, n
+                # T_expected, n+1 = T_Perf Start, n + O_Ref, n * alpha, n
                 T_perf_predicted_next = (
-                    T_perf_last_matched_start + D_ref_last_matched * alpha_next
+                    T_perf_last_matched_start + O_ref_last_matched * alpha_next
                 )
 
             else:  # Missed or Additional notes handling (simplified)
@@ -351,6 +354,7 @@ class Performance:
                 # a decision on how they affect the prediction state.
                 ref_note.match_type = "missed"
                 ref_note.error_category = "missed"
+                ref_note.error_cost = self.weights["deletion_penalty"]
 
             # if 42 < i < 48 or i == 2:
             #     logger.info(
@@ -377,7 +381,7 @@ class Performance:
             if j not in perf_in_path or j in additional_perf_indices:
                 perf_note.match_type = "additional"
                 perf_note.error_category = "additional"
-                perf_note.error_cost = self.weights["gap_penalty"]
+                perf_note.error_cost = self.weights["insertion_penalty"]
 
     def _assign_error_category(
         self, note: Note, expected_duration: float

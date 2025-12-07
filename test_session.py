@@ -28,6 +28,6 @@ session.scan_and_identify(reference_library)
 
 for span in sorted(session.detected_spans, key=lambda x: x[2]):
     r = [r for r in reference_library if r['id'] == span[0]][0]
-    print(r['title'], span)
+    print(r['title'], span[0:2])
 
 session.create_performances(reference_library)

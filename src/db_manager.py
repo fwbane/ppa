@@ -40,7 +40,9 @@ def init_db(db_path: str = DB_PATH):
                 timestamp TEXT NOT NULL,          -- File creation time (ISO format)
                 filename TEXT NOT NULL UNIQUE,    -- Path/name of the recording file
                 duration REAL,                    -- Total duration in seconds
-                spans_data TEXT                   -- JSON list of identified spans and analysis results
+                spans_data TEXT,                   -- JSON list of identified spans and analysis results
+                user_score REAL,                  -- User-provided score or rating
+                audio_filepath TEXT               -- Path to the recorded audio file
             )
         """)
 
@@ -164,6 +166,8 @@ def add_practice_session(
     duration: float,
     spans_analysis: List[Dict[str, Any]],
     db_path: str = DB_PATH,
+    user_score: float = 0.0,
+    audio_filepath: str = "",
 ) -> Optional[int]:
     """
     Adds a new practice session record, including the results of the span analysis.
@@ -194,10 +198,10 @@ def add_practice_session(
 
         cursor.execute(
             f"""
-            INSERT INTO {SESSION_TABLE} (timestamp, filename, duration, spans_data)
+            INSERT INTO {SESSION_TABLE} (timestamp, filename, duration, spans_data, user_score, audio_filepath)
             VALUES (?, ?, ?, ?)
         """,
-            (timestamp, filename, duration, spans_json),
+            (timestamp, filename, duration, spans_json, user_score, audio_filepath),
         )
 
         conn.commit()
@@ -241,7 +245,7 @@ def get_session_by_id(
         cursor = conn.cursor()
 
         cursor.execute(
-            f"SELECT id, timestamp, filename, duration, spans_data FROM {SESSION_TABLE} WHERE id = ?",
+            f"SELECT id, timestamp, filename, duration, spans_data, user_score, audio_filepath FROM {SESSION_TABLE} WHERE id = ?",
             (session_id,),
         )
         row = cursor.fetchone()
@@ -249,7 +253,7 @@ def get_session_by_id(
         if not row:
             return None
 
-        cols = ["id", "timestamp", "filename", "duration", "spans_data"]
+        cols = ["id", "timestamp", "filename", "duration", "spans_data", "user_score", "audio_filepath"]
         session_data = dict(zip(cols, row))
 
         # Convert the JSON string back into a Python list/dict structure
@@ -279,18 +283,18 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
         cursor = conn.cursor()
 
         cursor.execute(
-            f"SELECT id, timestamp, filename, duration FROM {SESSION_TABLE} ORDER BY timestamp DESC"
+            f"SELECT id, timestamp, filename, duration, user_score, audio_filepath FROM {SESSION_TABLE} ORDER BY timestamp DESC"
         )
         rows = cursor.fetchall()
 
-        cols = ["id", "timestamp", "filename", "duration"]
+        cols = ["id", "timestamp", "filename", "duration", "user_score", "audio_filepath"]
 
         for row in rows:
             session_data = dict(zip(cols, row))
             # Extract title from filename (basename without extension)
             filename = session_data["filename"]
             title = os.path.basename(filename)
-            if title.endswith(".mid") or title.endswith(".midi"):
+            if title.endswith(".mid"):
                 title = title[:-4]
 
             # Format for frontend
@@ -300,7 +304,10 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
                 "date": session_data["timestamp"].split("T")[0]
                 if "T" in session_data["timestamp"]
                 else session_data["timestamp"][:10],
-                "status": "Analyzed",  # Default status
+                "status": "Analyzed",  # Default status,
+                "duration": session_data["duration"],
+                "user_score": session_data["user_score"],
+                "audio_filepath": session_data["audio_filepath"],
             }
             sessions.append(session_info)
 

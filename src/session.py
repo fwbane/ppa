@@ -8,7 +8,7 @@ from .load_midi import load_midi_notes
 from .note import Note
 from .performance import Performance
 from .session_analysis import scan_performance, refine_match
-from .dtw import preprocess_sort_chords
+from .dtw import preprocess_sort_chords, calculate_note_dtw
 from .library_manager import get_reference_by_id
 
 logger = get_logger(__name__)
@@ -41,6 +41,8 @@ class Session:
         ] = []  # Store reference library for later use
         self.timestamp: str = datetime.now().isoformat()
         self.duration: float = 0.0
+        self.user_score: float = 0.0
+        self.linked_audio_path: str = ""
         
 
         if self.performance_notes:
@@ -76,14 +78,14 @@ class Session:
         for match in detected_spans:
             ref = get_reference_by_id(reference_library, match[0])
             reference_notes = load_midi_notes(ref['filename'])
-            cost, startidx, endidx = refine_match(
+            cost, startidx, endidx, path = refine_match(
                 reference_notes=reference_notes,
                 performance_notes=self.performance_notes,
                 start_idx=match[2],
                 end_idx=match[3],
             )
-            if cost is not None:
-                refined_matches.append((match[0], cost, startidx, endidx))
+            if cost is not None and startidx != -1 and endidx != -1:
+                refined_matches.append((match[0], cost, startidx, endidx, path))
         logger.info(f"Found matches for {len(self.detected_spans)} references")
         self.detected_spans = refined_matches
     
@@ -100,7 +102,7 @@ class Session:
         # Create a lookup dict for reference data
         ref_lookup = {ref["id"]: ref for ref in reference_library}
         for span in self.detected_spans:
-            ref_id, cost, start_idx, end_idx = span
+            ref_id, cost, start_idx, end_idx, path = span
             if ref_id not in ref_lookup:
                 logger.warning(
                     f"Reference ID {ref_id} not found in library, skipping"
@@ -113,16 +115,17 @@ class Session:
                 logger.warning(
                     f"Reference file not found: {ref_filename}, skipping ref_id {ref_id}"
                 )
-                continue
+                continue # TODO: Delete this code? Does it matter if the filename is there at this point?
 
             span_perf_notes = self.performance_notes[
                     start_idx : end_idx + 1
-            ]
+            ] # TODO: Use a pointer to the object in the session instead of copying?
             performance = Performance(
                 ref_id=ref_id,
                 performance_notes=span_perf_notes,
             )
             performance.alignment_score = cost
+            performance.alignment_path = path
             if self.performances.get(ref_id):
                 self.performances[ref_id].append(performance)
             else:
@@ -181,6 +184,7 @@ class Session:
                     continue
 
                 # Serialize performance notes with full analysis data
+                #TODO: Update this to include all necessary fields for frontend, remove obsolete fields
                 performance_notes_serialized = [
                     {
                         "pitch": n.pitch,
@@ -276,6 +280,8 @@ class Session:
             duration=self.duration,
             spans_analysis=spans_analysis,
             db_path=db_path,
+            user_score = self.user_score,
+            audio_filepath = self.linked_audio_path
         )
 
         if session_id:
@@ -294,6 +300,7 @@ class Session:
             Dictionary representation of the session
         """
         spans_data = []
+        #TODO: Update this to include all necessary fields for frontend, remove obsolete fields
 
         for ref_id, performance_list in self.performances.items():
             spans = self.detected_spans.get(ref_id, [])

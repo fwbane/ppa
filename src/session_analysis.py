@@ -4,7 +4,7 @@ from typing import List, Dict, Tuple
 from .note import Note
 from .common import get_logger
 from multiprocessing import Pool, cpu_count
-from .dtw import calculate_pitch_dtw_score, preprocess_sort_chords
+from .dtw import calculate_pitch_dtw_score, preprocess_sort_chords, calculate_note_dtw
 from .library_manager import get_reference_by_id
 from .load_midi import load_midi_notes
 
@@ -12,47 +12,14 @@ logger = get_logger(__name__)
 # --- Configuration (Can be placed in a config file or passed as argument) ---
 # Default to 8 processes, or the number of CPU cores if fewer.
 MAX_WORKERS = min(8, cpu_count())
-# PITCH_TOLERANCE_THRESHOLD = (
-#     0.85  # Average pitch deviation allowed per note (for L1 distance)
-# )
-# L1_WEIGHT = 0.3  # Weight for L1 distance in combined score (0.0-1.0)
-# EXACT_MATCH_WEIGHT = (
-#     0.7  # Weight for exact match ratio in combined score (0.0-1.0)
-# )
-# COMBINED_SCORE_THRESHOLD = (
-#     0.55  # Minimum combined score to accept a match (0.0-1.0)
-# )
+
 SILENCE_TIME_THRESHOLD = (
     0.09  # Minimum time gap (seconds) to consider as silence boundary
 )
 MAX_EXPANSION_RATIO = (
     0.8  # Maximum expansion allowed as ratio of original span length (0.5 = 50%)
 )
-# DTW_COST_THRESHOLD = (
-#     10.0  # Maximum normalized DTW cost per note to consider a match
-# )
-# QUICK_MATCH_REFERENCE_NOTES = 50  # Number of reference notes to use for quick match
-# SLIDING_WINDOW_SIZE = 100  # Size of sliding window in performance notes
-# # --------------------------------------------------------------------------
 
-# # --- Constants (Define these in your main script) ---
-# # PITCH_TOLERANCE_THRESHOLD must be redefined for this method.
-# # It now represents the maximum allowable L2 norm difference.
-# # A small value (e.g., 5-20) is usually a good starting point.
-# PITCH_TOLERANCE_THRESHOLD_HIST = 15
-# GAP_NOTE_THRESHOLD_HIST = 5
-
-
-# # --- Constants ---
-# # How many notes ahead we look for the next correct note before giving up.
-# # If you play messy (lots of wrong notes in between), increase this.
-# SEARCH_LOOKBEHIND = 5
-# SEARCH_LOOKAHEAD = 5 
-
-# # Minimum percentage of the reference notes that must be found to count as a match.
-# # 1.0 = You must play every single note in the reference.
-# # 0.8 = You can skip/miss 20% of the notes and still match.
-# MATCH_COMPLETENESS_THRESHOLD = 0.75
 
 def refine_spans_with_silence(
     spans: List[Tuple[int, int]], performance_notes: List[Note], len_ref: int
@@ -188,18 +155,29 @@ def refine_match(
         performance_notes: List[Note],
         start_idx: int,
         end_idx: int,
-        threshold_value: float = 0.25,
+        threshold_value: float = 5.0,
     ) -> Tuple[float, int, int]:
     """Refines matching spans for a single reference using DTW."""
     span = [(start_idx, min(start_idx + len(reference_notes),len(performance_notes)-1))]
     expanded_span = refine_spans_with_silence(span, performance_notes, len(reference_notes))
     expanded_startidx, expanded_endidx = expanded_span[0]
     logger.info(f"expanded span {expanded_span}")
-    query = [n.pitch for n in reference_notes]
-    series = [n.pitch for n in performance_notes[expanded_startidx:expanded_endidx+1]]
-    cost, startidx, endidx = calculate_pitch_dtw_score(query, series, threshold_value=threshold_value)
+    query = [n for n in reference_notes]
+    series = [n for n in performance_notes[expanded_startidx:expanded_endidx+1]]
+    cost, startidx, endidx, path = calculate_note_dtw(query, series, threshold_value=threshold_value)
     logger.info(f"refined DTW cost: {cost}, startidx: {startidx}, endidx: {endidx}")
-    return (cost, expanded_startidx + startidx, expanded_startidx + endidx)
+    path = [
+        (
+            p[0],                                       # Reference index: Keep as is
+            p[1] + expanded_startidx if p[1] != -1 else -1  # Performance index: Add offset ONLY if matched
+        ) 
+        for p in path
+    ]
+    num_notes = endidx - startidx + 1
+    if (cost/num_notes) > threshold_value:
+        logger.info(f"Refined cost {cost} exceeds threshold {threshold_value}. Discarding match.")
+        return (np.inf, -1, -1, [])
+    return (cost, expanded_startidx + startidx, expanded_startidx + endidx, path)
 
 def scan_performance(
     performance_notes: List[int], 

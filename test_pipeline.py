@@ -11,7 +11,8 @@ logger = get_logger(__name__)
 from src.db_manager import init_db, add_reference_midi, get_all_references, add_practice_session, TEST_DB_PATH
 from src.session_analysis import scan_performance
 from src.note import Note 
-from src.load_midi import load_midi_notes, scan_directory_for_references, prepare_reference_library
+from src.load_midi import load_midi_notes, 
+from src.library_manager imort scan_directory_for_references, prepare_reference_library
 # --- Constants for Fallback ---
 DUMMY_REF_FILENAME = "./data/ref_c_scale_dummy.mid"
 DUMMY_PERF_FILENAME = "./data/perf_session_dummy.mid"

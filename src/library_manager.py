@@ -8,7 +8,6 @@ def scan_directory_for_references(ref_dir: str) -> List[str]:
     """
     Scans a directory for MIDI files and returns a list of file paths.
     """
-# In a real test, you'd add logic to look for *.mid files here
     files = []
     for file in os.listdir(ref_dir):
         if file.endswith('.mid'):

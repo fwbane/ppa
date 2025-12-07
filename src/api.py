@@ -72,8 +72,8 @@ async def root():
     return {"message": "Piano Practice Analyzer API", "version": "1.0.0"}
 
 
-@app.get("/api/practices")
-async def get_practices():
+@app.get("/api/sessions")
+async def get_sessions():
     """
     Get all practice sessions.
     Returns list of sessions with basic info for listing.
