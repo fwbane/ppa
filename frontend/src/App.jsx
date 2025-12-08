@@ -14,6 +14,7 @@ import DetailedAnalysisView from './DetailedAnalysisView.jsx'
 import ReferenceDetailsView from './ReferenceDetailsView.jsx'
 import ReferenceLibraryPage from './ReferenceLibraryPage.jsx'
 import SessionPage from './SessionPage.jsx'
+import PerformanceDetailPage from './PerformanceDetailPage.jsx'
 
 function App() {
   const navigate = useNavigate()
@@ -81,6 +82,10 @@ function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/practice-anatomy" element={<PracticeAnatomyPage />} />
           <Route path="/sessions/:sessionId" element={<SessionPage />} />
+          <Route
+            path="/sessions/:sessionId/performances/:performanceId"
+            element={<PerformanceDetailPage />}
+          />
           <Route
             path="/analysis/:sessionId"
             element={<DetailedAnalysisView />}

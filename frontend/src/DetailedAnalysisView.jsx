@@ -77,6 +77,7 @@ const DetailedAnalysisView = () => {
 
           allNotes.push({
             time_start: note.start_time,
+            time_end: note.end_time,
             pitch: note.pitch,
             status: status,
             error_category: note.error_category || null,

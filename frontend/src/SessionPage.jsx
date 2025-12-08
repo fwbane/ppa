@@ -20,6 +20,7 @@ import {
 import { DataGrid } from '@mui/x-data-grid'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/Delete'
+import VisibilityIcon from '@mui/icons-material/Visibility'
 import AudioPlayer from './AudioPlayer.jsx'
 import PianoRollChart from './PianoRollChart.jsx'
 
@@ -119,6 +120,7 @@ const SessionPage = () => {
             ref_id: span.ref_id,
             start_note_index: span.start_note_index,
             end_note_index: span.end_note_index,
+            span_index: index, // Store index for navigation
           }))
           setSegments(transformedSegments)
           setNewSegmentIds(new Set())
@@ -173,6 +175,7 @@ const SessionPage = () => {
       ref_id: parseInt(newSpan.ref_id),
       start_note_index: null, // Will be calculated on backend
       end_note_index: null, // Will be calculated on backend
+      span_index: segments.length, // Will be updated after save
     }
 
     setSegments((prev) => [...prev, newSegment])
@@ -257,21 +260,42 @@ const SessionPage = () => {
       {
         field: 'actions',
         headerName: 'Actions',
-        flex: 0.5,
+        flex: 1,
         sortable: false,
         editable: false,
         renderCell: (params) => (
-          <IconButton
-            size="small"
-            onClick={(e) => {
-              e.stopPropagation()
-              handleDeleteSpan(params.row.id)
-            }}
-            color="error"
-            aria-label="Delete segment"
-          >
-            <DeleteIcon fontSize="small" />
-          </IconButton>
+          <Stack direction="row" spacing={1}>
+            <IconButton
+              size="small"
+              onClick={(e) => {
+                e.stopPropagation()
+                const numericId = sessionId.replace('sess-', '')
+                // Use span_index if available, otherwise try to find it from the segment
+                let performanceId = params.row.span_index
+                if (performanceId === undefined) {
+                  // Try to extract from id (existing-{index})
+                  const idMatch = params.row.id.match(/existing-(\d+)/)
+                  performanceId = idMatch ? parseInt(idMatch[1]) : 0
+                }
+                navigate(`/sessions/${numericId}/performances/${performanceId}`)
+              }}
+              color="primary"
+              aria-label="View performance details"
+            >
+              <VisibilityIcon fontSize="small" />
+            </IconButton>
+            <IconButton
+              size="small"
+              onClick={(e) => {
+                e.stopPropagation()
+                handleDeleteSpan(params.row.id)
+              }}
+              color="error"
+              aria-label="Delete segment"
+            >
+              <DeleteIcon fontSize="small" />
+            </IconButton>
+          </Stack>
         ),
       },
     ],

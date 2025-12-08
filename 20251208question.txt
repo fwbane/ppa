@@ -1,0 +1,1455 @@
+src/api.py
+"""
+FastAPI application for Piano Practice Analyzer.
+
+Provides REST API endpoints for:
+- Listing practice sessions
+- Getting detailed session analysis
+- Uploading and analyzing new sessions
+- Managing reference library
+"""
+
+import os
+import shutil
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, File, HTTPException, UploadFile, status
+from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
+
+from .common import get_logger
+from .db_manager import (
+    DB_PATH,
+    add_reference_midi,
+    get_all_references,
+    get_all_sessions,
+    get_session_by_id,
+    get_session_by_filename,
+    init_db,
+    update_reference,
+    update_session_spans,
+)
+from .library_manager import scan_directory_for_references
+from .session import Session
+
+logger = get_logger(__name__)
+
+
+class DirectoryScanRequest(BaseModel):
+    directory_path: str
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Lifespan context manager for startup and shutdown events."""
+    # Startup
+    init_db(DB_PATH)
+    logger.info("Database initialized")
+    yield
+    # Shutdown (if needed)
+    pass
+
+
+# Initialize FastAPI app
+app = FastAPI(
+    title="Piano Practice Analyzer API",
+    description="API for analyzing piano practice sessions",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+# Configure CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",  # Vite default
+        "http://localhost:3000",  # Alternative React port
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:3000",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/")
+async def root():
+    """Root endpoint."""
+    return {"message": "Piano Practice Analyzer API", "version": "1.0.0"}
+
+
+@app.get("/api/sessions")
+async def get_sessions():
+    """
+    Get all practice sessions.
+    Returns list of sessions with basic info for listing.
+    """
+    try:
+        sessions = get_all_sessions(DB_PATH)
+        return sessions
+    except Exception as e:
+        logger.error(f"Error retrieving practices: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error retrieving practices: {str(e)}",
+        )
+
+
+@app.get("/api/v1/sessions/{session_id}")
+async def get_session(session_id: str):
+    """
+    Get detailed session analysis by ID.
+
+    Returns session data with full performance analysis including:
+    - Session metadata (id, timestamp, filename, duration)
+    - Spans array with detected reference pieces
+    - Each span includes analysis_results with:
+      - DTW cost and statistics
+      - Full note-level data (notes array) with pitch, timing, errors, etc.
+      - Reference notes for comparison
+
+    Args:
+        session_id: Session ID (can be 'sess-123' format or just '123')
+    """
+    try:
+        # Handle both 'sess-123' and '123' formats
+        if session_id.startswith("sess-"):
+            session_id_int = int(session_id.replace("sess-", ""))
+        else:
+            session_id_int = int(session_id)
+
+        session_data = get_session_by_id(session_id_int, DB_PATH)
+
+        if not session_data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session {session_id} not found",
+            )
+
+        # Return session data with full performance analysis
+        # Format: { id, timestamp, filename, duration, spans: [{ ref_id, ref_title, ..., analysis_results: { notes: [...] } }] }
+        return session_data
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid session ID format: {session_id}",
+        )
+    except Exception as e:
+        logger.error(f"Error retrieving session {session_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error retrieving session: {str(e)}",
+        )
+
+
+class AddSpanRequest(BaseModel):
+    ref_id: int
+    start_time: float
+    end_time: float
+
+
+@app.post("/api/v1/sessions/{session_id}/spans/add")
+async def add_session_span_endpoint(
+    session_id: str,
+    request: AddSpanRequest,
+):
+    """
+    Add a new span to a session with DTW alignment.
+    
+    Args:
+        session_id: Session ID (can be 'sess-123' format or just '123')
+        ref_id: Reference ID
+        start_time: Start time in seconds
+        end_time: End time in seconds
+        
+    Returns:
+        Success message with created span data
+    """
+    try:
+        # Handle both 'sess-123' and '123' formats
+        if session_id.startswith("sess-"):
+            session_id_int = int(session_id.replace("sess-", ""))
+        else:
+            session_id_int = int(session_id)
+
+        # Get existing session
+        existing_session = get_session_by_id(session_id_int, DB_PATH)
+        if not existing_session:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session {session_id} not found",
+            )
+
+        ref_id = request.ref_id
+        start_time = request.start_time
+        end_time = request.end_time
+
+        # Get reference data
+        reference_library = get_all_references(DB_PATH)
+        ref_data = next((r for r in reference_library if r["id"] == ref_id), None)
+        if not ref_data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {ref_id} not found",
+            )
+
+        # Load session performance notes
+        # The filename in the database should be the full path
+        session_file_path = existing_session["filename"]
+        
+        # If it's just a filename (old format), try to find it in data/performance/
+        if not os.path.isabs(session_file_path) and not os.path.exists(session_file_path):
+            # Try data/performance/ directory
+            performance_dir_path = os.path.join("data", "performance", os.path.basename(session_file_path))
+            if os.path.exists(performance_dir_path):
+                session_file_path = performance_dir_path
+            else:
+                # Try the filename as-is in current directory (backward compatibility)
+                if not os.path.exists(session_file_path):
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Session file not found: {session_file_path}. Please re-upload the session file.",
+                    )
+        
+        session = Session(
+            performance_file_path=session_file_path,
+            session_id=session_id_int,
+            skip_auto_save=True,
+        )
+
+        # Find note indices from times
+        # Find the first note that starts at or after start_time
+        start_idx = 0
+        for i, note in enumerate(session.performance_notes):
+            if note.start_time >= start_time:
+                start_idx = i
+                break
+        else:
+            # If no note found, use the last note
+            start_idx = len(session.performance_notes) - 1
+
+        # Find the last note that ends at or before end_time
+        end_idx = len(session.performance_notes) - 1
+        for i in range(len(session.performance_notes) - 1, -1, -1):
+            note = session.performance_notes[i]
+            if note.end_time <= end_time:
+                end_idx = i
+                break
+
+        if start_idx >= end_idx:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid time range: start_time {start_time} >= end_time {end_time} or no notes found in range",
+            )
+
+        # Load reference notes
+        from .load_midi import load_midi_notes
+        reference_notes = load_midi_notes(ref_data["filename"])
+
+        # Run DTW alignment
+        from .session_analysis import refine_match
+        cost, refined_start_idx, refined_end_idx, path = refine_match(
+            reference_notes=reference_notes,
+            performance_notes=session.performance_notes,
+            start_idx=start_idx,
+            end_idx=end_idx,
+        )
+
+        if cost == float('inf') or refined_start_idx == -1 or refined_end_idx == -1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to create alignment for the span. The time range may not match the reference piece.",
+            )
+
+        # Create Performance object
+        from .performance import Performance
+        performance = Performance(
+            ref_id=ref_id,
+            session_id=session_id_int,
+            start_idx=refined_start_idx,
+            end_idx=refined_end_idx,
+            perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
+            reference_notes=reference_notes,
+        )
+        performance.alignment_score = cost
+        # Adjust path to subtract the start_idx from the performance indices
+        adjusted_path = [
+            (p[0], p[1] - refined_start_idx if p[1] != -1 else -1)
+            for p in path
+        ]
+        performance.alignment_path = adjusted_path
+
+        # Process DTW results
+        performance.process_dtw_results()
+
+        # Get reference title
+        ref_title = ref_data.get("title", f"Reference {ref_id}")
+
+        # Serialize performance notes
+        performance_notes_serialized = [
+            {
+                "pitch": n.pitch,
+                "start_time": float(n.start_time),
+                "end_time": float(n.end_time),
+                "velocity": n.velocity,
+                "match_type": getattr(n, "match_type", "unaligned"),
+                "error_category": getattr(n, "error_category", None),
+                "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                "error_cost": float(getattr(n, "error_cost", 0.0)),
+                "ref_note_index": getattr(n, "ref_note_index", -1),
+            }
+            for n in performance.performance_notes
+        ]
+
+        # Serialize reference notes
+        reference_notes_serialized = [
+            {
+                "pitch": n.pitch,
+                "start_time": float(n.start_time),
+                "end_time": float(n.end_time),
+                "velocity": n.velocity,
+                "match_type": getattr(n, "match_type", "unaligned"),
+                "error_category": getattr(n, "error_category", None),
+                "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                "error_cost": float(getattr(n, "error_cost", 0.0)),
+            }
+            for n in performance.reference_notes
+        ]
+
+        # Build analysis results
+        analysis_results = {
+            "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
+            "avg_tempo_ratio": 1.0,  # TODO: Calculate from performance data
+            "matched_count": sum(
+                1 for n in performance.reference_notes
+                if getattr(n, "match_type", None) == "matched"
+            ),
+            "missed_count": sum(
+                1 for n in performance.reference_notes
+                if getattr(n, "match_type", None) == "missed"
+            ),
+            "additional_count": sum(
+                1 for n in performance.performance_notes
+                if getattr(n, "match_type", None) == "additional"
+            ),
+            "notes": performance_notes_serialized,
+            "reference_notes": reference_notes_serialized,
+        }
+
+        # Get actual start and end times
+        start_time_actual = float(session.performance_notes[refined_start_idx].start_time)
+        end_time_actual = float(session.performance_notes[refined_end_idx].end_time)
+
+        # Create new span data
+        new_span = {
+            "ref_id": ref_id,
+            "ref_title": ref_title,
+            "start_note_index": refined_start_idx,
+            "end_note_index": refined_end_idx,
+            "start_time": start_time_actual,
+            "end_time": end_time_actual,
+            "analysis_results": analysis_results,
+        }
+
+        # Add to existing spans and update session
+        existing_spans = existing_session.get("spans", [])
+        existing_spans.append(new_span)
+
+        # Update session in database
+        success = update_session_spans(session_id_int, existing_spans, DB_PATH)
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to save new span to database",
+            )
+
+        return {
+            "message": "Span added successfully",
+            "span": new_span,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error adding span: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error adding span: {str(e)}",
+        )
+
+
+@app.put("/api/v1/sessions/{session_id}/spans")
+async def update_session_spans_endpoint(
+    session_id: str,
+    spans: List[dict],
+):
+    """
+    Update the spans data for a session.
+    
+    Args:
+        session_id: Session ID (can be 'sess-123' format or just '123')
+        spans: Updated list of span data with start_time and end_time
+        
+    Returns:
+        Success message
+    """
+    try:
+        # Handle both 'sess-123' and '123' formats
+        if session_id.startswith("sess-"):
+            session_id_int = int(session_id.replace("sess-", ""))
+        else:
+            session_id_int = int(session_id)
+
+        # Get existing session to preserve other data
+        existing_session = get_session_by_id(session_id_int, DB_PATH)
+        if not existing_session:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session {session_id} not found",
+            )
+
+        # Update spans with new start_time and end_time values
+        # Preserve all other span data (ref_id, ref_title, analysis_results, etc.)
+        # Spans not in the updated list will be deleted
+        updated_spans = []
+        for updated_span in spans:
+            # Find matching span in existing session by ref_id and start_note_index
+            matching_span = None
+            start_note_index = updated_span.get("start_note_index")
+            
+            if start_note_index is not None:
+                # Try to match by ref_id and start_note_index
+                for existing_span in existing_session.get("spans", []):
+                    if (
+                        existing_span.get("ref_id") == updated_span.get("ref_id")
+                        and existing_span.get("start_note_index") == start_note_index
+                    ):
+                        matching_span = existing_span
+                        break
+
+            if matching_span:
+                # Update start_time and end_time, preserve everything else
+                updated_span_data = matching_span.copy()
+                updated_span_data["start_time"] = updated_span.get("start_time", matching_span.get("start_time", 0.0))
+                updated_span_data["end_time"] = updated_span.get("end_time", matching_span.get("end_time", 0.0))
+                updated_spans.append(updated_span_data)
+            else:
+                # If no match found, this might be a newly created span that was just aligned
+                # Try to find by ref_id and time range (for spans that were just created)
+                matching_span_by_time = None
+                for existing_span in existing_session.get("spans", []):
+                    if (
+                        existing_span.get("ref_id") == updated_span.get("ref_id")
+                        and abs(existing_span.get("start_time", 0) - updated_span.get("start_time", 0)) < 0.1
+                        and abs(existing_span.get("end_time", 0) - updated_span.get("end_time", 0)) < 0.1
+                    ):
+                        matching_span_by_time = existing_span
+                        break
+                
+                if matching_span_by_time:
+                    # Update the newly created span
+                    updated_span_data = matching_span_by_time.copy()
+                    updated_span_data["start_time"] = updated_span.get("start_time", matching_span_by_time.get("start_time", 0.0))
+                    updated_span_data["end_time"] = updated_span.get("end_time", matching_span_by_time.get("end_time", 0.0))
+                    updated_spans.append(updated_span_data)
+                else:
+                    # If still no match, this is an error - span should have been created first
+                    logger.warning(f"No matching span found for ref_id {updated_span.get('ref_id')}, start_time {updated_span.get('start_time')}")
+                    # Skip this span - it will be deleted
+
+        # Update in database
+        success = update_session_spans(session_id_int, updated_spans, DB_PATH)
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update session spans",
+            )
+
+        return {
+            "message": "Session spans updated successfully",
+            "session_id": session_id_int,
+        }
+
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid session ID format: {session_id}",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating session spans: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error updating session spans: {str(e)}",
+        )
+
+
+@app.post("/api/v1/sessions")
+async def upload_and_analyze_session(file: UploadFile = File(...)):
+    """
+    Upload a MIDI file and run full analysis pipeline.
+
+    Args:
+        file: Uploaded MIDI file
+
+    Returns:
+        Session ID and basic info
+    """
+    # Validate file type
+    if not file.filename.endswith((".mid", ".midi")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File must be a MIDI file (.mid or .midi)",
+        )
+
+    # Create temporary file for upload
+    temp_file = None
+    temp_file_path = None
+
+    try:
+        # Check for existing session by original filename BEFORE processing
+        logger.info(f"Checking for existing session with filename: {file.filename}")
+        existing_session = get_session_by_filename(file.filename, DB_PATH)
+        existing_session_id = existing_session["id"] if existing_session else None
+
+        # Save uploaded file to permanent location in data/performance/
+        suffix = Path(file.filename).suffix
+        performance_dir = Path("data/performance")
+        performance_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create a unique filename if file already exists
+        base_filename = Path(file.filename).stem
+        saved_file_path = performance_dir / file.filename
+        counter = 1
+        while saved_file_path.exists():
+            saved_file_path = performance_dir / f"{base_filename}_{counter}{suffix}"
+            counter += 1
+        
+        # Save the file
+        with open(saved_file_path, "wb") as saved_file:
+            shutil.copyfileobj(file.file, saved_file)
+        
+        temp_file_path = str(saved_file_path)
+        logger.info(f"Uploaded file saved to: {temp_file_path}")
+
+        # Load reference library
+        reference_library = get_all_references(DB_PATH)
+        if not reference_library:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="No references found in database. Please add references first.",
+            )
+
+        # Create Session - skip auto-save in constructor since we'll save with original filename after analysis
+        logger.info("Creating session...")
+        session = Session(performance_file_path=temp_file_path, session_id=existing_session_id, skip_auto_save=True)
+
+        if not session.performance_notes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to load notes from MIDI file",
+            )
+
+        # Run full pipeline
+        logger.info("Running full analysis pipeline...")
+        session.scan_and_identify(reference_library)
+        session.create_performances(reference_library)
+        session.process_all_results()
+
+        # Save to database using the saved file path
+        # If existing session, this will update it; otherwise create new
+        logger.info("Saving session to database...")
+        session_id = session.save_to_db(DB_PATH, original_filename=temp_file_path)
+
+        if not session_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to save session to database",
+            )
+
+        # Return response
+        return {
+            "id": f"sess-{session_id}",
+            "session_id": session_id,
+            "filename": file.filename,
+            "duration": session.duration,
+            "spans_count": len(session.detected_spans),
+            "message": "Session analyzed and saved successfully" if not existing_session_id else "Session analyzed and updated successfully",
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing session: {e}")
+        import traceback
+
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error processing session: {str(e)}",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing session: {e}")
+        import traceback
+
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error processing session: {str(e)}",
+        )
+
+
+@app.get("/api/v1/references")
+async def get_references():
+    """
+    Get all references from the reference library.
+    """
+    try:
+        references = get_all_references(DB_PATH)
+        return references
+    except Exception as e:
+        logger.error(f"Error retrieving references: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error retrieving references: {str(e)}",
+        )
+
+
+@app.post("/api/v1/references")
+async def add_reference(
+    file: UploadFile = File(...),
+    title: Optional[str] = None,
+    composer: Optional[str] = None,
+    performer: Optional[str] = None,
+):
+    """
+    Add a new reference MIDI file to the library.
+
+    Args:
+        file: Uploaded MIDI file
+        title: Optional title for the reference
+        composer: Optional composer name
+        performer: Optional performer name
+    """
+    # Validate file type
+    if not file.filename.endswith((".mid", ".midi")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File must be a MIDI file (.mid or .midi)",
+        )
+
+    # Create temporary file for upload
+    temp_file_path = None
+
+    try:
+        # Save uploaded file to temporary location
+        suffix = Path(file.filename).suffix
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=suffix
+        ) as temp_file:
+            shutil.copyfileobj(file.file, temp_file)
+            temp_file_path = temp_file.name
+
+        # Use filename as title if not provided
+        if not title:
+            title = os.path.basename(file.filename)
+            if title.endswith(".mid") or title.endswith(".midi"):
+                title = title[:-4]
+
+        # Add reference to database
+        ref_id = add_reference_midi(
+            filepath=temp_file_path,
+            title=title or "Unknown",
+            composer=composer or "Unknown",
+            performer=performer or "Unknown",
+            db_path=DB_PATH,
+        )
+
+        if not ref_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to add reference to database",
+            )
+
+        return {
+            "id": ref_id,
+            "title": title,
+            "composer": composer,
+            "performer": performer,
+            "filename": file.filename,
+            "message": "Reference added successfully",
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error adding reference: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error adding reference: {str(e)}",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing session: {e}")
+        import traceback
+
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error processing session: {str(e)}",
+        )
+
+
+@app.post("/api/v1/references/scan-directory")
+async def scan_directory_endpoint(request: DirectoryScanRequest):
+    """
+    Scan a directory for MIDI files and add them to the reference library.
+    
+    Args:
+        request: Request body containing directory_path
+        
+    Returns:
+        List of added references
+    """
+    try:
+        directory_path = request.directory_path
+        # Validate directory exists
+        if not os.path.isdir(directory_path):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Directory does not exist: {directory_path}",
+            )
+
+        # Scan directory for MIDI files
+        midi_files = scan_directory_for_references(directory_path)
+        
+        if not midi_files:
+            return {
+                "message": "No MIDI files found in directory",
+                "added_count": 0,
+                "references": [],
+            }
+
+        # Add each file to the database
+        added_references = []
+        for filepath in midi_files:
+            try:
+                # Extract title from filename
+                title = os.path.basename(filepath)
+                if title.endswith((".mid", ".midi")):
+                    title = title[:-4]
+                
+                ref_id = add_reference_midi(
+                    filepath=filepath,
+                    title=title or "Unknown",
+                    composer="Unknown",
+                    performer="Unknown",
+                    db_path=DB_PATH,
+                )
+                
+                if ref_id:
+                    added_references.append({
+                        "id": ref_id,
+                        "title": title,
+                        "filename": filepath,
+                    })
+            except Exception as e:
+                logger.warning(f"Failed to add reference from {filepath}: {e}")
+                continue
+
+        return {
+            "message": f"Successfully added {len(added_references)} references",
+            "added_count": len(added_references),
+            "references": added_references,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error scanning directory: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error scanning directory: {str(e)}",
+        )
+
+
+@app.put("/api/v1/references/{reference_id}")
+async def update_reference_endpoint(
+    reference_id: int,
+    title: Optional[str] = None,
+    composer: Optional[str] = None,
+    performer: Optional[str] = None,
+):
+    """
+    Update metadata for a reference.
+    
+    Args:
+        reference_id: Reference ID
+        title: Optional new title
+        composer: Optional new composer
+        performer: Optional new performer
+        
+    Returns:
+        Success message
+    """
+    try:
+        success = update_reference(
+            reference_id=reference_id,
+            title=title,
+            composer=composer,
+            performer=performer,
+            db_path=DB_PATH,
+        )
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {reference_id} not found",
+            )
+
+        return {
+            "message": "Reference updated successfully",
+            "reference_id": reference_id,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating reference: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error updating reference: {str(e)}",
+        )
+
+
+@app.get("/health")
+async def health_check():
+    """Health check endpoint."""
+    return {"status": "healthy"}
+\n
+frontend/src/SessionPage.jsx
+import * as React from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import {
+  Box,
+  Paper,
+  Typography,
+  Button,
+  Stack,
+  Input,
+  Alert,
+  CircularProgress,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  TextField,
+  MenuItem,
+  IconButton,
+} from '@mui/material'
+import { DataGrid } from '@mui/x-data-grid'
+import AddIcon from '@mui/icons-material/Add'
+import DeleteIcon from '@mui/icons-material/Delete'
+import VisibilityIcon from '@mui/icons-material/Visibility'
+import AudioPlayer from './AudioPlayer.jsx'
+import PianoRollChart from './PianoRollChart.jsx'
+
+const SessionPage = () => {
+  const { sessionId } = useParams()
+  const navigate = useNavigate()
+
+  const [currentTime, setCurrentTime] = React.useState(0)
+  const [audioUrl, setAudioUrl] = React.useState(null)
+  const [sessionData, setSessionData] = React.useState(null)
+  const [isLoading, setIsLoading] = React.useState(true)
+  const [isSaving, setIsSaving] = React.useState(false)
+  const [saveError, setSaveError] = React.useState(null)
+  const [saveSuccess, setSaveSuccess] = React.useState(false)
+
+  // Dummy notes data for PianoRollChart
+  const dummyNotes = React.useMemo(
+    () => [
+      { time_start: 0.5, pitch: 60, status: 'correct', error_category: 'late_1' },
+      { time_start: 1.0, pitch: 62, status: 'correct', error_category: null },
+      { time_start: 1.5, pitch: 64, status: 'correct', error_category: 'early_1' },
+      { time_start: 2.0, pitch: 65, status: 'extra' },
+      { time_start: 2.5, pitch: 67, status: 'correct', error_category: 'very_late' },
+      { time_start: 3.0, pitch: 69, status: 'missed' },
+      { time_start: 3.5, pitch: 60, status: 'correct', error_category: 'very_early' },
+      { time_start: 4.0, pitch: 62, status: 'correct', error_category: 'late_3' },
+      { time_start: 4.5, pitch: 64, status: 'correct', error_category: 'early_3' },
+      { time_start: 5.0, pitch: 65, status: 'correct', error_category: null },
+    ],
+    [],
+  )
+
+  // Segments data - will be populated from session spans
+  const [segments, setSegments] = React.useState([])
+  
+  // Add span dialog state
+  const [addSpanDialogOpen, setAddSpanDialogOpen] = React.useState(false)
+  const [newSpan, setNewSpan] = React.useState({
+    ref_id: '',
+    startTime: '',
+    endTime: '',
+  })
+  const [references, setReferences] = React.useState([])
+  const [isLoadingReferences, setIsLoadingReferences] = React.useState(false)
+  
+  // Track which segments are new (need alignment) and which are deleted
+  const [newSegmentIds, setNewSegmentIds] = React.useState(new Set())
+  const [deletedSegmentIds, setDeletedSegmentIds] = React.useState(new Set())
+
+  // Fetch references for add span dialog
+  React.useEffect(() => {
+    const fetchReferences = async () => {
+      setIsLoadingReferences(true)
+      try {
+        const response = await fetch('/api/v1/references')
+        if (!response.ok) {
+          throw new Error(`Failed to fetch references: ${response.statusText}`)
+        }
+        const data = await response.json()
+        setReferences(data)
+      } catch (error) {
+        console.error('Error fetching references:', error)
+      } finally {
+        setIsLoadingReferences(false)
+      }
+    }
+    fetchReferences()
+  }, [])
+
+  // Fetch session data
+  React.useEffect(() => {
+    const fetchSession = async () => {
+      if (!sessionId) {
+        navigate('/')
+        return
+      }
+
+      try {
+        // Extract numeric ID if it's in 'sess-{id}' format
+        const numericId = sessionId.replace('sess-', '')
+        const response = await fetch(`/api/v1/sessions/${numericId}`)
+
+        if (!response.ok) {
+          throw new Error(`Failed to fetch session: ${response.statusText}`)
+        }
+
+        const data = await response.json()
+        setSessionData(data)
+
+        // Transform spans into segments for the table
+        if (data.spans && Array.isArray(data.spans)) {
+          const transformedSegments = data.spans.map((span, index) => ({
+            id: `existing-${index}`,
+            title: span.ref_title || `Reference ${span.ref_id}`,
+            startTime: span.start_time || 0.0,
+            endTime: span.end_time || 0.0,
+            ref_id: span.ref_id,
+            start_note_index: span.start_note_index,
+            end_note_index: span.end_note_index,
+            span_index: index, // Store index for navigation
+          }))
+          setSegments(transformedSegments)
+          setNewSegmentIds(new Set())
+          setDeletedSegmentIds(new Set())
+        } else {
+          // No spans found, set empty array
+          setSegments([])
+        }
+      } catch (error) {
+        console.error('Error fetching session:', error)
+        setSegments([])
+      } finally {
+        setIsLoading(false)
+      }
+    }
+
+    fetchSession()
+  }, [sessionId, navigate])
+
+  // Handle segment time updates
+  const handleSegmentTimeUpdate = React.useCallback(
+    (id, field, value) => {
+      setSegments((prev) =>
+        prev.map((seg) => {
+          if (seg.id === id) {
+            const numValue = parseFloat(value)
+            if (!isNaN(numValue)) {
+              return { ...seg, [field]: numValue }
+            }
+          }
+          return seg
+        }),
+      )
+    },
+    [],
+  )
+
+  // Handle adding new span
+  const handleAddSpan = () => {
+    if (!newSpan.ref_id || !newSpan.startTime || !newSpan.endTime) {
+      return
+    }
+
+    const selectedRef = references.find((r) => r.id === parseInt(newSpan.ref_id))
+    const newId = `new-${Date.now()}`
+    
+    const newSegment = {
+      id: newId,
+      title: selectedRef?.title || `Reference ${newSpan.ref_id}`,
+      startTime: parseFloat(newSpan.startTime),
+      endTime: parseFloat(newSpan.endTime),
+      ref_id: parseInt(newSpan.ref_id),
+      start_note_index: null, // Will be calculated on backend
+      end_note_index: null, // Will be calculated on backend
+      span_index: segments.length, // Will be updated after save
+    }
+
+    setSegments((prev) => [...prev, newSegment])
+    setNewSegmentIds((prev) => new Set([...prev, newId]))
+    setAddSpanDialogOpen(false)
+    setNewSpan({ ref_id: '', startTime: '', endTime: '' })
+  }
+
+  // Handle deleting span
+  const handleDeleteSpan = (segmentId) => {
+    if (segmentId.startsWith('new-')) {
+      // Remove from segments and newSegmentIds
+      setSegments((prev) => prev.filter((seg) => seg.id !== segmentId))
+      setNewSegmentIds((prev) => {
+        const newSet = new Set(prev)
+        newSet.delete(segmentId)
+        return newSet
+      })
+    } else {
+      // Mark as deleted
+      setSegments((prev) => prev.filter((seg) => seg.id !== segmentId))
+      setDeletedSegmentIds((prev) => new Set([...prev, segmentId]))
+    }
+  }
+
+  // DataGrid columns with editable time fields
+  const segmentColumns = React.useMemo(
+    () => [
+      {
+        field: 'title',
+        headerName: 'Segment Title',
+        flex: 2,
+        sortable: true,
+        editable: false,
+      },
+      {
+        field: 'startTime',
+        headerName: 'Start Time (s)',
+        flex: 1,
+        sortable: true,
+        editable: true,
+        type: 'number',
+        renderCell: (params) => (
+          <Input
+            type="number"
+            value={params.value}
+            onChange={(e) =>
+              handleSegmentTimeUpdate(params.row.id, 'startTime', e.target.value)
+            }
+            inputProps={{
+              step: 0.1,
+              min: 0,
+              style: { textAlign: 'right', width: '100%' },
+            }}
+            sx={{ width: '100%' }}
+          />
+        ),
+      },
+      {
+        field: 'endTime',
+        headerName: 'End Time (s)',
+        flex: 1,
+        sortable: true,
+        editable: true,
+        type: 'number',
+        renderCell: (params) => (
+          <Input
+            type="number"
+            value={params.value}
+            onChange={(e) =>
+              handleSegmentTimeUpdate(params.row.id, 'endTime', e.target.value)
+            }
+            inputProps={{
+              step: 0.1,
+              min: 0,
+              style: { textAlign: 'right', width: '100%' },
+            }}
+            sx={{ width: '100%' }}
+          />
+        ),
+      },
+      {
+        field: 'actions',
+        headerName: 'Actions',
+        flex: 1,
+        sortable: false,
+        editable: false,
+        renderCell: (params) => (
+          <Stack direction="row" spacing={1}>
+            <IconButton
+              size="small"
+              onClick={(e) => {
+                e.stopPropagation()
+                const numericId = sessionId.replace('sess-', '')
+                // Use span_index if available, otherwise try to find it from the segment
+                let performanceId = params.row.span_index
+                if (performanceId === undefined) {
+                  // Try to extract from id (existing-{index})
+                  const idMatch = params.row.id.match(/existing-(\d+)/)
+                  performanceId = idMatch ? parseInt(idMatch[1]) : 0
+                }
+                navigate(`/sessions/${numericId}/performances/${performanceId}`)
+              }}
+              color="primary"
+              aria-label="View performance details"
+            >
+              <VisibilityIcon fontSize="small" />
+            </IconButton>
+            <IconButton
+              size="small"
+              onClick={(e) => {
+                e.stopPropagation()
+                handleDeleteSpan(params.row.id)
+              }}
+              color="error"
+              aria-label="Delete segment"
+            >
+              <DeleteIcon fontSize="small" />
+            </IconButton>
+          </Stack>
+        ),
+      },
+    ],
+    [handleSegmentTimeUpdate],
+  )
+
+  const handleTimeUpdate = React.useCallback((time) => {
+    setCurrentTime(time)
+  }, [])
+
+  const handleSave = async () => {
+    if (!sessionId) {
+      return
+    }
+
+    setIsSaving(true)
+    setSaveError(null)
+    setSaveSuccess(false)
+
+    try {
+      // Extract numeric ID if it's in 'sess-{id}' format
+      const numericId = sessionId.replace('sess-', '')
+      
+      // Separate existing spans (to update) and new spans (to create with alignment)
+      const existingSpans = segments.filter((seg) => !seg.id.startsWith('new-'))
+      const newSpans = segments.filter((seg) => seg.id.startsWith('new-'))
+
+      // First, create alignments for new spans
+      if (newSpans.length > 0) {
+        for (const newSpan of newSpans) {
+          const addResponse = await fetch(`/api/v1/sessions/${numericId}/spans/add`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              ref_id: newSpan.ref_id,
+              start_time: newSpan.startTime,
+              end_time: newSpan.endTime,
+            }),
+          })
+
+          if (!addResponse.ok) {
+            const errorData = await addResponse.json().catch(() => ({ detail: addResponse.statusText }))
+            throw new Error(errorData.detail || `Failed to add span: ${addResponse.statusText}`)
+          }
+        }
+      }
+
+      // Reload session data to get the newly created spans with proper IDs
+      const sessionResponse = await fetch(`/api/v1/sessions/${numericId}`)
+      if (!sessionResponse.ok) {
+        throw new Error(`Failed to reload session: ${sessionResponse.statusText}`)
+      }
+      const updatedSessionData = await sessionResponse.json()
+
+      // Update segments with the new data from server (to get proper IDs and indices)
+      if (updatedSessionData.spans && Array.isArray(updatedSessionData.spans)) {
+        // Map our current segments to the updated spans by matching ref_id and time
+        const updatedSegments = segments.map((seg) => {
+          // For new spans, find the matching span in the updated session data
+          if (seg.id.startsWith('new-')) {
+            const matchingSpan = updatedSessionData.spans.find(
+              (span) =>
+                span.ref_id === seg.ref_id &&
+                Math.abs(span.start_time - seg.startTime) < 0.1 &&
+                Math.abs(span.end_time - seg.endTime) < 0.1
+            )
+            if (matchingSpan) {
+              return {
+                id: `existing-${updatedSessionData.spans.indexOf(matchingSpan)}`,
+                title: matchingSpan.ref_title || `Reference ${matchingSpan.ref_id}`,
+                startTime: seg.startTime, // Use user's edited time
+                endTime: seg.endTime, // Use user's edited time
+                ref_id: matchingSpan.ref_id,
+                start_note_index: matchingSpan.start_note_index,
+                end_note_index: matchingSpan.end_note_index,
+              }
+            }
+          }
+          // For existing spans, find the matching span and update times
+          const matchingSpan = updatedSessionData.spans.find(
+            (span) =>
+              span.ref_id === seg.ref_id &&
+              span.start_note_index === seg.start_note_index
+          )
+          if (matchingSpan) {
+            return {
+              ...seg,
+              startTime: seg.startTime, // Use user's edited time
+              endTime: seg.endTime, // Use user's edited time
+            }
+          }
+          return seg
+        }).filter((seg) => seg !== null)
+
+        // Now update all spans with the edited times
+        const spansToUpdate = updatedSegments.map((seg) => ({
+          ref_id: seg.ref_id,
+          start_note_index: seg.start_note_index,
+          start_time: seg.startTime,
+          end_time: seg.endTime,
+        }))
+
+        const updateResponse = await fetch(`/api/v1/sessions/${numericId}/spans`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(spansToUpdate),
+        })
+
+        if (!updateResponse.ok) {
+          const errorData = await updateResponse.json().catch(() => ({ detail: updateResponse.statusText }))
+          throw new Error(errorData.detail || `Failed to save: ${updateResponse.statusText}`)
+        }
+      }
+
+      setSaveSuccess(true)
+      // Clear success message after 2 seconds and reload session data
+      setTimeout(() => {
+        setSaveSuccess(false)
+        // Reload session to get updated data with proper IDs
+        window.location.reload()
+      }, 2000)
+    } catch (error) {
+      console.error('Error saving segments:', error)
+      setSaveError(error.message || 'Failed to save segments')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  if (isLoading) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '50vh' }}>
+        <Typography variant="body1" color="text.secondary">
+          Loading session...
+        </Typography>
+      </Box>
+    )
+  }
+
+  const filename = sessionData?.filename || 'Unknown'
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {/* Header with back button */}
+      <Stack direction="row" alignItems="center" spacing={2}>
+        <Button variant="outlined" onClick={() => navigate('/')}>
+          Back to Home
+        </Button>
+        <Typography variant="h5">
+          Session: {filename}
+        </Typography>
+      </Stack>
+
+      {/* Audio Player Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Audio Player
+        </Typography>
+        {audioUrl ? (
+          <AudioPlayer
+            src={audioUrl}
+            onTimeUpdate={handleTimeUpdate}
+            controls={true}
+          />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            Audio player will be available when audio file is connected.
+          </Typography>
+        )}
+      </Paper>
+
+      {/* Full Recording Piano Roll Chart Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Full Recording Piano Roll
+        </Typography>
+        <PianoRollChart notes={dummyNotes} currentTime={currentTime} />
+      </Paper>
+
+      {/* Segments Table Section */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+          <Box>
+            <Typography variant="h6" gutterBottom>
+              Detected Segments
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Edit the start and end times for each detected segment:
+            </Typography>
+          </Box>
+          <Stack direction="row" spacing={2}>
+            <Button
+              variant="outlined"
+              color="primary"
+              onClick={() => setAddSpanDialogOpen(true)}
+              startIcon={<AddIcon />}
+            >
+              Add Segment
+            </Button>
+            {segments.length > 0 && (
+              <Button
+                variant="contained"
+                color="primary"
+                onClick={handleSave}
+                disabled={isSaving}
+                startIcon={isSaving ? <CircularProgress size={20} /> : null}
+              >
+                {isSaving ? 'Saving...' : 'Save Changes'}
+              </Button>
+            )}
+          </Stack>
+        </Stack>
+        {saveError && (
+          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setSaveError(null)}>
+            {saveError}
+          </Alert>
+        )}
+        {saveSuccess && (
+          <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSaveSuccess(false)}>
+            Changes saved successfully!
+          </Alert>
+        )}
+        {segments.length === 0 ? (
+          <Box sx={{ p: 3, textAlign: 'center' }}>
+            <Typography variant="body2" color="text.secondary">
+              No segments detected in this session.
+            </Typography>
+          </Box>
+        ) : (
+          <Box sx={{ height: 400, width: '100%' }}>
+            <DataGrid
+              rows={segments}
+              columns={segmentColumns}
+              disableRowSelectionOnClick
+              sortingOrder={['asc', 'desc']}
+              initialState={{
+                sorting: {
+                  sortModel: [{ field: 'startTime', sort: 'asc' }],
+                },
+              }}
+              defaultSortModel={[{ field: 'startTime', sort: 'asc' }]}
+            />
+          </Box>
+        )}
+      </Paper>
+
+      {/* Add Span Dialog */}
+      <Dialog open={addSpanDialogOpen} onClose={() => setAddSpanDialogOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Add New Segment</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              select
+              label="Reference Piece"
+              value={newSpan.ref_id}
+              onChange={(e) => setNewSpan((prev) => ({ ...prev, ref_id: e.target.value }))}
+              fullWidth
+              required
+              disabled={isLoadingReferences}
+            >
+              {references.map((ref) => (
+                <MenuItem key={ref.id} value={ref.id}>
+                  {ref.title || `Reference ${ref.id}`} {ref.composer ? `- ${ref.composer}` : ''}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              label="Start Time (seconds)"
+              type="number"
+              value={newSpan.startTime}
+              onChange={(e) => setNewSpan((prev) => ({ ...prev, startTime: e.target.value }))}
+              fullWidth
+              required
+              inputProps={{ step: 0.1, min: 0 }}
+              helperText="Start time of the segment in the performance"
+            />
+            <TextField
+              label="End Time (seconds)"
+              type="number"
+              value={newSpan.endTime}
+              onChange={(e) => setNewSpan((prev) => ({ ...prev, endTime: e.target.value }))}
+              fullWidth
+              required
+              inputProps={{ step: 0.1, min: 0 }}
+              helperText="End time of the segment in the performance"
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => {
+            setAddSpanDialogOpen(false)
+            setNewSpan({ ref_id: '', startTime: '', endTime: '' })
+          }}>
+            Cancel
+          </Button>
+          <Button
+            onClick={handleAddSpan}
+            variant="contained"
+            disabled={!newSpan.ref_id || !newSpan.startTime || !newSpan.endTime || parseFloat(newSpan.startTime) >= parseFloat(newSpan.endTime)}
+          >
+            Add Segment
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  )
+}
+
+export default SessionPage
+
+\n

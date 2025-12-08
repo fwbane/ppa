@@ -426,15 +426,15 @@ const ReferenceLibraryPage = () => {
           >
             Add Directory
           </Button>
-          <Button
-            variant="contained"
-            color="primary"
-            onClick={handleSave}
-            disabled={isSaving || Object.keys(editedReferences).length === 0}
-            startIcon={isSaving ? <CircularProgress size={20} /> : null}
-          >
-            {isSaving ? 'Saving...' : 'Save Changes'}
-          </Button>
+        <Button
+          variant="contained"
+          color="primary"
+          onClick={handleSave}
+          disabled={isSaving || Object.keys(editedReferences).length === 0}
+          startIcon={isSaving ? <CircularProgress size={20} /> : null}
+        >
+          {isSaving ? 'Saving...' : 'Save Changes'}
+        </Button>
         </Stack>
       </Stack>
 

@@ -16,6 +16,7 @@ import {
  * Props:
  * - notes: Array<{
  *     time_start: number;        // seconds or beats
+ *     time_end?: number;          // optional end time for domain calculation
  *     pitch: number;             // MIDI note number
  *     status: 'correct' | 'extra' | 'missed';
  *     error_category?:           // for correct notes only
@@ -29,6 +30,27 @@ import {
  * - currentTime: number (default: 0) // X-coordinate for the vertical reference line
  */
 const PianoRollChart = ({ notes, currentTime = 0 }) => {
+  // Calculate X-axis domain from notes (first note start_time to last note end_time + margin)
+  const xAxisDomain = React.useMemo(() => {
+    if (!notes || notes.length === 0) {
+      return ['dataMin', 'dataMax']
+    }
+
+    // Find minimum start_time (first note)
+    const minStartTime = Math.min(...notes.map(n => n.time_start || 0))
+    
+    // Find maximum end_time (last note end), or fallback to max start_time if end_time not available
+    const maxEndTime = Math.max(
+      ...notes.map(n => (n.time_end !== undefined ? n.time_end : n.time_start || 0))
+    )
+
+    // Add a small margin (5% of the total duration, with a minimum of 0.5 seconds)
+    const duration = maxEndTime - minStartTime
+    const margin = Math.max(duration * 0.05, 0.5)
+
+    return [minStartTime - margin, maxEndTime + margin]
+  }, [notes])
+
   // Map incoming notes to the data format Recharts expects
   const data = React.useMemo(
     () =>
@@ -96,6 +118,7 @@ const PianoRollChart = ({ notes, currentTime = 0 }) => {
           name="Time"
           unit="s"
           tick={{ fontSize: 12 }}
+          domain={xAxisDomain}
         />
         <YAxis
           type="number"
@@ -113,12 +136,37 @@ const PianoRollChart = ({ notes, currentTime = 0 }) => {
         />
         <Tooltip
           cursor={{ strokeDasharray: '3 3' }}
-          formatter={(value, name, props) => {
-            if (name === 'x') return [value, 'Time']
-            if (name === 'y') return [midiToNoteName(value), 'Pitch']
-            if (name === 'status') return [value, 'Status']
-            if (name === 'error_category') return [value, 'Error Category']
-            return [value, name]
+          content={({ active, payload }) => {
+            if (!active || !payload || payload.length === 0) {
+              return null
+            }
+            
+            const data = payload[0].payload
+            const timeValue = data.x
+            const pitchValue = data.y
+            const errorCategory = data.error_category
+            
+            return (
+              <div
+                style={{
+                  backgroundColor: 'white',
+                  border: '1px solid #ccc',
+                  borderRadius: '4px',
+                  padding: '8px',
+                  boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+                }}
+              >
+                <p style={{ margin: '4px 0' }}>
+                  <strong>Time:</strong> {timeValue?.toFixed(2)}s
+                </p>
+                <p style={{ margin: '4px 0' }}>
+                  <strong>Pitch:</strong> {midiToNoteName(pitchValue)}
+                </p>
+                <p style={{ margin: '4px 0' }}>
+                  <strong>Error Category:</strong> {errorCategory || 'N/A'}
+                </p>
+              </div>
+            )
           }}
         />
         <Scatter
