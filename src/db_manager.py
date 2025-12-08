@@ -7,6 +7,38 @@ from src.common import get_logger
 from src.load_midi import create_pitch_vector, load_midi_notes
 
 logger = get_logger(__name__)
+
+
+def convert_numpy_types(obj: Any) -> Any:
+    """
+    Recursively convert NumPy types to native Python types for JSON serialization.
+    
+    Args:
+        obj: Any object that may contain NumPy types
+        
+    Returns:
+        Object with NumPy types converted to native Python types
+    """
+    try:
+        import numpy as np
+        
+        if isinstance(obj, np.integer):
+            return int(obj)
+        elif isinstance(obj, np.floating):
+            return float(obj)
+        elif isinstance(obj, np.ndarray):
+            return obj.tolist()
+        elif isinstance(obj, dict):
+            return {key: convert_numpy_types(value) for key, value in obj.items()}
+        elif isinstance(obj, (list, tuple)):
+            return [convert_numpy_types(item) for item in obj]
+        else:
+            return obj
+    except ImportError:
+        # NumPy not available, return object as-is
+        return obj
+
+
 DB_PATH = "./data/reference_library.db"
 TEST_DB_PATH = "./data/reference_library_test.db"
 REF_TABLE = "reference_midis"
@@ -158,6 +190,73 @@ def add_reference_midi(
             conn.close()
 
 
+def update_reference(
+    reference_id: int,
+    title: Optional[str] = None,
+    composer: Optional[str] = None,
+    performer: Optional[str] = None,
+    db_path: str = DB_PATH,
+) -> bool:
+    """
+    Updates metadata for an existing reference.
+    
+    Args:
+        reference_id: The reference ID to update
+        title: Optional new title
+        composer: Optional new composer
+        performer: Optional new performer
+        db_path: Path to database file
+        
+    Returns:
+        True if update was successful, False otherwise
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Check if reference exists
+        cursor.execute(
+            f"SELECT id FROM {REF_TABLE} WHERE id = ?", (reference_id,)
+        )
+        if not cursor.fetchone():
+            logger.warning(f"Reference {reference_id} not found for update")
+            return False
+
+        # Build update query dynamically based on provided fields
+        updates = []
+        values = []
+        
+        if title is not None:
+            updates.append("title = ?")
+            values.append(title if title != "Unknown" else None)
+        if composer is not None:
+            updates.append("composer = ?")
+            values.append(composer if composer != "Unknown" else None)
+        if performer is not None:
+            updates.append("performer = ?")
+            values.append(performer if performer != "Unknown" else None)
+
+        if not updates:
+            logger.warning("No fields to update")
+            return False
+
+        values.append(reference_id)
+        update_query = f"UPDATE {REF_TABLE} SET {', '.join(updates)} WHERE id = ?"
+        
+        cursor.execute(update_query, values)
+        conn.commit()
+        logger.info(f"Updated reference {reference_id}")
+        return True
+
+    except sqlite3.Error as e:
+        logger.error(f"Error updating reference: {e}")
+        return False
+    finally:
+        if conn:
+            conn.close()
+
+
 def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
     """Retrieves all references from the database."""
     # ... (function body remains the same) ...
@@ -201,15 +300,45 @@ def add_practice_session(
     db_path: str = DB_PATH,
     user_score: float = 0.0,
     audio_filepath: str = "",
+    session_id: Optional[int] = None,
 ) -> Optional[int]:
     """
     Adds a new practice session record, including the results of the span analysis.
-    If a session with the same filename already exists, returns the existing ID instead of creating a duplicate.
+    If session_id is provided, updates that session. Otherwise, if a session with the same filename already exists, 
+    returns the existing ID instead of creating a duplicate.
     """
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
+
+        # If session_id is provided, update that specific session
+        if session_id is not None:
+            # Verify the session exists
+            cursor.execute(
+                f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
+            )
+            existing = cursor.fetchone()
+            
+            if existing:
+                logger.info(
+                    "Updating existing practice session ID: %s with new data.",
+                    session_id,
+                )
+                # Update the spans_data for the existing session
+                spans_json = json.dumps(spans_analysis)
+                cursor.execute(
+                    f"UPDATE {SESSION_TABLE} SET spans_data = ?, duration = ?, timestamp = ?, filename = ? WHERE id = ?",
+                    (spans_json, duration, timestamp, filename, session_id),
+                )
+                conn.commit()
+                logger.info("Updated practice session: ID %s", session_id)
+                return session_id
+            else:
+                logger.warning(
+                    "Session ID %s not found, will create new session instead.",
+                    session_id,
+                )
 
         # Check for Existing Entry by filename
         cursor.execute(
@@ -220,14 +349,26 @@ def add_practice_session(
         if existing:
             existing_id = existing[0]
             logger.info(
-                "Practice session with filename '%s' already exists in DB with ID: %s. Skipping duplicate.",
+                "Practice session with filename '%s' already exists in DB with ID: %s. Updating spans data.",
                 filename,
                 existing_id,
             )
+            # Update the spans_data for the existing session
+            # Convert NumPy types to native Python types before JSON serialization
+            spans_analysis_clean = convert_numpy_types(spans_analysis)
+            spans_json = json.dumps(spans_analysis_clean)
+            cursor.execute(
+                f"UPDATE {SESSION_TABLE} SET spans_data = ?, duration = ?, timestamp = ? WHERE id = ?",
+                (spans_json, duration, timestamp, existing_id),
+            )
+            conn.commit()
+            logger.info("Updated practice session: ID %s", existing_id)
             return existing_id
 
         # Convert the complex list of spans into a JSON string for storage
-        spans_json = json.dumps(spans_analysis)
+        # Convert NumPy types to native Python types before JSON serialization
+        spans_analysis_clean = convert_numpy_types(spans_analysis)
+        spans_json = json.dumps(spans_analysis_clean)
 
         cursor.execute(
             f"""
@@ -354,6 +495,58 @@ def get_session_by_id(
     except sqlite3.Error as e:
         print(f"Error retrieving session: {e}")
         return None
+    finally:
+        if conn:
+            conn.close()
+
+
+def update_session_spans(
+    session_id: int,
+    spans_analysis: List[Dict[str, Any]],
+    db_path: str = DB_PATH,
+) -> bool:
+    """
+    Updates the spans_data for an existing practice session.
+    
+    Args:
+        session_id: The session ID to update
+        spans_analysis: Updated list of span analysis data
+        db_path: Path to database file
+        
+    Returns:
+        True if update was successful, False otherwise
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Check if session exists
+        cursor.execute(
+            f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
+        )
+        if not cursor.fetchone():
+            logger.warning(f"Session {session_id} not found for update")
+            return False
+
+        # Convert the spans to JSON string
+        # Convert NumPy types to native Python types before JSON serialization
+        spans_analysis_clean = convert_numpy_types(spans_analysis)
+        spans_json = json.dumps(spans_analysis_clean)
+
+        # Update the spans_data
+        cursor.execute(
+            f"UPDATE {SESSION_TABLE} SET spans_data = ? WHERE id = ?",
+            (spans_json, session_id),
+        )
+
+        conn.commit()
+        logger.info(f"Updated spans for session {session_id}")
+        return True
+
+    except sqlite3.Error as e:
+        logger.error(f"Error updating session spans: {e}")
+        return False
     finally:
         if conn:
             conn.close()

@@ -18,7 +18,7 @@ class Session:
     """Represents a practice session with multiple detected performance spans."""
 
     def __init__(
-        self, performance_file_path: str, session_id: Optional[int] = None
+        self, performance_file_path: str, session_id: Optional[int] = None, skip_auto_save: bool = False
     ) -> None:
         """
         Initialize a Session from a performance MIDI file.
@@ -26,6 +26,7 @@ class Session:
         Args:
             performance_file_path: Path to the performance MIDI file
             session_id: Optional database ID if session was loaded from DB
+            skip_auto_save: If True, skip automatic save to database in constructor
         """
         self.performance_file_path = performance_file_path
         self.session_id = session_id
@@ -52,7 +53,7 @@ class Session:
                 else 0.0
             )
             self.feature_vector: List[int] = [n.pitch for n in preprocess_sort_chords(self.performance_notes)]
-        if self.session_id is None:
+        if self.session_id is None and not skip_auto_save:
             self.session_id = self.save_to_db()
 
     def scan_and_identify(
@@ -264,17 +265,24 @@ class Session:
                     "reference_notes": reference_notes_serialized,
                 }
 
+                # Get actual start and end times from the performance notes using indices
+                start_time = 0.0
+                end_time = 0.0
+                if start_idx < len(self.performance_notes) and end_idx < len(self.performance_notes):
+                    start_time = float(self.performance_notes[start_idx].start_time)
+                    end_time = float(self.performance_notes[end_idx].end_time)
+                elif performance.performance_notes:
+                    # Fallback to performance notes if indices are out of range
+                    start_time = float(performance.performance_notes[0].start_time)
+                    end_time = float(performance.performance_notes[-1].end_time)
+
                 span_data = {
                     "ref_id": ref_id,
                     "ref_title": ref_title,
                     "start_note_index": start_idx,
                     "end_note_index": end_idx,
-                    "start_time": float(performance.performance_notes[0].start_time)
-                    if performance.performance_notes
-                    else 0.0,
-                    "end_time": float(performance.performance_notes[-1].end_time)
-                    if performance.performance_notes
-                    else 0.0,
+                    "start_time": start_time,
+                    "end_time": end_time,
                     "analysis_results": analysis_results,
                 }
                 spans_analysis.append(span_data)
@@ -289,7 +297,8 @@ class Session:
             spans_analysis=spans_analysis,
             db_path=db_path,
             user_score=self.user_score,
-            audio_filepath=self.linked_audio_path
+            audio_filepath=self.linked_audio_path,
+            session_id=self.session_id,  # Pass existing session_id to update instead of create
         )
 
         if session_id:

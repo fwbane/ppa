@@ -10,7 +10,7 @@ def scan_directory_for_references(ref_dir: str) -> List[str]:
     """
     files = []
     for file in os.listdir(ref_dir):
-        if file.endswith('.mid'):
+        if file.endswith(('.mid', '.midi')):
             files.append(os.path.join(ref_dir, file))
     return files
 

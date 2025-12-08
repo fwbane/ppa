@@ -7,6 +7,8 @@ import {
   Button,
   Stack,
   Input,
+  Alert,
+  CircularProgress,
 } from '@mui/material'
 import { DataGrid } from '@mui/x-data-grid'
 import AudioPlayer from './AudioPlayer.jsx'
@@ -20,6 +22,9 @@ const SessionPage = () => {
   const [audioUrl, setAudioUrl] = React.useState(null)
   const [sessionData, setSessionData] = React.useState(null)
   const [isLoading, setIsLoading] = React.useState(true)
+  const [isSaving, setIsSaving] = React.useState(false)
+  const [saveError, setSaveError] = React.useState(null)
+  const [saveSuccess, setSaveSuccess] = React.useState(false)
 
   // Dummy notes data for PianoRollChart
   const dummyNotes = React.useMemo(
@@ -38,27 +43,8 @@ const SessionPage = () => {
     [],
   )
 
-  // Dummy segmentation data - now with start/end times in seconds
-  const [segments, setSegments] = React.useState([
-    {
-      id: 1,
-      title: 'Bach Cello Suite No.1 - Prelude',
-      startTime: 0.0,
-      endTime: 45.5,
-    },
-    {
-      id: 2,
-      title: 'Mozart Violin Concerto No.3 - 1st Movement',
-      startTime: 50.2,
-      endTime: 120.8,
-    },
-    {
-      id: 3,
-      title: 'Chopin Etude Op.10 No.3',
-      startTime: 125.0,
-      endTime: 180.3,
-    },
-  ])
+  // Segments data - will be populated from session spans
+  const [segments, setSegments] = React.useState([])
 
   // Fetch session data
   React.useEffect(() => {
@@ -79,9 +65,26 @@ const SessionPage = () => {
 
         const data = await response.json()
         setSessionData(data)
+
+        // Transform spans into segments for the table
+        if (data.spans && Array.isArray(data.spans)) {
+          const transformedSegments = data.spans.map((span, index) => ({
+            id: index + 1,
+            title: span.ref_title || `Reference ${span.ref_id}`,
+            startTime: span.start_time || 0.0,
+            endTime: span.end_time || 0.0,
+            ref_id: span.ref_id,
+            start_note_index: span.start_note_index,
+            end_note_index: span.end_note_index,
+          }))
+          setSegments(transformedSegments)
+        } else {
+          // No spans found, set empty array
+          setSegments([])
+        }
       } catch (error) {
         console.error('Error fetching session:', error)
-        // For now, continue with dummy data
+        setSegments([])
       } finally {
         setIsLoading(false)
       }
@@ -172,6 +175,51 @@ const SessionPage = () => {
     setCurrentTime(time)
   }, [])
 
+  const handleSave = async () => {
+    if (!sessionId || segments.length === 0) {
+      return
+    }
+
+    setIsSaving(true)
+    setSaveError(null)
+    setSaveSuccess(false)
+
+    try {
+      // Extract numeric ID if it's in 'sess-{id}' format
+      const numericId = sessionId.replace('sess-', '')
+      
+      // Prepare spans data for API (only send what we need to update)
+      const spansToUpdate = segments.map((seg) => ({
+        ref_id: seg.ref_id,
+        start_note_index: seg.start_note_index,
+        start_time: seg.startTime,
+        end_time: seg.endTime,
+      }))
+
+      const response = await fetch(`/api/v1/sessions/${numericId}/spans`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(spansToUpdate),
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: response.statusText }))
+        throw new Error(errorData.detail || `Failed to save: ${response.statusText}`)
+      }
+
+      setSaveSuccess(true)
+      // Clear success message after 3 seconds
+      setTimeout(() => setSaveSuccess(false), 3000)
+    } catch (error) {
+      console.error('Error saving segments:', error)
+      setSaveError(error.message || 'Failed to save segments')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
   if (isLoading) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '50vh' }}>
@@ -224,25 +272,59 @@ const SessionPage = () => {
 
       {/* Segments Table Section */}
       <Paper elevation={3} sx={{ p: 3 }}>
-        <Typography variant="h6" gutterBottom>
-          Segments
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Edit the start and end times for each detected segment:
-        </Typography>
-        <Box sx={{ height: 400, width: '100%' }}>
-          <DataGrid
-            rows={segments}
-            columns={segmentColumns}
-            disableRowSelectionOnClick
-            sortingOrder={['asc', 'desc']}
-            initialState={{
-              sorting: {
-                sortModel: [{ field: 'startTime', sort: 'asc' }],
-              },
-            }}
-          />
-        </Box>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+          <Box>
+            <Typography variant="h6" gutterBottom>
+              Detected Segments
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Edit the start and end times for each detected segment:
+            </Typography>
+          </Box>
+          {segments.length > 0 && (
+            <Button
+              variant="contained"
+              color="primary"
+              onClick={handleSave}
+              disabled={isSaving}
+              startIcon={isSaving ? <CircularProgress size={20} /> : null}
+            >
+              {isSaving ? 'Saving...' : 'Save Changes'}
+            </Button>
+          )}
+        </Stack>
+        {saveError && (
+          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setSaveError(null)}>
+            {saveError}
+          </Alert>
+        )}
+        {saveSuccess && (
+          <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSaveSuccess(false)}>
+            Changes saved successfully!
+          </Alert>
+        )}
+        {segments.length === 0 ? (
+          <Box sx={{ p: 3, textAlign: 'center' }}>
+            <Typography variant="body2" color="text.secondary">
+              No segments detected in this session.
+            </Typography>
+          </Box>
+        ) : (
+          <Box sx={{ height: 400, width: '100%' }}>
+            <DataGrid
+              rows={segments}
+              columns={segmentColumns}
+              disableRowSelectionOnClick
+              sortingOrder={['asc', 'desc']}
+              initialState={{
+                sorting: {
+                  sortModel: [{ field: 'startTime', sort: 'asc' }],
+                },
+              }}
+              defaultSortModel={[{ field: 'startTime', sort: 'asc' }]}
+            />
+          </Box>
+        )}
       </Paper>
     </Box>
   )

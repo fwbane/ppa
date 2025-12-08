@@ -12,6 +12,7 @@ import HomePage from './HomePage.jsx'
 import PracticeAnatomyPage from './PracticeAnatomyPage.jsx'
 import DetailedAnalysisView from './DetailedAnalysisView.jsx'
 import ReferenceDetailsView from './ReferenceDetailsView.jsx'
+import ReferenceLibraryPage from './ReferenceLibraryPage.jsx'
 import SessionPage from './SessionPage.jsx'
 
 function App() {
@@ -90,11 +91,7 @@ function App() {
           />
           <Route
             path="/reference-library"
-            element={
-              <Typography variant="body1" color="text.secondary">
-                Reference Library content will go here.
-              </Typography>
-            }
+            element={<ReferenceLibraryPage />}
           />
         </Routes>
       </Box>

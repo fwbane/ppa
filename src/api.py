@@ -13,9 +13,10 @@ import shutil
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
+from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
 from .common import get_logger
@@ -27,10 +28,17 @@ from .db_manager import (
     get_session_by_id,
     get_session_by_filename,
     init_db,
+    update_reference,
+    update_session_spans,
 )
+from .library_manager import scan_directory_for_references
 from .session import Session
 
 logger = get_logger(__name__)
+
+
+class DirectoryScanRequest(BaseModel):
+    directory_path: str
 
 
 @asynccontextmanager
@@ -137,6 +145,90 @@ async def get_session(session_id: str):
         )
 
 
+@app.put("/api/v1/sessions/{session_id}/spans")
+async def update_session_spans_endpoint(
+    session_id: str,
+    spans: List[dict],
+):
+    """
+    Update the spans data for a session.
+    
+    Args:
+        session_id: Session ID (can be 'sess-123' format or just '123')
+        spans: Updated list of span data with start_time and end_time
+        
+    Returns:
+        Success message
+    """
+    try:
+        # Handle both 'sess-123' and '123' formats
+        if session_id.startswith("sess-"):
+            session_id_int = int(session_id.replace("sess-", ""))
+        else:
+            session_id_int = int(session_id)
+
+        # Get existing session to preserve other data
+        existing_session = get_session_by_id(session_id_int, DB_PATH)
+        if not existing_session:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session {session_id} not found",
+            )
+
+        # Update spans with new start_time and end_time values
+        # Preserve all other span data (ref_id, ref_title, analysis_results, etc.)
+        updated_spans = []
+        for updated_span in spans:
+            # Find matching span in existing session by ref_id and start_note_index
+            matching_span = None
+            for existing_span in existing_session.get("spans", []):
+                if (
+                    existing_span.get("ref_id") == updated_span.get("ref_id")
+                    and existing_span.get("start_note_index") == updated_span.get("start_note_index")
+                ):
+                    matching_span = existing_span
+                    break
+
+            if matching_span:
+                # Update start_time and end_time, preserve everything else
+                updated_span_data = matching_span.copy()
+                updated_span_data["start_time"] = updated_span.get("start_time", matching_span.get("start_time", 0.0))
+                updated_span_data["end_time"] = updated_span.get("end_time", matching_span.get("end_time", 0.0))
+                updated_spans.append(updated_span_data)
+            else:
+                # If no match found, use the updated span as-is
+                logger.warning(f"No matching span found for ref_id {updated_span.get('ref_id')}, using provided data")
+                updated_spans.append(updated_span)
+
+        # Update in database
+        success = update_session_spans(session_id_int, updated_spans, DB_PATH)
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to update session spans",
+            )
+
+        return {
+            "message": "Session spans updated successfully",
+            "session_id": session_id_int,
+        }
+
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid session ID format: {session_id}",
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating session spans: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error updating session spans: {str(e)}",
+        )
+
+
 @app.post("/api/v1/sessions")
 async def upload_and_analyze_session(file: UploadFile = File(...)):
     """
@@ -163,20 +255,7 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         # Check for existing session by original filename BEFORE processing
         logger.info(f"Checking for existing session with filename: {file.filename}")
         existing_session = get_session_by_filename(file.filename, DB_PATH)
-
-        if existing_session:
-            logger.info(
-                f"Found existing session with ID {existing_session['id']} for filename: {file.filename}"
-            )
-            # Return existing session data
-            return {
-                "id": f"sess-{existing_session['id']}",
-                "session_id": existing_session["id"],
-                "filename": file.filename,
-                "duration": existing_session["duration"],
-                "spans_count": len(existing_session.get("spans", [])),
-                "message": "Session retrieved from database (already exists)",
-            }
+        existing_session_id = existing_session["id"] if existing_session else None
 
         # Save uploaded file to temporary location
         suffix = Path(file.filename).suffix
@@ -196,9 +275,9 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
                 detail="No references found in database. Please add references first.",
             )
 
-        # Create Session
+        # Create Session - skip auto-save in constructor since we'll save with original filename after analysis
         logger.info("Creating session...")
-        session = Session(performance_file_path=temp_file_path)
+        session = Session(performance_file_path=temp_file_path, session_id=existing_session_id, skip_auto_save=True)
 
         if not session.performance_notes:
             raise HTTPException(
@@ -213,6 +292,7 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         session.process_all_results()
 
         # Save to database using original filename (not temp path)
+        # If existing session, this will update it; otherwise create new
         logger.info("Saving session to database...")
         session_id = session.save_to_db(DB_PATH, original_filename=file.filename)
 
@@ -228,10 +308,8 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
             "session_id": session_id,
             "filename": file.filename,
             "duration": session.duration,
-            "spans_count": sum(
-                len(spans) for spans in session.detected_spans.values()
-            ),
-            "message": "Session analyzed and saved successfully",
+            "spans_count": len(session.detected_spans),
+            "message": "Session analyzed and saved successfully" if not existing_session_id else "Session analyzed and updated successfully",
         }
 
     except HTTPException:
@@ -351,6 +429,128 @@ async def add_reference(
                 os.unlink(temp_file_path)
             except Exception as e:
                 logger.warning(f"Failed to delete temporary file: {e}")
+
+
+@app.post("/api/v1/references/scan-directory")
+async def scan_directory_endpoint(request: DirectoryScanRequest):
+    """
+    Scan a directory for MIDI files and add them to the reference library.
+    
+    Args:
+        request: Request body containing directory_path
+        
+    Returns:
+        List of added references
+    """
+    try:
+        directory_path = request.directory_path
+        # Validate directory exists
+        if not os.path.isdir(directory_path):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Directory does not exist: {directory_path}",
+            )
+
+        # Scan directory for MIDI files
+        midi_files = scan_directory_for_references(directory_path)
+        
+        if not midi_files:
+            return {
+                "message": "No MIDI files found in directory",
+                "added_count": 0,
+                "references": [],
+            }
+
+        # Add each file to the database
+        added_references = []
+        for filepath in midi_files:
+            try:
+                # Extract title from filename
+                title = os.path.basename(filepath)
+                if title.endswith((".mid", ".midi")):
+                    title = title[:-4]
+                
+                ref_id = add_reference_midi(
+                    filepath=filepath,
+                    title=title or "Unknown",
+                    composer="Unknown",
+                    performer="Unknown",
+                    db_path=DB_PATH,
+                )
+                
+                if ref_id:
+                    added_references.append({
+                        "id": ref_id,
+                        "title": title,
+                        "filename": filepath,
+                    })
+            except Exception as e:
+                logger.warning(f"Failed to add reference from {filepath}: {e}")
+                continue
+
+        return {
+            "message": f"Successfully added {len(added_references)} references",
+            "added_count": len(added_references),
+            "references": added_references,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error scanning directory: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error scanning directory: {str(e)}",
+        )
+
+
+@app.put("/api/v1/references/{reference_id}")
+async def update_reference_endpoint(
+    reference_id: int,
+    title: Optional[str] = None,
+    composer: Optional[str] = None,
+    performer: Optional[str] = None,
+):
+    """
+    Update metadata for a reference.
+    
+    Args:
+        reference_id: Reference ID
+        title: Optional new title
+        composer: Optional new composer
+        performer: Optional new performer
+        
+    Returns:
+        Success message
+    """
+    try:
+        success = update_reference(
+            reference_id=reference_id,
+            title=title,
+            composer=composer,
+            performer=performer,
+            db_path=DB_PATH,
+        )
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {reference_id} not found",
+            )
+
+        return {
+            "message": "Reference updated successfully",
+            "reference_id": reference_id,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating reference: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error updating reference: {str(e)}",
+        )
 
 
 @app.get("/health")
