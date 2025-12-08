@@ -1,8 +1,8 @@
 <!---
-Copyright [YEAR] TransPerfect
+Copyright 2025 TransPerfect
 -->
 
-<h1 align="center">🌐 Project Name </h1> 
+<h1 align="center">🎹 Piano Practice Analyzer</h1> 
 
 
 <p align="center">
@@ -15,88 +15,198 @@ Copyright [YEAR] TransPerfect
 </p>
 
 <h3 align="center">
-    <p><b>Brief project description</b></p>
+    <p><b>Analyze piano practice sessions by comparing MIDI recordings against reference pieces using Dynamic Time Warping (DTW)</b></p>
 </h3>
 
 # 👋 Introduction
 
-Describe here what is the purpose of this project, what your code solves, potential use cases, etc.
+Piano Practice Analyzer (PPA) is a tool for analyzing piano practice sessions. It compares MIDI recordings of your practice against reference pieces from a library, identifying which pieces were played, detecting timing errors, missed notes, and additional notes. The system uses Dynamic Time Warping (DTW) algorithms to align performance notes with reference notes, providing detailed feedback on accuracy and timing deviations.
+
+**Key Features:**
+- Upload and analyze MIDI practice recordings
+- Automatic detection of reference pieces within practice sessions
+- Detailed note-by-note analysis with timing error detection
+- Visual piano roll charts showing performance accuracy
+- Practice history tracking and session management
+- Reference library management for storing pieces to practice
+
+**Use Cases:**
+- Track progress on specific pieces over time
+- Identify common timing errors and missed notes
+- Analyze practice sessions to focus improvement efforts
+- Compare multiple practice attempts of the same piece
 
 # 🛠️ Installation
 
-Describe how to install this project.
+This project uses [uv](https://docs.astral.sh/uv/) for dependency and environment management. Please [install it](https://docs.astral.sh/uv/getting-started/installation/) before setting up the project.
 
-This project uses [uv](https://docs.astral.sh/uv/) for dependency and environment management. Please, [install it](https://docs.astral.sh/uv/getting-started/installation/) before setting up the project as:
+## Prerequisites
 
+- Python >= 3.10
+- Node.js >= 18 (for frontend)
+- uv package manager
+
+## Setup
+
+1. Clone the repository:
 ```bash
 git clone <repository-url>
-cd <project_folder>
+cd ppa
+```
+
+2. Install Python dependencies:
+```bash
 uv sync
 ```
 
-You will also need to set up environment variables, especially:
-
+3. Install frontend dependencies:
 ```bash
-KEY_1=<KEY_1>
-KEY_2=<KEY_2>
-...
+cd frontend
+npm install
+cd ..
 ```
+
+## Database Setup
+
+The application uses SQLite for data storage. The database will be automatically initialized on first run. Reference MIDI files should be placed in `data/reference/` and practice recordings in `data/performance/`.
 
 # 🚀 How to run it
 
-Projects can often be used in different ways. This template covers all the common options: Programmatic, CLI, API, and UI. Keep only the sections that apply to your project and remove the rest.
-
-## 👩‍💻 Programmatic Usage
-If applies, describe how to use your project programmatically. This scenario is very common when the project is a library that can be reused in different projects, e.g., compute embeddings, train models, etc.
-
-## 📟 CLI Usage
-If applies, describe how to use your project through the CLI. This scenario is very common when the project is a tool to run experiments that can be conditioned with arguments, e.g., a tool to run experiments with MT models that allows to change data preprocessing, learning rates, etc. If your application fits in this definition, please, be sure that it provides a `--help` command to describe the arguments and show the output of `--help` in a code block here.
-
 ## 🔌 API Usage
-If applies, describe how to run and deploy your API. This scenario is very common for products, where we deploy an API that can be reused in other products. If your project contains an API, please specify how to run the API from CLI, how to deploy it with Docker (if applicable) and what endpoints are exposed.
+
+The backend API is built with FastAPI and provides REST endpoints for session management, analysis, and reference library operations.
+
+### Running the API Server
+
+Start the API server:
+
+```bash
+python api_server.py
+```
+
+The API will be available at `http://localhost:5000`. API documentation is available at `http://localhost:5000/docs` (Swagger UI) or `http://localhost:5000/redoc`.
+
+### Main API Endpoints
+
+- `GET /api/sessions` - List all practice sessions
+- `GET /api/v1/sessions/{session_id}` - Get detailed session analysis
+- `POST /api/v1/sessions` - Upload and analyze a new MIDI practice session
+- `POST /api/v1/sessions/{session_id}/spans/add` - Add a new span to a session
+- `PUT /api/v1/sessions/{session_id}/spans` - Update session spans
+- `GET /api/v1/references` - List all reference pieces
+- `POST /api/v1/references` - Add a new reference MIDI file
+- `POST /api/v1/references/scan-directory` - Scan directory for MIDI files
+- `PUT /api/v1/references/{reference_id}` - Update reference metadata
+- `GET /health` - Health check endpoint
+
+### Docker Deployment
+
+A `Dockerfile` is provided for containerized deployment. Build and run:
+
+```bash
+docker build -t piano-practice-analyzer .
+docker run -p 5000:5000 piano-practice-analyzer
+```
 
 ## 🎨 UI Usage
-If applies, describe how to run and deploy your UI. Again, this is a very common scenario for final products. If your project contains a UI, please, specify how to run the UI from CLI and how to deploy it with Docker (if applicable).
+
+The frontend is a React application built with Vite, Material-UI, and Recharts for visualizations.
+
+### Running the Frontend
+
+Start the development server:
+
+```bash
+cd frontend
+npm run dev
+```
+
+The UI will be available at `http://localhost:5173`.
+
+### Building for Production
+
+```bash
+cd frontend
+npm run build
+```
+
+The built files will be in `frontend/dist/`.
+
+### Frontend Features
+
+- **Home Page**: Upload practice sessions, view reference library, and browse practice history
+- **Session Analysis View**: Interactive piano roll visualization with note-by-note analysis
+- **Practice Tracking**: View detected pieces, timing errors, and performance metrics
+- **Reference Management**: Add and manage reference pieces in the library
 
 # 🚧 Limitations
-No project is free of limitations, from the data to the code. List and briefly describe them appropriately in this section, e.g.:
 
-- Current explainers are purely based on attention weights, that although fast, couldn't correlate with human judgements.
+- **MIDI Format Only**: The system currently only supports MIDI files (.mid, .midi). Audio recordings are not supported.
 
-- Only tsv files are supported.
+- **DTW Alignment Accuracy**: The Dynamic Time Warping algorithm may struggle with very different tempos or significant structural variations between performance and reference.
+
+- **Single User**: The current implementation assumes a single user. Multi-user support would require authentication and user management features.
+
+- **Reference Library Size**: Large reference libraries may slow down the initial scanning phase when analyzing new practice sessions.
+
+- **Note Detection**: The system relies on MIDI note data. Very subtle timing nuances or dynamics may not be captured accurately depending on the MIDI recording quality.
 
 # 👷 TODOs
 
-Specify here a list of TODOs if there is anything in which you are working or you plan is worthy to continue working to improve the project:
-
-- [ ] Implement gradient-based explainers
-- [x] Add support for excel files
+- [ ] Add support for audio file analysis (convert to MIDI)
+- [ ] Implement user authentication and multi-user support
+- [ ] Add sheet music visualization with error highlighting
+- [ ] Implement practice trend analysis and progress tracking
+- [ ] Add export functionality for analysis reports
+- [ ] Improve DTW algorithm performance for very long pieces
+- [ ] Add support for polyphonic error detection improvements
+- [ ] Implement real-time MIDI input analysis
+- [ ] Implement trill detection and handling
+- [ ] Add multiple analysis modes (timing, dynamics, evenness/smoothness)
+- [ ] Support audio playback in app
 
 # 📖 Citation
 
-If your work ends up in any media like a research paper, blog, video, etc. Add a bibtex citation for your colleagues to cite it appropriately:
+If you use this project in your research or work, please cite it appropriately:
 
 ```
-@misc{super-paper,
-      title={Research template: an effort to standardize coding collaboration}, 
-      author={José-Ángel González, Ian Borrego, Alan Vivares},
+@misc{piano-practice-analyzer,
+      title={Piano Practice Analyzer: A DTW-based system for analyzing piano practice sessions}, 
+      author={Fred Bane},
       year={2025},
-      eprint={2401.03946},
-      archivePrefix={arXiv},
-      primaryClass={cs.CL}
+      url={https://github.com/fwbane/ppa.git}
 }
 ```
 
 # 🤝 Contribute
 
-Here describe preconditions to contribute to the project, e.g.:
+Contributions are welcome! Please follow these guidelines:
 
-- Install and use the dev-tools for correctly formatting the code when contributing to this repo.
+- Install and use the dev-tools for correctly formatting the code when contributing to this repo
+- Run `dev-tools/format.sh` (or `format.bat` on Windows) before submitting
+- Run `dev-tools/lint.sh` (or `lint.bat` on Windows) to check for linting issues
+- Follow the existing code style and conventions
+- Write tests for new features
+- Update documentation as needed
 
-It's always nice to give appropriate credits to your colleagues if you collaborated with them at some point of the project:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 
-| Author | Role | Contributions |
-|--------|------|---------------|
-| X       | Senior Researcher     |  Conceptualization, ...             |
-| Y       | AI Engineer     | Deployment, ...              |
-| Z       | Junior Researcher     |  Implementation of ..., ...              |
+## Development Tools
+
+The project includes development tools for code formatting and linting:
+
+- **Formatting**: Uses `ruff` for Python code formatting
+- **Linting**: Uses `mypy` for type checking and `ruff` for linting
+- **Frontend**: Uses ESLint for JavaScript/React code
+
+Run the formatting and linting scripts from the project root:
+
+```bash
+# On Linux/Mac
+./dev-tools/format.sh
+./dev-tools/lint.sh
+
+# On Windows
+dev-tools\format.bat
+dev-tools\lint.bat
+```

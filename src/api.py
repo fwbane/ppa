@@ -436,8 +436,16 @@ async def update_session_spans_endpoint(
             if matching_span:
                 # Update start_time and end_time, preserve everything else
                 updated_span_data = matching_span.copy()
-                updated_span_data["start_time"] = updated_span.get("start_time", matching_span.get("start_time", 0.0))
-                updated_span_data["end_time"] = updated_span.get("end_time", matching_span.get("end_time", 0.0))
+                new_start_time = updated_span.get("start_time")
+                if new_start_time is None:
+                    new_start_time = updated_span.get("startTime")
+
+                new_end_time = updated_span.get("end_time")
+                if new_end_time is None:
+                    new_end_time = updated_span.get("endTime")
+                
+                updated_span_data["start_time"] = new_start_time if new_start_time is not None else matching_span.get("start_time", 0.0)
+                updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span.get("end_time", 0.0)                
                 updated_spans.append(updated_span_data)
             else:
                 # If no match found, this might be a newly created span that was just aligned
@@ -455,8 +463,15 @@ async def update_session_spans_endpoint(
                 if matching_span_by_time:
                     # Update the newly created span
                     updated_span_data = matching_span_by_time.copy()
-                    updated_span_data["start_time"] = updated_span.get("start_time", matching_span_by_time.get("start_time", 0.0))
-                    updated_span_data["end_time"] = updated_span.get("end_time", matching_span_by_time.get("end_time", 0.0))
+                    new_start_time = updated_span.get("start_time")
+                    if new_start_time is None:
+                        new_start_time = updated_span.get("startTime")
+
+                    new_end_time = updated_span.get("end_time")
+                    if new_end_time is None:
+                        new_end_time = updated_span.get("endTime")
+                    updated_span_data["start_time"] = new_start_time if new_start_time is not None else matching_span.get("start_time", 0.0)
+                    updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span.get("end_time", 0.0)
                     updated_spans.append(updated_span_data)
                 else:
                     # If still no match, this is an error - span should have been created first
