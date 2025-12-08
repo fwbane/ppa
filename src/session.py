@@ -8,7 +8,7 @@ from .load_midi import load_midi_notes
 from .note import Note
 from .performance import Performance
 from .session_analysis import scan_performance, refine_match
-from .dtw import preprocess_sort_chords, calculate_note_dtw
+from .dtw import preprocess_sort_chords
 from .library_manager import get_reference_by_id
 
 logger = get_logger(__name__)
@@ -32,7 +32,7 @@ class Session:
         self.performance_notes: List[Note] = load_midi_notes(
             performance_file_path
         )
-        self.detected_spans: List[Tuple[int, float, int, int]] = {}  #ref_id, cost, start_idx, end_idx
+        self.detected_spans: List[Tuple[int, float, int, int, List]] = []  # ref_id, cost, start_idx, end_idx, path
         self.performances: Dict[
             int, List[Performance]
         ] = {}  # ref_id -> list of Performance objects
@@ -52,6 +52,8 @@ class Session:
                 else 0.0
             )
             self.feature_vector: List[int] = [n.pitch for n in preprocess_sort_chords(self.performance_notes)]
+        if self.session_id is None:
+            self.session_id = self.save_to_db()
 
     def scan_and_identify(
         self,
@@ -76,7 +78,8 @@ class Session:
         )
         refined_matches = []
         for match in detected_spans:
-            ref = get_reference_by_id(reference_library, match[0])
+            ref_id = match[0]
+            ref = get_reference_by_id(reference_library, ref_id)
             reference_notes = load_midi_notes(ref['filename'])
             cost, startidx, endidx, path = refine_match(
                 reference_notes=reference_notes,
@@ -85,7 +88,7 @@ class Session:
                 end_idx=match[3],
             )
             if cost is not None and startidx != -1 and endidx != -1:
-                refined_matches.append((match[0], cost, startidx, endidx, path))
+                refined_matches.append((ref_id, cost, startidx, endidx, path))
         logger.info(f"Found matches for {len(self.detected_spans)} references")
         self.detected_spans = refined_matches
     
@@ -120,9 +123,20 @@ class Session:
             span_perf_notes = self.performance_notes[
                     start_idx : end_idx + 1
             ] # TODO: Use a pointer to the object in the session instead of copying?
+            
+            # Adjust path to subtract the start_idx from the performance indices
+            path = [
+                (p[0], p[1] - start_idx if p[1] != -1 else -1)
+                for p in path
+            ]
+            reference_notes = load_midi_notes(ref_filename)
             performance = Performance(
                 ref_id=ref_id,
-                performance_notes=span_perf_notes,
+                session_id=self.session_id,
+                start_idx=start_idx,
+                end_idx=end_idx,
+                perf_notes=span_perf_notes,
+                reference_notes=reference_notes,
             )
             performance.alignment_score = cost
             performance.alignment_path = path
@@ -145,12 +159,19 @@ class Session:
                 if performance.alignment_path is not None:
                     performance.process_dtw_results()
 
-    def save_to_db(self, db_path: str = DB_PATH) -> int:
+    def get_note_range(self, start_idx: int, end_idx: int) -> List[Note]:
+        """
+        Get a range of notes from the performance notes.
+        """
+        return self.performance_notes[start_idx:end_idx+1]
+
+    def save_to_db(self, db_path: str = DB_PATH, original_filename: Optional[str] = None) -> int:
         """
         Save session and all analysis results to database.
 
         Args:
             db_path: Path to database file
+            original_filename: Optional original filename to store in database (instead of temp file path)
 
         Returns:
             Session ID from database
@@ -160,98 +181,87 @@ class Session:
         # Build spans_analysis data structure
         spans_analysis = []
 
-        # Create a lookup dict for reference data
-        ref_lookup = (
-            {ref["id"]: ref for ref in self.reference_library}
-            if self.reference_library
-            else {}
-        )
-
         for ref_id, performance_list in self.performances.items():
             # Get reference title from reference library
-            ref_data = ref_lookup.get(ref_id, {})
-            ref_title = ref_data.get("title", f"Reference {ref_id}")
+            ref_data = get_reference_by_id(self.reference_library, ref_id)
+            ref_title = ref_data.get("title", f"Reference {ref_id}") if ref_data else f"Reference {ref_id}"
+
+            # Get all spans for this ref_id, sorted by start_idx to match performance order
+            spans_for_ref = [s for s in self.detected_spans if s[0] == ref_id]
+            spans_for_ref.sort(key=lambda x: x[2])  # Sort by start_idx
 
             for i, performance in enumerate(performance_list):
-                # Find the corresponding span
-                spans = self.detected_spans.get(ref_id, [])
-                if i < len(spans):
-                    start_idx, end_idx = spans[i]
+                # Match span to performance by index
+                if i < len(spans_for_ref):
+                    _, _, start_idx, end_idx, _ = spans_for_ref[i]
                 else:
                     logger.warning(
-                        f"No span found for performance {i} of ref_id {ref_id}"
+                        f"No span found for performance {i} of ref_id {ref_id}, using performance data"
                     )
-                    continue
+                    # Fallback: try to infer from performance notes
+                    if not performance.performance_notes:
+                        continue
+                    # Find the indices in the full performance_notes list
+                    first_note = performance.performance_notes[0]
+                    last_note = performance.performance_notes[-1]
+                    try:
+                        start_idx = self.performance_notes.index(first_note)
+                        end_idx = self.performance_notes.index(last_note)
+                    except ValueError:
+                        logger.warning(
+                            f"Could not find performance note indices for ref_id {ref_id}, performance {i}"
+                        )
+                        continue
 
                 # Serialize performance notes with full analysis data
-                #TODO: Update this to include all necessary fields for frontend, remove obsolete fields
                 performance_notes_serialized = [
                     {
                         "pitch": n.pitch,
                         "start_time": float(n.start_time),
                         "end_time": float(n.end_time),
                         "velocity": n.velocity,
-                        "match_type": n.match_type,
-                        "error_category": n.error_category
-                        if hasattr(n, "error_category")
-                        else None,
-                        "signed_timing_error": float(n.signed_timing_error)
-                        if hasattr(n, "signed_timing_error")
-                        else 0.0,
-                        "error_cost": float(n.error_cost)
-                        if hasattr(n, "error_cost")
-                        else 0.0,
-                        "ref_note_index": n.ref_note_index
-                        if hasattr(n, "ref_note_index")
-                        else -1,
+                        "match_type": getattr(n, "match_type", "unaligned"),
+                        "error_category": getattr(n, "error_category", None),
+                        "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                        "error_cost": float(getattr(n, "error_cost", 0.0)),
+                        "ref_note_index": getattr(n, "ref_note_index", -1),
                     }
                     for n in performance.performance_notes
                 ]
 
-                # Also serialize reference notes for completeness
+                # Serialize reference notes
                 reference_notes_serialized = [
                     {
                         "pitch": n.pitch,
                         "start_time": float(n.start_time),
                         "end_time": float(n.end_time),
                         "velocity": n.velocity,
-                        "match_type": n.match_type,
-                        "error_category": n.error_category
-                        if hasattr(n, "error_category")
-                        else None,
-                        "signed_timing_error": float(n.signed_timing_error)
-                        if hasattr(n, "signed_timing_error")
-                        else 0.0,
-                        "error_cost": float(n.error_cost)
-                        if hasattr(n, "error_cost")
-                        else 0.0,
+                        "match_type": getattr(n, "match_type", "unaligned"),
+                        "error_category": getattr(n, "error_category", None),
+                        "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                        "error_cost": float(getattr(n, "error_cost", 0.0)),
                     }
                     for n in performance.reference_notes
                 ]
 
                 # Extract analysis results with full note data
                 analysis_results = {
-                    "dtw_cost": float(performance.alignment_score)
-                    if performance.alignment_score
-                    else 0.0,
+                    "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
                     "avg_tempo_ratio": 1.0,  # TODO: Calculate from performance data
                     "matched_count": sum(
-                        1
-                        for n in performance.reference_notes
-                        if n.match_type == "matched"
+                        1 for n in performance.reference_notes
+                        if getattr(n, "match_type", None) == "matched"
                     ),
                     "missed_count": sum(
-                        1
-                        for n in performance.reference_notes
-                        if n.match_type == "missed"
+                        1 for n in performance.reference_notes
+                        if getattr(n, "match_type", None) == "missed"
                     ),
                     "additional_count": sum(
-                        1
-                        for n in performance.performance_notes
-                        if n.match_type == "additional"
+                        1 for n in performance.performance_notes
+                        if getattr(n, "match_type", None) == "additional"
                     ),
-                    "notes": performance_notes_serialized,  # Full note data for frontend
-                    "reference_notes": reference_notes_serialized,  # Reference notes for comparison
+                    "notes": performance_notes_serialized,
+                    "reference_notes": reference_notes_serialized,
                 }
 
                 span_data = {
@@ -259,14 +269,10 @@ class Session:
                     "ref_title": ref_title,
                     "start_note_index": start_idx,
                     "end_note_index": end_idx,
-                    "start_time": float(
-                        performance.performance_notes[0].start_time
-                    )
+                    "start_time": float(performance.performance_notes[0].start_time)
                     if performance.performance_notes
                     else 0.0,
-                    "end_time": float(
-                        performance.performance_notes[-1].end_time
-                    )
+                    "end_time": float(performance.performance_notes[-1].end_time)
                     if performance.performance_notes
                     else 0.0,
                     "analysis_results": analysis_results,
@@ -274,14 +280,16 @@ class Session:
                 spans_analysis.append(span_data)
 
         # Save to database
+        # Use original_filename if provided, otherwise use performance_file_path
+        filename_to_store = original_filename if original_filename else self.performance_file_path
         session_id = add_practice_session(
             timestamp=self.timestamp,
-            filename=self.performance_file_path,
+            filename=filename_to_store,
             duration=self.duration,
             spans_analysis=spans_analysis,
             db_path=db_path,
-            user_score = self.user_score,
-            audio_filepath = self.linked_audio_path
+            user_score=self.user_score,
+            audio_filepath=self.linked_audio_path
         )
 
         if session_id:
@@ -300,64 +308,80 @@ class Session:
             Dictionary representation of the session
         """
         spans_data = []
-        #TODO: Update this to include all necessary fields for frontend, remove obsolete fields
 
         for ref_id, performance_list in self.performances.items():
-            spans = self.detected_spans.get(ref_id, [])
+            # Get all spans for this ref_id, sorted by start_idx to match performance order
+            spans_for_ref = [s for s in self.detected_spans if s[0] == ref_id]
+            spans_for_ref.sort(key=lambda x: x[2])  # Sort by start_idx
+
             for i, performance in enumerate(performance_list):
-                if i < len(spans):
-                    start_idx, end_idx = spans[i]
-
-                    # Serialize notes for API (simplified - just key fields)
-                    ref_notes_serialized = [
-                        {
-                            "pitch": n.pitch,
-                            "start_time": n.start_time,
-                            "end_time": n.end_time,
-                            "match_type": n.match_type,
-                            "error_category": n.error_category,
-                            "signed_timing_error": n.signed_timing_error,
-                            "error_cost": n.error_cost,
-                        }
-                        for n in performance.reference_notes
-                    ]
-
-                    perf_notes_serialized = [
-                        {
-                            "pitch": n.pitch,
-                            "start_time": n.start_time,
-                            "end_time": n.end_time,
-                            "match_type": n.match_type,
-                            "error_category": n.error_category,
-                            "ref_note_index": n.ref_note_index,
-                        }
-                        for n in performance.performance_notes
-                    ]
-
-                    span_data = {
-                        "ref_id": ref_id,
-                        "start_note_index": start_idx,
-                        "end_note_index": end_idx,
-                        "start_time": float(
-                            performance.performance_notes[0].start_time
+                # Match span to performance by index
+                if i < len(spans_for_ref):
+                    _, _, start_idx, end_idx, _ = spans_for_ref[i]
+                else:
+                    # Fallback: try to infer from performance notes
+                    if not performance.performance_notes:
+                        continue
+                    try:
+                        first_note = performance.performance_notes[0]
+                        last_note = performance.performance_notes[-1]
+                        start_idx = self.performance_notes.index(first_note)
+                        end_idx = self.performance_notes.index(last_note)
+                    except ValueError:
+                        logger.warning(
+                            f"Could not find performance note indices for ref_id {ref_id}, performance {i}"
                         )
-                        if performance.performance_notes
-                        else 0.0,
-                        "end_time": float(
-                            performance.performance_notes[-1].end_time
-                        )
-                        if performance.performance_notes
-                        else 0.0,
-                        "alignment_score": float(performance.alignment_score),
-                        "reference_notes": ref_notes_serialized,
-                        "performance_notes": perf_notes_serialized,
+                        continue
+
+                # Serialize notes for API
+                ref_notes_serialized = [
+                    {
+                        "pitch": n.pitch,
+                        "start_time": float(n.start_time),
+                        "end_time": float(n.end_time),
+                        "match_type": getattr(n, "match_type", "unaligned"),
+                        "error_category": getattr(n, "error_category", None),
+                        "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                        "error_cost": float(getattr(n, "error_cost", 0.0)),
+                        "velocity": getattr(n, "velocity", -1)
                     }
-                    spans_data.append(span_data)
+                    for n in performance.reference_notes
+                ]
+
+                perf_notes_serialized = [
+                    {
+                        "pitch": n.pitch,
+                        "start_time": float(n.start_time),
+                        "end_time": float(n.end_time),
+                        "match_type": getattr(n, "match_type", "unaligned"),
+                        "error_category": getattr(n, "error_category", None),
+                        "ref_note_index": getattr(n, "ref_note_index", -1),
+                        "velocity": getattr(n, "velocity", -1)
+                    }
+                    for n in performance.performance_notes
+                ]
+
+                span_data = {
+                    "ref_id": ref_id,
+                    "start_note_index": start_idx,
+                    "end_note_index": end_idx,
+                    "start_time": float(performance.performance_notes[0].start_time)
+                    if performance.performance_notes
+                    else 0.0,
+                    "end_time": float(performance.performance_notes[-1].end_time)
+                    if performance.performance_notes
+                    else 0.0,
+                    "alignment_score": float(performance.alignment_score) if performance.alignment_score else 0.0,
+                    "reference_notes": ref_notes_serialized,
+                    "performance_notes": perf_notes_serialized,
+                }
+                spans_data.append(span_data)
 
         return {
             "id": self.session_id,
             "timestamp": self.timestamp,
             "filename": self.performance_file_path,
             "duration": self.duration,
+            "user_score": self.user_score,
             "spans": spans_data,
         }

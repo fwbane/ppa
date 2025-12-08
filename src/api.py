@@ -25,6 +25,7 @@ from .db_manager import (
     get_all_references,
     get_all_sessions,
     get_session_by_id,
+    get_session_by_filename,
     init_db,
 )
 from .session import Session
@@ -159,6 +160,24 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
     temp_file_path = None
 
     try:
+        # Check for existing session by original filename BEFORE processing
+        logger.info(f"Checking for existing session with filename: {file.filename}")
+        existing_session = get_session_by_filename(file.filename, DB_PATH)
+
+        if existing_session:
+            logger.info(
+                f"Found existing session with ID {existing_session['id']} for filename: {file.filename}"
+            )
+            # Return existing session data
+            return {
+                "id": f"sess-{existing_session['id']}",
+                "session_id": existing_session["id"],
+                "filename": file.filename,
+                "duration": existing_session["duration"],
+                "spans_count": len(existing_session.get("spans", [])),
+                "message": "Session retrieved from database (already exists)",
+            }
+
         # Save uploaded file to temporary location
         suffix = Path(file.filename).suffix
         with tempfile.NamedTemporaryFile(
@@ -191,12 +210,11 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         logger.info("Running full analysis pipeline...")
         session.scan_and_identify(reference_library)
         session.create_performances(reference_library)
-        session.run_dtw_analysis()
         session.process_all_results()
 
-        # Save to database
+        # Save to database using original filename (not temp path)
         logger.info("Saving session to database...")
-        session_id = session.save_to_db(DB_PATH)
+        session_id = session.save_to_db(DB_PATH, original_filename=file.filename)
 
         if not session_id:
             raise HTTPException(

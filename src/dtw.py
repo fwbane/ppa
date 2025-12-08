@@ -129,7 +129,7 @@ def calculate_note_dtw(
     # --- B. Define Weights ---
     default_weights = {
         "pitch_mismatch": 2.0,
-        "timing_mismatch": 1.0,
+        "timing_mismatch": 0.2,
         "duration_mismatch": 0.5,
         "velocity_mismatch": 0.1,
         "deletion_penalty": 10.0,   # Missed Reference (Vertical)

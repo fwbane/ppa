@@ -165,7 +165,18 @@ def refine_match(
     query = [n for n in reference_notes]
     series = [n for n in performance_notes[expanded_startidx:expanded_endidx+1]]
     cost, startidx, endidx, path = calculate_note_dtw(query, series, threshold_value=threshold_value)
-    logger.info(f"refined DTW cost: {cost}, startidx: {startidx}, endidx: {endidx}")
+    num_notes = endidx - startidx + 1
+    if (cost/num_notes) > threshold_value:
+        logger.info("Refined cost exceeds threshold, trying again with a smaller span")
+        series = [n for n in performance_notes[start_idx:expanded_endidx+1]]
+        cost, startidx, endidx, path = calculate_note_dtw(query, series, threshold_value=threshold_value)
+        if (cost/num_notes) > threshold_value:
+            logger.info(f"Refined cost {cost} (normalized cost {cost/num_notes}) exceeds threshold {threshold_value}. Discarding match.")
+            return (np.inf, -1, -1, [])    
+        
+    refined_startidx = expanded_startidx + startidx
+    refined_endidx = expanded_startidx + endidx
+
     path = [
         (
             p[0],                                       # Reference index: Keep as is
@@ -173,11 +184,9 @@ def refine_match(
         ) 
         for p in path
     ]
-    num_notes = endidx - startidx + 1
-    if (cost/num_notes) > threshold_value:
-        logger.info(f"Refined cost {cost} exceeds threshold {threshold_value}. Discarding match.")
-        return (np.inf, -1, -1, [])
-    return (cost, expanded_startidx + startidx, expanded_startidx + endidx, path)
+
+    logger.info(f"refined DTW cost: {cost} (normalized cost {cost/num_notes}), startidx: {refined_startidx}, endidx: {refined_endidx}")
+    return (cost, refined_startidx, refined_endidx, path)
 
 def scan_performance(
     performance_notes: List[int], 

@@ -8,6 +8,9 @@ from .common import get_logger
 from .dtw import calculate_pitch_dtw_score
 from .load_midi import load_midi_notes
 from .note import Note
+from .library_manager import get_reference_by_id 
+from .session_manager import get_session_by_id
+
 
 try:
     import matplotlib.pyplot as plt
@@ -38,8 +41,11 @@ class Performance:
     def __init__(
         self,
         ref_id: int = None,
-        performance_path: str = None,
-        performance_notes: List[Note] = None,
+        session_id: int = None,
+        perf_notes: List[Note] = None,
+        start_idx: int = None,
+        end_idx: int = None,
+        reference_notes: List[Note] = None,
         
     ) -> None:
         """
@@ -58,57 +64,33 @@ class Performance:
                 "Must provide ref_id"
             )
 
-        if performance_notes is not None:
-            self.performance_notes: List[Note] = performance_notes
-        elif performance_path is not None:
-            self.performance_notes: List[Note] = load_midi_notes(
-                performance_path
-            )
+
+        if session_id is not None:
+            # TODO: For now this is useless code, we need to get the session from the database?
+            session = get_session_by_id(None, session_id)
+        if perf_notes is not None:
+            self.performance_notes: List[Note] = perf_notes
+        # elif start_idx is not None and end_idx is not None:
+        #     self.performance_notes: List[Note] = session.get_note_range(start_idx, end_idx)
         else:
             raise ValueError(
-                "Must provide either performance_path or performance_notes"
-            )
+                "Must provide perf_notes"
+            ) # TODO: add support for getting notes from session using start_idx and end_idx
+            
+        if reference_notes is not None:
+            self.reference_notes: List[Note] = reference_notes
 
         self.alignment_score: float = 0.0
         self.alignment_path: List[Tuple[int, int]] = None
-        self.weights: Dict[str, float] = {}
+        self.weights: Dict[str, float] = {
+        "pitch_mismatch": 2.0,
+        "timing_mismatch": 0.2,
+        "duration_mismatch": 0.5,
+        "velocity_mismatch": 0.1,
+        "deletion_penalty": 10.0,   # Missed Reference (Vertical)
+        "insertion_penalty": 0.5,   # Extra Performance (Horizontal)
+    }
 
-    # def run_dtw_analysis(
-    #     self, weights: Dict = None, sakoe_chiba_band: float = None
-    # ) -> None:
-    #     """
-    #     Run DTW analysis on the performance against the reference.
-
-    #     Args:
-    #         weights: Optional dictionary of feature weights for DTW
-    #         sakoe_chiba_band: Optional Sakoe-Chiba band width as fraction of sequence length.
-    #                         If None, no band constraint is applied (full DTW).
-    #                         If provided, constrains warping path to stay within diagonal band.
-    #     """
-    #     self.weights = (
-    #         weights
-    #         if weights is not None
-    #         else {
-    #             "pitch_mismatch": 5.0,
-    #             "timing_mismatch": 1.0,
-    #             "duration_mismatch": 0.5,
-    #             "velocity_mismatch": 0.1,
-    #             "gap_penalty": 20.0,
-    #         }
-    #     )
-
-    #     # Run DTW
-    #     # Note: sakoe_chiba_band=None means no band constraint (backward compatible)
-    #     # Only apply band if explicitly requested to avoid regression
-    #     self.alignment_score, self.alignment_path = calculate_midi_dtw_score(
-    #         self.reference_notes,
-    #         self.performance_notes,
-    #         self.weights,
-    #         sakoe_chiba_band=sakoe_chiba_band,  # None by default = no constraint
-    #     )
-
-    #     # Post-process for visualization
-    #     self.process_dtw_results()
 
     def _get_local_tempo_ratio(
         self,
@@ -189,10 +171,12 @@ class Performance:
             return
 
         # --- 1. Filter and Prepare Matched Data ---
-        valid_mask = (self.alignment_path[:, 0] >= 0) & (
-            self.alignment_path[:, 1] >= 0
+        # Convert to numpy array for indexing
+        alignment_path_array = np.array(self.alignment_path)
+        valid_mask = (alignment_path_array[:, 0] >= 0) & (
+            alignment_path_array[:, 1] >= 0
         )
-        matched_indices = self.alignment_path[valid_mask]
+        matched_indices = alignment_path_array[valid_mask]
 
         if len(matched_indices) < 2:
             print("Warning: Not enough matches for local tempo analysis.")
@@ -220,6 +204,10 @@ class Performance:
                 best_cost = float("inf")
 
                 for p_idx in perf_indices:
+                    if p_idx > len(self.performance_notes):
+                        print(f"Performance note index {p_idx} out of range for performance notes length {len(self.performance_notes)}")
+                        #throw an error
+                        raise ValueError(f"Performance note index {p_idx} out of range for performance notes length {len(self.performance_notes)}")
                     perf_note = self.performance_notes[p_idx]
                     # Calculate alignment cost (similar to DTW distance calculation)
                     cost = (
@@ -332,6 +320,8 @@ class Performance:
                     / D_expected
                     * self.weights["duration_mismatch"]
                 )
+                #TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
+                # TODO: Do we also need to be calculating this cost twice!?!?
                 perf_note.error_cost = timing_cost + pitch_cost + duration_cost
 
                 # --- Update Prediction for the NEXT matched note (n+1) ---
@@ -344,7 +334,7 @@ class Performance:
                     matched_notes_data, i + 1
                 ) # TODO: Should we just re-use alpha_avg to avoid extra computation?
 
-                # T_expected, n+1 = T_Perf Start, n + O_Ref, n * alpha, n
+                # 
                 T_perf_predicted_next = (
                     T_perf_last_matched_start + O_ref_last_matched * alpha_next
                 )
@@ -352,6 +342,7 @@ class Performance:
             else:  # Missed or Additional notes handling (simplified)
                 # Note: Handling missed/additional notes in this iterative model requires
                 # a decision on how they affect the prediction state.
+                # TODO: handle this case, do we need to add a new "missed" note to the performance notes?
                 ref_note.match_type = "missed"
                 ref_note.error_category = "missed"
                 ref_note.error_cost = self.weights["deletion_penalty"]
@@ -373,10 +364,6 @@ class Performance:
             #         T_expected_start + D_expected
             #     )
 
-        # Re-tag Additional Notes (Requires an inverse map, which is complex without interpolation)
-        # Note: If we remove global interpolation, mapping "additional" notes back to the score
-        # is difficult without a secondary, dedicated global tempo calculation.
-        # Let's simplify and rely on the frontend to place them using raw time for now.
         for j, perf_note in enumerate(self.performance_notes):
             if j not in perf_in_path or j in additional_perf_indices:
                 perf_note.match_type = "additional"

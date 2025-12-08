@@ -13,6 +13,13 @@ REF_TABLE = "reference_midis"
 SESSION_TABLE = "practice_sessions"
 
 
+def _column_exists(cursor, table_name: str, column_name: str) -> bool:
+    """Check if a column exists in a table."""
+    cursor.execute(f"PRAGMA table_info({table_name})")
+    columns = [row[1] for row in cursor.fetchall()]
+    return column_name in columns
+
+
 def init_db(db_path: str = DB_PATH):
     """Initializes the SQLite database and creates both reference and session tables."""
     conn = None
@@ -46,10 +53,36 @@ def init_db(db_path: str = DB_PATH):
             )
         """)
 
+        # 3. Migrate existing tables if needed (add missing columns)
+        # Check if table exists first
+        cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+            (SESSION_TABLE,)
+        )
+        table_exists = cursor.fetchone() is not None
+        
+        if table_exists:
+            # Check if user_score column exists, if not add it
+            if not _column_exists(cursor, SESSION_TABLE, "user_score"):
+                logger.info("Adding user_score column to practice_sessions table")
+                try:
+                    cursor.execute(f"ALTER TABLE {SESSION_TABLE} ADD COLUMN user_score REAL DEFAULT 0.0")
+                except sqlite3.OperationalError as e:
+                    logger.warning(f"Could not add user_score column: {e}")
+            
+            # Check if audio_filepath column exists, if not add it
+            if not _column_exists(cursor, SESSION_TABLE, "audio_filepath"):
+                logger.info("Adding audio_filepath column to practice_sessions table")
+                try:
+                    cursor.execute(f"ALTER TABLE {SESSION_TABLE} ADD COLUMN audio_filepath TEXT DEFAULT ''")
+                except sqlite3.OperationalError as e:
+                    logger.warning(f"Could not add audio_filepath column: {e}")
+
         conn.commit()
         print(f"Database initialized at {db_path}.")
     except sqlite3.Error as e:
         print(f"Error initializing database: {e}")
+        logger.error(f"Error initializing database: {e}")
     finally:
         if conn:
             conn.close()
@@ -199,7 +232,7 @@ def add_practice_session(
         cursor.execute(
             f"""
             INSERT INTO {SESSION_TABLE} (timestamp, filename, duration, spans_data, user_score, audio_filepath)
-            VALUES (?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
         """,
             (timestamp, filename, duration, spans_json, user_score, audio_filepath),
         )
@@ -224,11 +257,66 @@ def add_practice_session(
             existing = cursor.fetchone()
             if existing:
                 return existing[0]
-        except:
+        except Exception:
             pass
         return None
     except sqlite3.Error as e:
         logger.error("Error adding practice session: %s", e)
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_session_by_filename(
+    filename: str, db_path: str = DB_PATH
+) -> Optional[Dict]:
+    """
+    Retrieves a practice session by filename (checks by basename to handle different paths).
+    Returns the session data if found, None otherwise.
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Get basename for comparison
+        filename_basename = os.path.basename(filename)
+
+        # Check for exact filename match first
+        cursor.execute(
+            f"SELECT id, timestamp, filename, duration, spans_data, user_score, audio_filepath FROM {SESSION_TABLE} WHERE filename = ?",
+            (filename,),
+        )
+        row = cursor.fetchone()
+
+        # If not found, check by basename
+        if not row:
+            cursor.execute(
+                f"SELECT id, timestamp, filename, duration, spans_data, user_score, audio_filepath FROM {SESSION_TABLE}",
+            )
+            all_rows = cursor.fetchall()
+            for r in all_rows:
+                stored_filename = r[2]  # filename is at index 2
+                if os.path.basename(stored_filename) == filename_basename:
+                    row = r
+                    break
+
+        if not row:
+            return None
+
+        cols = ["id", "timestamp", "filename", "duration", "spans_data", "user_score", "audio_filepath"]
+        session_data = dict(zip(cols, row))
+
+        # Convert the JSON string back into a Python list/dict structure
+        if session_data["spans_data"]:
+            session_data["spans"] = json.loads(session_data["spans_data"])
+        del session_data["spans_data"]  # Clean up the raw JSON key
+
+        return session_data
+
+    except sqlite3.Error as e:
+        logger.error(f"Error retrieving session by filename: {e}")
         return None
     finally:
         if conn:

@@ -1,9 +1,10 @@
 import * as React from 'react'
-import { Box, Grid, Paper, Typography } from '@mui/material'
+import { Box, Grid, Paper, Typography, CircularProgress, Alert } from '@mui/material'
 import { useNavigate } from 'react-router-dom'
 import FileUploader from './FileUploader.jsx'
 import FileTable from './FileTable.jsx'
 import { usePractices } from './hooks/usePractices'
+import { useReferences } from './hooks/useReferences'
 
 /**
  * HomePage layout:
@@ -15,40 +16,54 @@ import { usePractices } from './hooks/usePractices'
 const HomePage = () => {
   const navigate = useNavigate()
   const [selectedFile, setSelectedFile] = React.useState(null)
+  const [isUploading, setIsUploading] = React.useState(false)
+  const [uploadError, setUploadError] = React.useState(null)
 
   const handleFileSelected = (file) => {
     setSelectedFile(file)
+    setUploadError(null)
   }
 
-  const handleAnalyze = (file) => {
-    // Navigate to practice-anatomy page with file data in state
-    navigate('/practice-anatomy', { state: { file } })
-  }
+  const handleAnalyze = async (file) => {
+    if (!file) {
+      return
+    }
 
-  // Mock data for Reference Library (still static for now)
-  const referenceLibraryData = React.useMemo(
-    () => [
-      {
-        id: 'ref-1',
-        title: 'Bach Cello Suite No.1 - Prelude',
-        date: '2025-10-01',
-        status: 'Curated',
-      },
-      {
-        id: 'ref-2',
-        title: 'Mozart Violin Concerto No.3 - 1st Movement',
-        date: '2025-10-12',
-        status: 'Curated',
-      },
-      {
-        id: 'ref-3',
-        title: 'Chopin Etude Op.10 No.3',
-        date: '2025-11-05',
-        status: 'Curated',
-      },
-    ],
-    [],
-  )
+    setIsUploading(true)
+    setUploadError(null)
+
+    try {
+      // Create FormData to upload the file
+      const formData = new FormData()
+      formData.append('file', file)
+
+      // Upload file to backend
+      const response = await fetch('/api/v1/sessions', {
+        method: 'POST',
+        body: formData,
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ detail: response.statusText }))
+        throw new Error(errorData.detail || `Upload failed: ${response.statusText}`)
+      }
+
+      const data = await response.json()
+      const sessionId = data.session_id || data.id?.replace('sess-', '')
+
+      if (!sessionId) {
+        throw new Error('No session ID returned from server')
+      }
+
+      // Navigate to session page
+      navigate(`/sessions/${sessionId}`)
+    } catch (error) {
+      console.error('Error uploading file:', error)
+      setUploadError(error.message || 'Failed to upload and analyze file')
+    } finally {
+      setIsUploading(false)
+    }
+  }
 
   const {
     data: practices = [],
@@ -57,9 +72,26 @@ const HomePage = () => {
     error: practicesError,
   } = usePractices()
 
+  const {
+    data: references = [],
+    isLoading: isReferencesLoading,
+    isError: isReferencesError,
+    error: referencesError,
+  } = useReferences()
+
   const handlePreviousPracticeClick = (row) => {
     if (row?.id) {
-      navigate(`/practice/${row.id}`)
+      // Extract numeric ID from 'sess-{id}' format
+      const sessionId = row.id.replace('sess-', '')
+      navigate(`/sessions/${sessionId}`)
+    }
+  }
+
+  const handleReferenceClick = (row) => {
+    if (row?.id) {
+      // Extract numeric ID from 'ref-{id}' format
+      const referenceId = row.id.replace('ref-', '')
+      navigate(`/reference/${referenceId}`)
     }
   }
 
@@ -95,13 +127,22 @@ const HomePage = () => {
                 <Typography variant="h6" gutterBottom>
                   Reference Library
                 </Typography>
-                <FileTable
-                  data={referenceLibraryData}
-                  onRowClick={(row) => {
-                    // Future: navigate to reference detail if desired
-                    console.log('Reference Library row clicked', row)
-                  }}
-                />
+                {isReferencesLoading && (
+                  <Typography variant="body2" color="text.secondary">
+                    Loading references...
+                  </Typography>
+                )}
+                {isReferencesError && (
+                  <Typography variant="body2" color="error">
+                    {referencesError?.message || 'Failed to load references.'}
+                  </Typography>
+                )}
+                {!isReferencesLoading && !isReferencesError && (
+                  <FileTable
+                    data={references}
+                    onRowClick={handleReferenceClick}
+                  />
+                )}
               </Paper>
             </Grid>
 
@@ -162,9 +203,23 @@ const HomePage = () => {
               This section will host the upload widget for practice recordings,
               along with any related controls or status indicators.
             </Typography>
+            {uploadError && (
+              <Alert severity="error" sx={{ width: '100%', maxWidth: 600 }}>
+                {uploadError}
+              </Alert>
+            )}
+            {isUploading && (
+              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                <CircularProgress />
+                <Typography variant="body2" color="text.secondary">
+                  Uploading and analyzing file...
+                </Typography>
+              </Box>
+            )}
             <FileUploader
               onFileSelected={handleFileSelected}
               onAnalyze={handleAnalyze}
+              disabled={isUploading}
             />
           </Paper>
         </Grid>

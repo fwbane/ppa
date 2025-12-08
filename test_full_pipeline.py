@@ -22,60 +22,12 @@ from typing import List
 from src.common import get_logger
 from src.db_manager import init_db, add_reference_midi, get_all_references, get_session_by_id, TEST_DB_PATH
 from src.session import Session
-
+from src.library_manager import prepare_reference_library, scan_directory_for_references, get_reference_by_id
 logger = get_logger(__name__)
 
 # Constants for fallback
 DUMMY_REF_FILENAME = "./data/ref_c_scale_dummy.mid"
 DUMMY_PERF_FILENAME = "./data/perf_session_dummy.mid"
-
-
-def scan_directory_for_references(ref_dir: str) -> List[str]:
-    """
-    Scans a directory for MIDI files and returns a list of file paths.
-    """
-    if ref_dir == 'dummy':
-        return [DUMMY_REF_FILENAME] if os.path.exists(DUMMY_REF_FILENAME) else []
-    
-    files = []
-    if os.path.exists(ref_dir):
-        for file in os.listdir(ref_dir):
-            if file.endswith('.mid') or file.endswith('.midi'):
-                files.append(os.path.join(ref_dir, file))
-    return files
-
-
-def prepare_reference_library(ref_dir: str, db_path: str = TEST_DB_PATH) -> None:
-    """Adds all references from a directory (or dummy data) to the DB."""
-    # if os.path.exists(db_path) and db_path == TEST_DB_PATH:
-    #     os.remove(db_path)
-    init_db(db_path)
-    print("--- ⚙️ Database Initialized ---")
-
-    # Get References (Real or Dummy)
-    if ref_dir:
-        refs_to_add = scan_directory_for_references(ref_dir)
-    else:
-        refs_to_add = scan_directory_for_references('dummy')
-        
-    if not refs_to_add:
-        print("🚨 No references loaded. Scan will be empty.")
-        return
-
-    # Add to DB
-    print(f"Found {len(refs_to_add)} references to add.")
-    
-    for filename in refs_to_add:
-        if os.path.exists(filename):
-            add_reference_midi(
-                filepath=filename,
-                title=os.path.basename(filename),
-                composer="Computer",
-                db_path=TEST_DB_PATH
-            )
-        else:
-            print(f"⚠️  Reference file not found: {filename}")
-
 
 def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str = TEST_DB_PATH):
     """
@@ -132,12 +84,15 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
     print("\n[Step 5/10] Scanning performance and identifying spans...")
     try:
         session.scan_and_identify(reference_library)
-        total_spans = sum(len(spans) for spans in session.detected_spans.values())
-        print(f"Found {total_spans} total spans across {len(session.detected_spans)} references")
+        total_spans = len(session.detected_spans)
+        num_references = len(set([span[0] for span in session.detected_spans]))
+        print(f"Found {total_spans} total spans across {num_references} references")
         
-        for ref_id, spans in session.detected_spans.items():
-            ref_title = next((r['title'] for r in reference_library if r['id'] == ref_id), f"Ref {ref_id}")
-            print(f"  - {ref_title}: {len(spans)} span(s)")
+        for span in sorted(session.detected_spans, key=lambda x: x[2]):
+            ref_id = span[0]
+            ref = get_reference_by_id(reference_library, ref_id)
+            ref_title = ref['title']
+            print(f"  - {ref_title}: {span[2]} - {span[3]}")
     except Exception as e:
         print(f"🚫 Error during scanning: {e}")
         import traceback
@@ -156,16 +111,6 @@ def test_full_pipeline(performance_path: str, reference_dir: str, db_path: str =
         traceback.print_exc()
         return
     
-    # 8. Run DTW Analysis
-    print("\n[Step 7/10] Running DTW analysis on all performances...")
-    try:
-        session.run_dtw_analysis(sakoe_chiba_band=0.15)
-        print("DTW analysis completed")
-    except Exception as e:
-        print(f"🚫 Error during DTW analysis: {e}")
-        import traceback
-        traceback.print_exc()
-        return
     
     # 9. Process Results
     print("\n[Step 8/10] Processing DTW results...")

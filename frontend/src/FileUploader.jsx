@@ -7,8 +7,9 @@ import { Box, Paper, Typography, Button, Stack } from '@mui/material'
  * Props:
  * - onFileSelected: (file: File) => void - Called when a file is selected
  * - onAnalyze: (file: File) => void - Called when Analyze button is clicked
+ * - disabled: boolean - Whether the uploader is disabled
  */
-const FileUploader = ({ onFileSelected, onAnalyze }) => {
+const FileUploader = ({ onFileSelected, onAnalyze, disabled = false }) => {
   const [selectedFile, setSelectedFile] = React.useState(null)
 
   const onDrop = React.useCallback(
@@ -52,8 +53,9 @@ const FileUploader = ({ onFileSelected, onAnalyze }) => {
           borderRadius: 2,
           p: 4,
           textAlign: 'center',
-          cursor: 'pointer',
-          bgcolor: isDragActive ? 'action.hover' : 'background.paper',
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          bgcolor: disabled ? 'action.disabledBackground' : (isDragActive ? 'action.hover' : 'background.paper'),
+          opacity: disabled ? 0.6 : 1,
         }}
       >
         <input {...getInputProps()} />
@@ -81,7 +83,7 @@ const FileUploader = ({ onFileSelected, onAnalyze }) => {
           variant="contained"
           color="primary"
           onClick={handleAnalyze}
-          disabled={!selectedFile}
+          disabled={!selectedFile || disabled}
         >
           Analyze
         </Button>
