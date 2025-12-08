@@ -1,5 +1,5 @@
 <!---
-Copyright 2025 TransPerfect
+Copyright 2025 
 -->
 
 <h1 align="center">🎹 Piano Practice Analyzer</h1> 
