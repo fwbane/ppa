@@ -145,6 +145,245 @@ async def get_session(session_id: str):
         )
 
 
+class AddSpanRequest(BaseModel):
+    ref_id: int
+    start_time: float
+    end_time: float
+
+
+@app.post("/api/v1/sessions/{session_id}/spans/add")
+async def add_session_span_endpoint(
+    session_id: str,
+    request: AddSpanRequest,
+):
+    """
+    Add a new span to a session with DTW alignment.
+    
+    Args:
+        session_id: Session ID (can be 'sess-123' format or just '123')
+        ref_id: Reference ID
+        start_time: Start time in seconds
+        end_time: End time in seconds
+        
+    Returns:
+        Success message with created span data
+    """
+    try:
+        # Handle both 'sess-123' and '123' formats
+        if session_id.startswith("sess-"):
+            session_id_int = int(session_id.replace("sess-", ""))
+        else:
+            session_id_int = int(session_id)
+
+        # Get existing session
+        existing_session = get_session_by_id(session_id_int, DB_PATH)
+        if not existing_session:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session {session_id} not found",
+            )
+
+        ref_id = request.ref_id
+        start_time = request.start_time
+        end_time = request.end_time
+
+        # Get reference data
+        reference_library = get_all_references(DB_PATH)
+        ref_data = next((r for r in reference_library if r["id"] == ref_id), None)
+        if not ref_data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {ref_id} not found",
+            )
+
+        # Load session performance notes
+        # The filename in the database should be the full path
+        session_file_path = existing_session["filename"]
+        
+        # If it's just a filename (old format), try to find it in data/performance/
+        if not os.path.isabs(session_file_path) and not os.path.exists(session_file_path):
+            # Try data/performance/ directory
+            performance_dir_path = os.path.join("data", "performance", os.path.basename(session_file_path))
+            if os.path.exists(performance_dir_path):
+                session_file_path = performance_dir_path
+            else:
+                # Try the filename as-is in current directory (backward compatibility)
+                if not os.path.exists(session_file_path):
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Session file not found: {session_file_path}. Please re-upload the session file.",
+                    )
+        
+        session = Session(
+            performance_file_path=session_file_path,
+            session_id=session_id_int,
+            skip_auto_save=True,
+        )
+
+        # Find note indices from times
+        # Find the first note that starts at or after start_time
+        start_idx = 0
+        for i, note in enumerate(session.performance_notes):
+            if note.start_time >= start_time:
+                start_idx = i
+                break
+        else:
+            # If no note found, use the last note
+            start_idx = len(session.performance_notes) - 1
+
+        # Find the last note that ends at or before end_time
+        end_idx = len(session.performance_notes) - 1
+        for i in range(len(session.performance_notes) - 1, -1, -1):
+            note = session.performance_notes[i]
+            if note.end_time <= end_time:
+                end_idx = i
+                break
+
+        if start_idx >= end_idx:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid time range: start_time {start_time} >= end_time {end_time} or no notes found in range",
+            )
+
+        # Load reference notes
+        from .load_midi import load_midi_notes
+        reference_notes = load_midi_notes(ref_data["filename"])
+
+        # Run DTW alignment
+        from .session_analysis import refine_match
+        cost, refined_start_idx, refined_end_idx, path = refine_match(
+            reference_notes=reference_notes,
+            performance_notes=session.performance_notes,
+            start_idx=start_idx,
+            end_idx=end_idx,
+        )
+
+        if cost == float('inf') or refined_start_idx == -1 or refined_end_idx == -1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to create alignment for the span. The time range may not match the reference piece.",
+            )
+
+        # Create Performance object
+        from .performance import Performance
+        performance = Performance(
+            ref_id=ref_id,
+            session_id=session_id_int,
+            start_idx=refined_start_idx,
+            end_idx=refined_end_idx,
+            perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
+            reference_notes=reference_notes,
+        )
+        performance.alignment_score = cost
+        # Adjust path to subtract the start_idx from the performance indices
+        adjusted_path = [
+            (p[0], p[1] - refined_start_idx if p[1] != -1 else -1)
+            for p in path
+        ]
+        performance.alignment_path = adjusted_path
+
+        # Process DTW results
+        performance.process_dtw_results()
+
+        # Get reference title
+        ref_title = ref_data.get("title", f"Reference {ref_id}")
+
+        # Serialize performance notes
+        performance_notes_serialized = [
+            {
+                "pitch": n.pitch,
+                "start_time": float(n.start_time),
+                "end_time": float(n.end_time),
+                "velocity": n.velocity,
+                "match_type": getattr(n, "match_type", "unaligned"),
+                "error_category": getattr(n, "error_category", None),
+                "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                "error_cost": float(getattr(n, "error_cost", 0.0)),
+                "ref_note_index": getattr(n, "ref_note_index", -1),
+            }
+            for n in performance.performance_notes
+        ]
+
+        # Serialize reference notes
+        reference_notes_serialized = [
+            {
+                "pitch": n.pitch,
+                "start_time": float(n.start_time),
+                "end_time": float(n.end_time),
+                "velocity": n.velocity,
+                "match_type": getattr(n, "match_type", "unaligned"),
+                "error_category": getattr(n, "error_category", None),
+                "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                "error_cost": float(getattr(n, "error_cost", 0.0)),
+            }
+            for n in performance.reference_notes
+        ]
+
+        # Build analysis results
+        analysis_results = {
+            "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
+            "avg_tempo_ratio": 1.0,  # TODO: Calculate from performance data
+            "matched_count": sum(
+                1 for n in performance.reference_notes
+                if getattr(n, "match_type", None) == "matched"
+            ),
+            "missed_count": sum(
+                1 for n in performance.reference_notes
+                if getattr(n, "match_type", None) == "missed"
+            ),
+            "additional_count": sum(
+                1 for n in performance.performance_notes
+                if getattr(n, "match_type", None) == "additional"
+            ),
+            "notes": performance_notes_serialized,
+            "reference_notes": reference_notes_serialized,
+        }
+
+        # Get actual start and end times
+        start_time_actual = float(session.performance_notes[refined_start_idx].start_time)
+        end_time_actual = float(session.performance_notes[refined_end_idx].end_time)
+
+        # Create new span data
+        new_span = {
+            "ref_id": ref_id,
+            "ref_title": ref_title,
+            "start_note_index": refined_start_idx,
+            "end_note_index": refined_end_idx,
+            "start_time": start_time_actual,
+            "end_time": end_time_actual,
+            "analysis_results": analysis_results,
+        }
+
+        # Add to existing spans and update session
+        existing_spans = existing_session.get("spans", [])
+        existing_spans.append(new_span)
+
+        # Update session in database
+        success = update_session_spans(session_id_int, existing_spans, DB_PATH)
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to save new span to database",
+            )
+
+        return {
+            "message": "Span added successfully",
+            "span": new_span,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error adding span: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error adding span: {str(e)}",
+        )
+
+
 @app.put("/api/v1/sessions/{session_id}/spans")
 async def update_session_spans_endpoint(
     session_id: str,
@@ -177,17 +416,22 @@ async def update_session_spans_endpoint(
 
         # Update spans with new start_time and end_time values
         # Preserve all other span data (ref_id, ref_title, analysis_results, etc.)
+        # Spans not in the updated list will be deleted
         updated_spans = []
         for updated_span in spans:
             # Find matching span in existing session by ref_id and start_note_index
             matching_span = None
-            for existing_span in existing_session.get("spans", []):
-                if (
-                    existing_span.get("ref_id") == updated_span.get("ref_id")
-                    and existing_span.get("start_note_index") == updated_span.get("start_note_index")
-                ):
-                    matching_span = existing_span
-                    break
+            start_note_index = updated_span.get("start_note_index")
+            
+            if start_note_index is not None:
+                # Try to match by ref_id and start_note_index
+                for existing_span in existing_session.get("spans", []):
+                    if (
+                        existing_span.get("ref_id") == updated_span.get("ref_id")
+                        and existing_span.get("start_note_index") == start_note_index
+                    ):
+                        matching_span = existing_span
+                        break
 
             if matching_span:
                 # Update start_time and end_time, preserve everything else
@@ -196,9 +440,28 @@ async def update_session_spans_endpoint(
                 updated_span_data["end_time"] = updated_span.get("end_time", matching_span.get("end_time", 0.0))
                 updated_spans.append(updated_span_data)
             else:
-                # If no match found, use the updated span as-is
-                logger.warning(f"No matching span found for ref_id {updated_span.get('ref_id')}, using provided data")
-                updated_spans.append(updated_span)
+                # If no match found, this might be a newly created span that was just aligned
+                # Try to find by ref_id and time range (for spans that were just created)
+                matching_span_by_time = None
+                for existing_span in existing_session.get("spans", []):
+                    if (
+                        existing_span.get("ref_id") == updated_span.get("ref_id")
+                        and abs(existing_span.get("start_time", 0) - updated_span.get("start_time", 0)) < 0.1
+                        and abs(existing_span.get("end_time", 0) - updated_span.get("end_time", 0)) < 0.1
+                    ):
+                        matching_span_by_time = existing_span
+                        break
+                
+                if matching_span_by_time:
+                    # Update the newly created span
+                    updated_span_data = matching_span_by_time.copy()
+                    updated_span_data["start_time"] = updated_span.get("start_time", matching_span_by_time.get("start_time", 0.0))
+                    updated_span_data["end_time"] = updated_span.get("end_time", matching_span_by_time.get("end_time", 0.0))
+                    updated_spans.append(updated_span_data)
+                else:
+                    # If still no match, this is an error - span should have been created first
+                    logger.warning(f"No matching span found for ref_id {updated_span.get('ref_id')}, start_time {updated_span.get('start_time')}")
+                    # Skip this span - it will be deleted
 
         # Update in database
         success = update_session_spans(session_id_int, updated_spans, DB_PATH)
@@ -257,14 +520,24 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         existing_session = get_session_by_filename(file.filename, DB_PATH)
         existing_session_id = existing_session["id"] if existing_session else None
 
-        # Save uploaded file to temporary location
+        # Save uploaded file to permanent location in data/performance/
         suffix = Path(file.filename).suffix
-        with tempfile.NamedTemporaryFile(
-            delete=False, suffix=suffix
-        ) as temp_file:
-            shutil.copyfileobj(file.file, temp_file)
-            temp_file_path = temp_file.name
-
+        performance_dir = Path("data/performance")
+        performance_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create a unique filename if file already exists
+        base_filename = Path(file.filename).stem
+        saved_file_path = performance_dir / file.filename
+        counter = 1
+        while saved_file_path.exists():
+            saved_file_path = performance_dir / f"{base_filename}_{counter}{suffix}"
+            counter += 1
+        
+        # Save the file
+        with open(saved_file_path, "wb") as saved_file:
+            shutil.copyfileobj(file.file, saved_file)
+        
+        temp_file_path = str(saved_file_path)
         logger.info(f"Uploaded file saved to: {temp_file_path}")
 
         # Load reference library
@@ -291,10 +564,10 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         session.create_performances(reference_library)
         session.process_all_results()
 
-        # Save to database using original filename (not temp path)
+        # Save to database using the saved file path
         # If existing session, this will update it; otherwise create new
         logger.info("Saving session to database...")
-        session_id = session.save_to_db(DB_PATH, original_filename=file.filename)
+        session_id = session.save_to_db(DB_PATH, original_filename=temp_file_path)
 
         if not session_id:
             raise HTTPException(
@@ -323,14 +596,17 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error processing session: {str(e)}",
         )
-    finally:
-        # Clean up temporary file
-        if temp_file_path and os.path.exists(temp_file_path):
-            try:
-                os.unlink(temp_file_path)
-                logger.info(f"Cleaned up temporary file: {temp_file_path}")
-            except Exception as e:
-                logger.warning(f"Failed to delete temporary file: {e}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing session: {e}")
+        import traceback
+
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error processing session: {str(e)}",
+        )
 
 
 @app.get("/api/v1/references")
@@ -422,13 +698,17 @@ async def add_reference(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error adding reference: {str(e)}",
         )
-    finally:
-        # Clean up temporary file
-        if temp_file_path and os.path.exists(temp_file_path):
-            try:
-                os.unlink(temp_file_path)
-            except Exception as e:
-                logger.warning(f"Failed to delete temporary file: {e}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing session: {e}")
+        import traceback
+
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error processing session: {str(e)}",
+        )
 
 
 @app.post("/api/v1/references/scan-directory")

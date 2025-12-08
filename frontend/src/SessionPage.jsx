@@ -9,8 +9,17 @@ import {
   Input,
   Alert,
   CircularProgress,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  TextField,
+  MenuItem,
+  IconButton,
 } from '@mui/material'
 import { DataGrid } from '@mui/x-data-grid'
+import AddIcon from '@mui/icons-material/Add'
+import DeleteIcon from '@mui/icons-material/Delete'
 import AudioPlayer from './AudioPlayer.jsx'
 import PianoRollChart from './PianoRollChart.jsx'
 
@@ -45,6 +54,40 @@ const SessionPage = () => {
 
   // Segments data - will be populated from session spans
   const [segments, setSegments] = React.useState([])
+  
+  // Add span dialog state
+  const [addSpanDialogOpen, setAddSpanDialogOpen] = React.useState(false)
+  const [newSpan, setNewSpan] = React.useState({
+    ref_id: '',
+    startTime: '',
+    endTime: '',
+  })
+  const [references, setReferences] = React.useState([])
+  const [isLoadingReferences, setIsLoadingReferences] = React.useState(false)
+  
+  // Track which segments are new (need alignment) and which are deleted
+  const [newSegmentIds, setNewSegmentIds] = React.useState(new Set())
+  const [deletedSegmentIds, setDeletedSegmentIds] = React.useState(new Set())
+
+  // Fetch references for add span dialog
+  React.useEffect(() => {
+    const fetchReferences = async () => {
+      setIsLoadingReferences(true)
+      try {
+        const response = await fetch('/api/v1/references')
+        if (!response.ok) {
+          throw new Error(`Failed to fetch references: ${response.statusText}`)
+        }
+        const data = await response.json()
+        setReferences(data)
+      } catch (error) {
+        console.error('Error fetching references:', error)
+      } finally {
+        setIsLoadingReferences(false)
+      }
+    }
+    fetchReferences()
+  }, [])
 
   // Fetch session data
   React.useEffect(() => {
@@ -69,7 +112,7 @@ const SessionPage = () => {
         // Transform spans into segments for the table
         if (data.spans && Array.isArray(data.spans)) {
           const transformedSegments = data.spans.map((span, index) => ({
-            id: index + 1,
+            id: `existing-${index}`,
             title: span.ref_title || `Reference ${span.ref_id}`,
             startTime: span.start_time || 0.0,
             endTime: span.end_time || 0.0,
@@ -78,6 +121,8 @@ const SessionPage = () => {
             end_note_index: span.end_note_index,
           }))
           setSegments(transformedSegments)
+          setNewSegmentIds(new Set())
+          setDeletedSegmentIds(new Set())
         } else {
           // No spans found, set empty array
           setSegments([])
@@ -110,6 +155,48 @@ const SessionPage = () => {
     },
     [],
   )
+
+  // Handle adding new span
+  const handleAddSpan = () => {
+    if (!newSpan.ref_id || !newSpan.startTime || !newSpan.endTime) {
+      return
+    }
+
+    const selectedRef = references.find((r) => r.id === parseInt(newSpan.ref_id))
+    const newId = `new-${Date.now()}`
+    
+    const newSegment = {
+      id: newId,
+      title: selectedRef?.title || `Reference ${newSpan.ref_id}`,
+      startTime: parseFloat(newSpan.startTime),
+      endTime: parseFloat(newSpan.endTime),
+      ref_id: parseInt(newSpan.ref_id),
+      start_note_index: null, // Will be calculated on backend
+      end_note_index: null, // Will be calculated on backend
+    }
+
+    setSegments((prev) => [...prev, newSegment])
+    setNewSegmentIds((prev) => new Set([...prev, newId]))
+    setAddSpanDialogOpen(false)
+    setNewSpan({ ref_id: '', startTime: '', endTime: '' })
+  }
+
+  // Handle deleting span
+  const handleDeleteSpan = (segmentId) => {
+    if (segmentId.startsWith('new-')) {
+      // Remove from segments and newSegmentIds
+      setSegments((prev) => prev.filter((seg) => seg.id !== segmentId))
+      setNewSegmentIds((prev) => {
+        const newSet = new Set(prev)
+        newSet.delete(segmentId)
+        return newSet
+      })
+    } else {
+      // Mark as deleted
+      setSegments((prev) => prev.filter((seg) => seg.id !== segmentId))
+      setDeletedSegmentIds((prev) => new Set([...prev, segmentId]))
+    }
+  }
 
   // DataGrid columns with editable time fields
   const segmentColumns = React.useMemo(
@@ -167,6 +254,26 @@ const SessionPage = () => {
           />
         ),
       },
+      {
+        field: 'actions',
+        headerName: 'Actions',
+        flex: 0.5,
+        sortable: false,
+        editable: false,
+        renderCell: (params) => (
+          <IconButton
+            size="small"
+            onClick={(e) => {
+              e.stopPropagation()
+              handleDeleteSpan(params.row.id)
+            }}
+            color="error"
+            aria-label="Delete segment"
+          >
+            <DeleteIcon fontSize="small" />
+          </IconButton>
+        ),
+      },
     ],
     [handleSegmentTimeUpdate],
   )
@@ -176,7 +283,7 @@ const SessionPage = () => {
   }, [])
 
   const handleSave = async () => {
-    if (!sessionId || segments.length === 0) {
+    if (!sessionId) {
       return
     }
 
@@ -188,30 +295,108 @@ const SessionPage = () => {
       // Extract numeric ID if it's in 'sess-{id}' format
       const numericId = sessionId.replace('sess-', '')
       
-      // Prepare spans data for API (only send what we need to update)
-      const spansToUpdate = segments.map((seg) => ({
-        ref_id: seg.ref_id,
-        start_note_index: seg.start_note_index,
-        start_time: seg.startTime,
-        end_time: seg.endTime,
-      }))
+      // Separate existing spans (to update) and new spans (to create with alignment)
+      const existingSpans = segments.filter((seg) => !seg.id.startsWith('new-'))
+      const newSpans = segments.filter((seg) => seg.id.startsWith('new-'))
 
-      const response = await fetch(`/api/v1/sessions/${numericId}/spans`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(spansToUpdate),
-      })
+      // First, create alignments for new spans
+      if (newSpans.length > 0) {
+        for (const newSpan of newSpans) {
+          const addResponse = await fetch(`/api/v1/sessions/${numericId}/spans/add`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              ref_id: newSpan.ref_id,
+              start_time: newSpan.startTime,
+              end_time: newSpan.endTime,
+            }),
+          })
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ detail: response.statusText }))
-        throw new Error(errorData.detail || `Failed to save: ${response.statusText}`)
+          if (!addResponse.ok) {
+            const errorData = await addResponse.json().catch(() => ({ detail: addResponse.statusText }))
+            throw new Error(errorData.detail || `Failed to add span: ${addResponse.statusText}`)
+          }
+        }
+      }
+
+      // Reload session data to get the newly created spans with proper IDs
+      const sessionResponse = await fetch(`/api/v1/sessions/${numericId}`)
+      if (!sessionResponse.ok) {
+        throw new Error(`Failed to reload session: ${sessionResponse.statusText}`)
+      }
+      const updatedSessionData = await sessionResponse.json()
+
+      // Update segments with the new data from server (to get proper IDs and indices)
+      if (updatedSessionData.spans && Array.isArray(updatedSessionData.spans)) {
+        // Map our current segments to the updated spans by matching ref_id and time
+        const updatedSegments = segments.map((seg) => {
+          // For new spans, find the matching span in the updated session data
+          if (seg.id.startsWith('new-')) {
+            const matchingSpan = updatedSessionData.spans.find(
+              (span) =>
+                span.ref_id === seg.ref_id &&
+                Math.abs(span.start_time - seg.startTime) < 0.1 &&
+                Math.abs(span.end_time - seg.endTime) < 0.1
+            )
+            if (matchingSpan) {
+              return {
+                id: `existing-${updatedSessionData.spans.indexOf(matchingSpan)}`,
+                title: matchingSpan.ref_title || `Reference ${matchingSpan.ref_id}`,
+                startTime: seg.startTime, // Use user's edited time
+                endTime: seg.endTime, // Use user's edited time
+                ref_id: matchingSpan.ref_id,
+                start_note_index: matchingSpan.start_note_index,
+                end_note_index: matchingSpan.end_note_index,
+              }
+            }
+          }
+          // For existing spans, find the matching span and update times
+          const matchingSpan = updatedSessionData.spans.find(
+            (span) =>
+              span.ref_id === seg.ref_id &&
+              span.start_note_index === seg.start_note_index
+          )
+          if (matchingSpan) {
+            return {
+              ...seg,
+              startTime: seg.startTime, // Use user's edited time
+              endTime: seg.endTime, // Use user's edited time
+            }
+          }
+          return seg
+        }).filter((seg) => seg !== null)
+
+        // Now update all spans with the edited times
+        const spansToUpdate = updatedSegments.map((seg) => ({
+          ref_id: seg.ref_id,
+          start_note_index: seg.start_note_index,
+          start_time: seg.startTime,
+          end_time: seg.endTime,
+        }))
+
+        const updateResponse = await fetch(`/api/v1/sessions/${numericId}/spans`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(spansToUpdate),
+        })
+
+        if (!updateResponse.ok) {
+          const errorData = await updateResponse.json().catch(() => ({ detail: updateResponse.statusText }))
+          throw new Error(errorData.detail || `Failed to save: ${updateResponse.statusText}`)
+        }
       }
 
       setSaveSuccess(true)
-      // Clear success message after 3 seconds
-      setTimeout(() => setSaveSuccess(false), 3000)
+      // Clear success message after 2 seconds and reload session data
+      setTimeout(() => {
+        setSaveSuccess(false)
+        // Reload session to get updated data with proper IDs
+        window.location.reload()
+      }, 2000)
     } catch (error) {
       console.error('Error saving segments:', error)
       setSaveError(error.message || 'Failed to save segments')
@@ -281,17 +466,27 @@ const SessionPage = () => {
               Edit the start and end times for each detected segment:
             </Typography>
           </Box>
-          {segments.length > 0 && (
+          <Stack direction="row" spacing={2}>
             <Button
-              variant="contained"
+              variant="outlined"
               color="primary"
-              onClick={handleSave}
-              disabled={isSaving}
-              startIcon={isSaving ? <CircularProgress size={20} /> : null}
+              onClick={() => setAddSpanDialogOpen(true)}
+              startIcon={<AddIcon />}
             >
-              {isSaving ? 'Saving...' : 'Save Changes'}
+              Add Segment
             </Button>
-          )}
+            {segments.length > 0 && (
+              <Button
+                variant="contained"
+                color="primary"
+                onClick={handleSave}
+                disabled={isSaving}
+                startIcon={isSaving ? <CircularProgress size={20} /> : null}
+              >
+                {isSaving ? 'Saving...' : 'Save Changes'}
+              </Button>
+            )}
+          </Stack>
         </Stack>
         {saveError && (
           <Alert severity="error" sx={{ mb: 2 }} onClose={() => setSaveError(null)}>
@@ -326,6 +521,65 @@ const SessionPage = () => {
           </Box>
         )}
       </Paper>
+
+      {/* Add Span Dialog */}
+      <Dialog open={addSpanDialogOpen} onClose={() => setAddSpanDialogOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Add New Segment</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              select
+              label="Reference Piece"
+              value={newSpan.ref_id}
+              onChange={(e) => setNewSpan((prev) => ({ ...prev, ref_id: e.target.value }))}
+              fullWidth
+              required
+              disabled={isLoadingReferences}
+            >
+              {references.map((ref) => (
+                <MenuItem key={ref.id} value={ref.id}>
+                  {ref.title || `Reference ${ref.id}`} {ref.composer ? `- ${ref.composer}` : ''}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              label="Start Time (seconds)"
+              type="number"
+              value={newSpan.startTime}
+              onChange={(e) => setNewSpan((prev) => ({ ...prev, startTime: e.target.value }))}
+              fullWidth
+              required
+              inputProps={{ step: 0.1, min: 0 }}
+              helperText="Start time of the segment in the performance"
+            />
+            <TextField
+              label="End Time (seconds)"
+              type="number"
+              value={newSpan.endTime}
+              onChange={(e) => setNewSpan((prev) => ({ ...prev, endTime: e.target.value }))}
+              fullWidth
+              required
+              inputProps={{ step: 0.1, min: 0 }}
+              helperText="End time of the segment in the performance"
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => {
+            setAddSpanDialogOpen(false)
+            setNewSpan({ ref_id: '', startTime: '', endTime: '' })
+          }}>
+            Cancel
+          </Button>
+          <Button
+            onClick={handleAddSpan}
+            variant="contained"
+            disabled={!newSpan.ref_id || !newSpan.startTime || !newSpan.endTime || parseFloat(newSpan.startTime) >= parseFloat(newSpan.endTime)}
+          >
+            Add Segment
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }
