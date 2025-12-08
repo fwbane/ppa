@@ -179,6 +179,7 @@ def calculate_note_dtw(
     j_min_relative = np.argmin(last_row)
     j_min = j_min_relative + 1 
     final_score = last_row[j_min_relative]
+    # TODO: should final_score be adjusted to deduct the cost of the insertions before the first reference note is matched?
 
     # --- F. Traceback with Index Translation ---
     path = []
@@ -212,6 +213,7 @@ def calculate_note_dtw(
         _, (i, j) = min(costs, key=lambda x: x[0])
         
     path.reverse()
+    # TODO: if adjusting final_score, we can probably look up the first matched indices from the path here to deduct insertion costs
 
     # --- G. Determine Start/End of Segment ---
     if not perf_indices_in_path:
