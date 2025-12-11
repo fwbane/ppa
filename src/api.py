@@ -11,6 +11,7 @@ Provides REST API endpoints for:
 import os
 import shutil
 import tempfile
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List, Optional
@@ -35,6 +36,34 @@ from .library_manager import scan_directory_for_references
 from .session import Session
 
 logger = get_logger(__name__)
+
+
+def ensure_span_id(span: dict) -> dict:
+    """
+    Ensure a span has a unique ID. If it doesn't have one, generate a new UUID.
+    
+    Args:
+        span: Span dictionary
+        
+    Returns:
+        Span dictionary with span_id field guaranteed
+    """
+    if "span_id" not in span or not span["span_id"]:
+        span["span_id"] = str(uuid.uuid4())
+    return span
+
+
+def ensure_spans_have_ids(spans: List[dict]) -> List[dict]:
+    """
+    Ensure all spans in a list have unique IDs.
+    
+    Args:
+        spans: List of span dictionaries
+        
+    Returns:
+        List of spans with span_id fields guaranteed
+    """
+    return [ensure_span_id(span) for span in spans]
 
 
 class DirectoryScanRequest(BaseModel):
@@ -343,8 +372,9 @@ async def add_session_span_endpoint(
         start_time_actual = float(session.performance_notes[refined_start_idx].start_time)
         end_time_actual = float(session.performance_notes[refined_end_idx].end_time)
 
-        # Create new span data
+        # Create new span data with unique ID
         new_span = {
+            "span_id": str(uuid.uuid4()),
             "ref_id": ref_id,
             "ref_title": ref_title,
             "start_note_index": refined_start_idx,
@@ -400,7 +430,7 @@ async def update_session_spans_endpoint(
         Success message
     """
     try:
-        # Handle both 'sess-123' and '123' formats
+        # Handle both 'sess-123' and '123' formats #TODO: No, don't
         if session_id.startswith("sess-"):
             session_id_int = int(session_id.replace("sess-", ""))
         else:
@@ -415,39 +445,57 @@ async def update_session_spans_endpoint(
             )
 
         # Update spans with new start_time and end_time values
-        # Preserve all other span data (ref_id, ref_title, analysis_results, etc.)
+        # Preserve all other span data (ref_id, ref_title, analysis_results, span_id, etc.)
         # Spans not in the updated list will be deleted
+        # Log what the frontend sent
+        logger.info(f"=== RECEIVED {len(spans)} spans from frontend ===")
+        for i, s in enumerate(spans):
+            logger.info(f"  Span {i}: start_time={s.get('start_time')}, end_time={s.get('end_time')}, span_id={s.get('span_id')}")
+        
         updated_spans = []
         for updated_span in spans:
-            # Find matching span in existing session by ref_id and start_note_index
+            # Find matching span in existing session
+            # First try to match by span_id (most reliable), then fall back to ref_id + start_note_index
             matching_span = None
+            updated_span_id = updated_span.get("span_id")
             start_note_index = updated_span.get("start_note_index")
-            
-            if start_note_index is not None:
-                # Try to match by ref_id and start_note_index
+            if updated_span_id:
+                # Try to match by span_id first (most reliable)
                 for existing_span in existing_session.get("spans", []):
+                    if existing_span.get("span_id") == updated_span_id:
+                        matching_span = existing_span
+                        logger.info("Matching span found by span_id")
+                        break
+            
+            if not matching_span and start_note_index is not None:
+                # Fall back to matching by ref_id and start_note_index (for backward compatibility)
+                for existing_span in existing_session.get("spans", []):
+                    logger.info(f"Existing span by ref_id and start_note_index")
                     if (
                         existing_span.get("ref_id") == updated_span.get("ref_id")
                         and existing_span.get("start_note_index") == start_note_index
                     ):
                         matching_span = existing_span
+                        logger.info(f"Matching span found")
                         break
 
             if matching_span:
-                # Update start_time and end_time, preserve everything else
+                # Update start_time and end_time, preserve everything else (including span_id)
                 updated_span_data = matching_span.copy()
                 new_start_time = updated_span.get("start_time")
-                if new_start_time is None:
-                    new_start_time = updated_span.get("startTime")
-
                 new_end_time = updated_span.get("end_time")
-                if new_end_time is None:
-                    new_end_time = updated_span.get("endTime")
+                
+                # Log what the request sent vs what's in the existing span
+                logger.info(f"REQUEST times: start={new_start_time}, end={new_end_time}")
+                logger.info(f"EXISTING times: start={matching_span.get('start_time')}, end={matching_span.get('end_time')}")
                 
                 updated_span_data["start_time"] = new_start_time if new_start_time is not None else matching_span.get("start_time", 0.0)
-                updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span.get("end_time", 0.0)                
+                updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span.get("end_time", 0.0)
+                # Ensure span_id is preserved
+                ensure_span_id(updated_span_data)
                 updated_spans.append(updated_span_data)
             else:
+                logger.info(f"No matching span found, trying to find by ref_id and time range")
                 # If no match found, this might be a newly created span that was just aligned
                 # Try to find by ref_id and time range (for spans that were just created)
                 matching_span_by_time = None
@@ -458,26 +506,25 @@ async def update_session_spans_endpoint(
                         and abs(existing_span.get("end_time", 0) - updated_span.get("end_time", 0)) < 0.1
                     ):
                         matching_span_by_time = existing_span
+                        logger.info(f"Matching span by time: {matching_span_by_time}")
                         break
                 
                 if matching_span_by_time:
                     # Update the newly created span
                     updated_span_data = matching_span_by_time.copy()
                     new_start_time = updated_span.get("start_time")
-                    if new_start_time is None:
-                        new_start_time = updated_span.get("startTime")
-
                     new_end_time = updated_span.get("end_time")
-                    if new_end_time is None:
-                        new_end_time = updated_span.get("endTime")
-                    updated_span_data["start_time"] = new_start_time if new_start_time is not None else matching_span.get("start_time", 0.0)
-                    updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span.get("end_time", 0.0)
+                    updated_span_data["start_time"] = new_start_time if new_start_time is not None else matching_span_by_time.get("start_time", 0.0)
+                    updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span_by_time.get("end_time", 0.0)
+                    logger.info(f"Updated span data: {updated_span_data}")
+                    # Ensure span_id is preserved
                     updated_spans.append(updated_span_data)
                 else:
                     # If still no match, this is an error - span should have been created first
                     logger.warning(f"No matching span found for ref_id {updated_span.get('ref_id')}, start_time {updated_span.get('start_time')}")
                     # Skip this span - it will be deleted
 
+        
         # Update in database
         success = update_session_spans(session_id_int, updated_spans, DB_PATH)
         
@@ -637,6 +684,153 @@ async def get_references():
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error retrieving references: {str(e)}",
+        )
+
+
+@app.get("/api/v1/references/{reference_id}")
+async def get_reference(reference_id: int):
+    """
+    Get a single reference by ID with notes for piano roll visualization.
+    
+    Args:
+        reference_id: Reference ID
+        
+    Returns:
+        Reference data including notes array for piano roll
+    """
+    try:
+        references = get_all_references(DB_PATH)
+        ref = next((r for r in references if r["id"] == reference_id), None)
+        
+        if not ref:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {reference_id} not found",
+            )
+        
+        # Load reference notes for piano roll
+        from .load_midi import load_midi_notes
+        try:
+            notes = load_midi_notes(ref["filename"])
+            # Format notes for PianoRollChart component
+            # Reference notes are un-annotated, so status is 'correct' and no error_category
+            ref["notes"] = [
+                {
+                    "time_start": float(n.start_time),
+                    "time_end": float(n.end_time),
+                    "pitch": n.pitch,
+                    "status": "correct",
+                    "error_category": None,
+                }
+                for n in notes
+            ]
+        except Exception as e:
+            logger.warning(f"Could not load notes for reference {reference_id}: {e}")
+            ref["notes"] = []
+        
+        return ref
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving reference {reference_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error retrieving reference: {str(e)}",
+        )
+
+
+@app.get("/api/v1/references/{reference_id}/history")
+async def get_reference_history(reference_id: int):
+    """
+    Get historical practice data for a reference piece.
+    
+    Returns all practice sessions that contain spans matching this reference,
+    with alignment scores over time.
+    
+    Args:
+        reference_id: Reference ID
+        
+    Returns:
+        List of historical data points with date and alignment_score
+    """
+    try:
+        # Verify reference exists
+        references = get_all_references(DB_PATH)
+        ref = next((r for r in references if r["id"] == reference_id), None)
+        if not ref:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {reference_id} not found",
+            )
+        
+        # Get reference note count for normalization
+        ref_note_count = ref.get("note_count", 0)
+        if ref_note_count == 0:
+            # Try to load notes to get count
+            try:
+                from .load_midi import load_midi_notes
+                notes = load_midi_notes(ref["filename"])
+                ref_note_count = len(notes)
+            except Exception:
+                ref_note_count = 100  # Default fallback
+        
+        # Get all sessions
+        all_sessions = get_all_sessions(DB_PATH)
+        historical_data = []
+        
+        for session_summary in all_sessions:
+            session_id = session_summary["id"]
+            session_detail = get_session_by_id(session_id, DB_PATH)
+            
+            if not session_detail or not session_detail.get("spans"):
+                continue
+            
+            # Find spans matching this reference
+            for span in session_detail["spans"]:
+                if span.get("ref_id") == reference_id:
+                    dtw_cost = span.get("analysis_results", {}).get("dtw_cost", 0)
+                    
+                    # Normalize DTW cost to alignment score (0-100)
+                    # Lower cost = better performance
+                    # Normalize by reference note count
+                    if ref_note_count > 0 and dtw_cost > 0:
+                        normalized_cost = dtw_cost / ref_note_count
+                        # Threshold is typically 20.0 per note
+                        # Perfect match (0) -> 100, threshold (20) -> 0
+                        alignment_score = max(0, min(100, 100 - (normalized_cost / 20.0 * 100)))
+                    else:
+                        # If no cost or no notes, default to 0
+                        alignment_score = 0.0
+                    
+                    # Extract date from timestamp
+                    timestamp = session_detail.get("timestamp", "")
+                    date = timestamp.split("T")[0] if "T" in timestamp else timestamp[:10]
+                    
+                    # Get span_id for tracking/updates
+                    span_id = span.get("span_id")
+                    if not span_id:
+                        # Generate ID for spans that don't have one (backward compatibility)
+                        span_id = str(uuid.uuid4())
+                    
+                    historical_data.append({
+                        "span_id": span_id,
+                        "date": date,
+                        "alignment_score": round(alignment_score, 1),
+                        "dtw_cost": float(dtw_cost),
+                        "session_id": session_id,
+                    })
+        
+        # Sort by date (oldest first)
+        historical_data.sort(key=lambda x: x["date"])
+        
+        return historical_data
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving reference history for {reference_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error retrieving reference history: {str(e)}",
         )
 
 

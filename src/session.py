@@ -1,4 +1,5 @@
 import os
+import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -277,6 +278,7 @@ class Session:
                     end_time = float(performance.performance_notes[-1].end_time)
 
                 span_data = {
+                    "span_id": str(uuid.uuid4()),  # Generate unique ID for each span
                     "ref_id": ref_id,
                     "ref_title": ref_title,
                     "start_note_index": start_idx,
@@ -371,6 +373,7 @@ class Session:
                 ]
 
                 span_data = {
+                    "span_id": str(uuid.uuid4()),  # Generate unique ID for each span
                     "ref_id": ref_id,
                     "start_note_index": start_idx,
                     "end_note_index": end_idx,

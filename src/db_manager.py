@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import uuid
 from typing import Any, Dict, List, Optional
 
 from src.common import get_logger
@@ -292,6 +293,13 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
 # --- Practice Session Functions (NEW) ---
 
 
+def _ensure_span_id(span: dict) -> dict:
+    """Ensure a span has a unique ID. If it doesn't have one, generate a new UUID."""
+    if "span_id" not in span or not span["span_id"]:
+        span["span_id"] = str(uuid.uuid4())
+    return span
+
+
 def add_practice_session(
     timestamp: str,
     filename: str,
@@ -307,6 +315,9 @@ def add_practice_session(
     If session_id is provided, updates that session. Otherwise, if a session with the same filename already exists, 
     returns the existing ID instead of creating a duplicate.
     """
+    # Ensure all spans have IDs before saving
+    spans_analysis = [_ensure_span_id(span.copy()) for span in spans_analysis]
+    
     conn = None
     try:
         conn = sqlite3.connect(db_path)
@@ -468,6 +479,11 @@ def get_session_by_id(
     session_id: int, db_path: str = DB_PATH
 ) -> Optional[Dict]:
     """Retrieves a single practice session record and parses the spans data."""
+    # Log the absolute path being used
+    abs_db_path = os.path.abspath(db_path)
+    logger.info(f"=== GET_SESSION_BY_ID (session {session_id}) ===")
+    logger.info(f"Database path: {abs_db_path}")
+    
     conn = None
     try:
         conn = sqlite3.connect(db_path)
@@ -488,6 +504,10 @@ def get_session_by_id(
         # Convert the JSON string back into a Python list/dict structure
         if session_data["spans_data"]:
             session_data["spans"] = json.loads(session_data["spans_data"])
+            # Log first span for debugging
+            if session_data["spans"]:
+                first_span = session_data["spans"][0]
+                logger.info(f"GET - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
         del session_data["spans_data"]  # Clean up the raw JSON key
 
         return session_data
@@ -516,32 +536,71 @@ def update_session_spans(
     Returns:
         True if update was successful, False otherwise
     """
+    # Log the absolute path being used
+    abs_db_path = os.path.abspath(db_path)
+    logger.info(f"=== UPDATE_SESSION_SPANS ===")
+    logger.info(f"Database path: {abs_db_path}")
+    logger.info(f"Database exists: {os.path.exists(abs_db_path)}")
+    
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
 
-        # Check if session exists
+        # Check if session exists and get current data
         cursor.execute(
-            f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
+            f"SELECT id, spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
         )
-        if not cursor.fetchone():
+        existing = cursor.fetchone()
+        if not existing:
             logger.warning(f"Session {session_id} not found for update")
             return False
+        
+        # Log current state BEFORE update
+        if existing[1]:
+            current_spans = json.loads(existing[1])
+            if current_spans:
+                first_span = current_spans[0]
+                logger.info(f"BEFORE UPDATE - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
 
         # Convert the spans to JSON string
         # Convert NumPy types to native Python types before JSON serialization
         spans_analysis_clean = convert_numpy_types(spans_analysis)
         spans_json = json.dumps(spans_analysis_clean)
+        
+        # Log what we're about to save
+        if spans_analysis_clean:
+            first_new_span = spans_analysis_clean[0]
+            logger.info(f"SAVING - First span: start={first_new_span.get('start_time')}, end={first_new_span.get('end_time')}")
+        
+        logger.info(f"Updating session {session_id} with {len(spans_analysis)} spans")
 
         # Update the spans_data
         cursor.execute(
             f"UPDATE {SESSION_TABLE} SET spans_data = ? WHERE id = ?",
             (spans_json, session_id),
         )
+        
+        rows_affected = cursor.rowcount
+        logger.info(f"UPDATE query executed, rows affected: {rows_affected}")
 
         conn.commit()
-        logger.info(f"Updated spans for session {session_id}")
+        logger.info(f"Committed transaction for session {session_id}")
+        
+        # Verify the update by reading back the data
+        cursor.execute(
+            f"SELECT spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
+        )
+        result = cursor.fetchone()
+        if result and result[0]:
+            verified_spans = json.loads(result[0])
+            if verified_spans:
+                first_verified = verified_spans[0]
+                logger.info(f"AFTER UPDATE - First span: start={first_verified.get('start_time')}, end={first_verified.get('end_time')}")
+            logger.info(f"Verified: Session {session_id} spans_data updated successfully")
+        else:
+            logger.warning(f"Warning: Could not verify update for session {session_id}")
+        
         return True
 
     except sqlite3.Error as e:

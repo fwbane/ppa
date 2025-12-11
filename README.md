@@ -158,12 +158,20 @@ The built files will be in `frontend/dist/`.
 - [ ] Add sheet music visualization with error highlighting
 - [ ] Implement practice trend analysis and progress tracking
 - [ ] Add export functionality for analysis reports
-- [ ] Improve DTW algorithm performance for very long pieces
+- [ ] Improve DTW algorithm performance for long pieces
 - [ ] Add support for polyphonic error detection improvements
 - [ ] Implement real-time MIDI input analysis
 - [ ] Implement trill detection and handling
 - [ ] Add multiple analysis modes (timing, dynamics, evenness/smoothness)
 - [ ] Support audio playback in app
+- [ ] Fix layout only taking up 1/3 of the screen lolz #BUG
+- [ ] Also the add span part is not working lololz #BUG
+- [ ] Span table in database, class in backend code
+- [ ] Replace all span tuples/lists etc. with span objects
+- [ ] Bayesian optimization for best dtw loss values 
+
+
+
 
 # 📖 Citation
 

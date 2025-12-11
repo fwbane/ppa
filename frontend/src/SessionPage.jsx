@@ -120,6 +120,7 @@ const SessionPage = () => {
             ref_id: span.ref_id,
             start_note_index: span.start_note_index,
             end_note_index: span.end_note_index,
+            span_id: span.span_id, // Store span_id for updates
             span_index: index, // Store index for navigation
           }))
           setSegments(transformedSegments)
@@ -143,17 +144,21 @@ const SessionPage = () => {
   // Handle segment time updates
   const handleSegmentTimeUpdate = React.useCallback(
     (id, field, value) => {
-      setSegments((prev) =>
-        prev.map((seg) => {
+      console.log(`handleSegmentTimeUpdate called: id=${id}, field=${field}, value=${value}`)
+      setSegments((prev) => {
+        const updated = prev.map((seg) => {
           if (seg.id === id) {
             const numValue = parseFloat(value)
             if (!isNaN(numValue)) {
+              console.log(`Updating segment ${id}: ${field} = ${numValue}`)
               return { ...seg, [field]: numValue }
             }
           }
           return seg
-        }),
-      )
+        })
+        console.log('Updated segments:', updated.map(s => ({ id: s.id, startTime: s.startTime, endTime: s.endTime })))
+        return updated
+      })
     },
     [],
   )
@@ -316,6 +321,15 @@ const SessionPage = () => {
     setSaveSuccess(false)
 
     try {
+      // DEBUG: Log current segments state at start of save
+      console.log('=== HANDLE SAVE START ===')
+      console.log('Current segments state:', segments.map(s => ({
+        id: s.id,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        span_id: s.span_id
+      })))
+      
       // Extract numeric ID if it's in 'sess-{id}' format
       const numericId = sessionId.replace('sess-', '')
       
@@ -368,11 +382,12 @@ const SessionPage = () => {
               return {
                 id: `existing-${updatedSessionData.spans.indexOf(matchingSpan)}`,
                 title: matchingSpan.ref_title || `Reference ${matchingSpan.ref_id}`,
-                startTime: seg.startTime, // Use user's edited time
-                endTime: seg.endTime, // Use user's edited time
+                start_time: seg.startTime, // Use user's edited time
+                end_time: seg.endTime, // Use user's edited time
                 ref_id: matchingSpan.ref_id,
                 start_note_index: matchingSpan.start_note_index,
                 end_note_index: matchingSpan.end_note_index,
+                span_id: matchingSpan.span_id, // Preserve span_id
               }
             }
           }
@@ -385,8 +400,9 @@ const SessionPage = () => {
           if (matchingSpan) {
             return {
               ...seg,
-              startTime: seg.startTime, // Use user's edited time
-              endTime: seg.endTime, // Use user's edited time
+              start_time: seg.startTime, // Use user's edited time
+              end_time: seg.endTime, // Use user's edited time
+              span_id: matchingSpan.span_id || seg.span_id, // Preserve span_id
             }
           }
           return seg
@@ -394,11 +410,16 @@ const SessionPage = () => {
 
         // Now update all spans with the edited times
         const spansToUpdate = updatedSegments.map((seg) => ({
+          span_id: seg.span_id, // Include span_id for reliable matching
           ref_id: seg.ref_id,
           start_note_index: seg.start_note_index,
           start_time: seg.startTime,
           end_time: seg.endTime,
         }))
+
+        // DEBUG: Log what we're about to send
+        console.log('=== SPANS TO UPDATE (sending to backend) ===')
+        console.log(spansToUpdate)
 
         const updateResponse = await fetch(`/api/v1/sessions/${numericId}/spans`, {
           method: 'PUT',
@@ -415,12 +436,14 @@ const SessionPage = () => {
       }
 
       setSaveSuccess(true)
-      // Clear success message after 2 seconds and reload session data
+      // DEBUG: Don't reload immediately so we can see console logs
+      console.log('=== SAVE COMPLETED - Check logs above ===')
+      // Clear success message after 10 seconds and reload session data
       setTimeout(() => {
         setSaveSuccess(false)
         // Reload session to get updated data with proper IDs
         window.location.reload()
-      }, 2000)
+      }, 10000) // Extended to 10 seconds for debugging
     } catch (error) {
       console.error('Error saving segments:', error)
       setSaveError(error.message || 'Failed to save segments')

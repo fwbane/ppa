@@ -8,7 +8,7 @@ import PianoRollChart from './PianoRollChart.jsx'
  * ReferenceDetailsView component
  *
  * Displays historical practice data and the reference piece piano roll.
- * Fetches mock data for a single reference piece.
+ * Fetches real data from the API for a single reference piece.
  *
  * Route: /reference/:referenceId
  */
@@ -20,78 +20,60 @@ const ReferenceDetailsView = () => {
   const [referenceData, setReferenceData] = React.useState(null)
   const [historicalData, setHistoricalData] = React.useState([])
   const [referenceNotes, setReferenceNotes] = React.useState([])
+  const [error, setError] = React.useState(null)
 
-  // Mock data fetch - simulate API call
+  // Fetch reference data and historical practice data from API
   React.useEffect(() => {
-    // Simulate loading
-    const timer = setTimeout(() => {
-      // Mock reference piece data
-      const mockReference = {
-        id: referenceId || 1,
-        title: 'Bach Cello Suite No.1 - Prelude',
-        composer: 'Johann Sebastian Bach',
-        performer: 'Reference Performance',
-        note_count: 150,
+    const fetchData = async () => {
+      if (!referenceId) {
+        setIsLoading(false)
+        setError('Reference ID is required')
+        return
       }
 
-      // Mock historical practice data (last 10 practice sessions)
-      const mockHistorical = [
-        { date: '2024-10-15', alignment_score: 72.5 },
-        { date: '2024-10-22', alignment_score: 75.2 },
-        { date: '2024-10-29', alignment_score: 78.1 },
-        { date: '2024-11-05', alignment_score: 76.8 },
-        { date: '2024-11-12', alignment_score: 81.3 },
-        { date: '2024-11-19', alignment_score: 83.7 },
-        { date: '2024-11-26', alignment_score: 85.2 },
-        { date: '2024-12-03', alignment_score: 87.9 },
-        { date: '2024-12-10', alignment_score: 89.4 },
-        { date: '2024-12-17', alignment_score: 91.2 },
-      ]
+      setIsLoading(true)
+      setError(null)
 
-      // Mock reference notes (un-annotated, all correct)
-      // Creating a simple melody pattern for demonstration
-      const mockReferenceNotes = []
-      const pitches = [60, 62, 64, 65, 67, 69, 71, 72] // C major scale
-      let currentTime = 0.5
+      try {
+        // Fetch reference data with notes
+        const refResponse = await fetch(`/api/v1/references/${referenceId}`)
+        if (!refResponse.ok) {
+          if (refResponse.status === 404) {
+            setError('Reference not found')
+            setIsLoading(false)
+            return
+          }
+          throw new Error(`Failed to fetch reference: ${refResponse.statusText}`)
+        }
+        const refData = await refResponse.json()
+        setReferenceData(refData)
 
-      for (let i = 0; i < 50; i++) {
-        const pitchIndex = i % pitches.length
-        const pitch = pitches[pitchIndex]
-
-        // Add some variation to create a melody
-        if (i % 8 === 0) {
-          // Every 8th note, add an octave jump
-          mockReferenceNotes.push({
-            time_start: currentTime,
-            pitch: pitch + 12, // Octave higher
-            status: 'correct',
-            error_category: null,
-          })
+        // Extract notes for piano roll
+        if (refData.notes && Array.isArray(refData.notes)) {
+          setReferenceNotes(refData.notes)
         } else {
-          mockReferenceNotes.push({
-            time_start: currentTime,
-            pitch: pitch,
-            status: 'correct',
-            error_category: null,
-          })
+          setReferenceNotes([])
         }
 
-        // Increment time (quarter notes at 120 BPM = 0.5s each)
-        currentTime += 0.5
-
-        // Add some rhythm variation
-        if (i % 4 === 0) {
-          currentTime += 0.25 // Slight pause
+        // Fetch historical practice data
+        const historyResponse = await fetch(`/api/v1/references/${referenceId}/history`)
+        if (!historyResponse.ok) {
+          // If history fails, just log it but don't fail the whole page
+          console.warn('Failed to fetch historical data:', historyResponse.statusText)
+          setHistoricalData([])
+        } else {
+          const historyData = await historyResponse.json()
+          setHistoricalData(historyData)
         }
+      } catch (err) {
+        console.error('Error fetching reference data:', err)
+        setError(err.message || 'Failed to load reference data')
+      } finally {
+        setIsLoading(false)
       }
+    }
 
-      setReferenceData(mockReference)
-      setReferenceNotes(mockReferenceNotes)
-      setHistoricalData(mockHistorical)
-      setIsLoading(false)
-    }, 500) // Simulate 500ms loading time
-
-    return () => clearTimeout(timer)
+    fetchData()
   }, [referenceId])
 
   if (isLoading) {
@@ -109,12 +91,21 @@ const ReferenceDetailsView = () => {
     )
   }
 
-  if (!referenceData) {
+  if (error) {
     return (
-      <Alert severity="error">
-        Reference piece not found.
-      </Alert>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <Button variant="outlined" onClick={() => navigate('/')}>
+          Back to Home
+        </Button>
+        <Alert severity="error">
+          {error}
+        </Alert>
+      </Box>
     )
+  }
+
+  if (!referenceData) {
+    return null // Will show loading spinner
   }
 
   return (
