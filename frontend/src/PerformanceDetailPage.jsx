@@ -24,6 +24,49 @@ const ANALYSIS_MODES = [
   { value: 'overall', label: 'Overall' },
 ]
 
+const Sparkline = ({ values, color = '#1976d2' }) => {
+  if (!values || values.length === 0) {
+    return (
+      <Typography variant="caption" color="text.secondary">
+        No data
+      </Typography>
+    )
+  }
+
+  const limited = values.slice(0, 30)
+  const maxVal = Math.max(...limited.map((v) => Math.abs(v))) || 1
+
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 0.5, height: 40 }}>
+      {limited.map((v, idx) => {
+        const height = Math.max(4, (Math.abs(v) / maxVal) * 40)
+        return (
+          <Box
+            key={idx}
+            sx={{
+              width: 4,
+              height,
+              borderRadius: 1,
+              bgcolor: color,
+              opacity: 0.85,
+            }}
+          />
+        )
+      })}
+    </Box>
+  )
+}
+
+const formatMs = (val) => {
+  if (!Number.isFinite(Number(val))) return 'N/A'
+  return `${Number(val).toFixed(1)} ms`
+}
+
+const formatScore = (val, decimals = 2) => {
+  if (!Number.isFinite(Number(val))) return 'N/A'
+  return Number(val).toFixed(decimals)
+}
+
 const PerformanceDetailPage = () => {
   const { sessionId, performanceId } = useParams()
   const navigate = useNavigate()
@@ -134,6 +177,77 @@ const PerformanceDetailPage = () => {
 
   const performanceTitle = performanceData.ref_title || `Reference ${performanceData.ref_id}`
   const sessionFilename = sessionData?.filename || 'Unknown'
+  const analysisResults = performanceData.analysis_results || {}
+  const timingAnalysis = analysisResults.timing || {}
+  const dynamicsAnalysis = analysisResults.dynamics || {}
+  const timingOffsets = (timingAnalysis.series || []).map((s) => s.offset_ms)
+  const dynamicsCurvature = (dynamicsAnalysis.series || []).map((s) => s.abs_second_derivative)
+
+  const renderAnalysisDetail = () => {
+    if (!analysisResults || Object.keys(analysisResults).length === 0) {
+      return (
+        <Typography variant="body2" color="text.secondary">
+          Analysis not available for this performance yet.
+        </Typography>
+      )
+    }
+
+    const timingSummary = timingAnalysis.summary || {}
+
+    switch (analysisMode) {
+      case 'timing':
+        return (
+          <Stack spacing={1}>
+            <Typography variant="body2">Mean abs offset: {formatMs(timingSummary.mean_abs_ms)}</Typography>
+            <Typography variant="body2">Median abs offset: {formatMs(timingSummary.median_abs_ms)}</Typography>
+            <Typography variant="body2">Max abs offset: {formatMs(timingSummary.max_abs_ms)}</Typography>
+            <Typography variant="body2">
+              Early / On-time / Late: {timingSummary.early_count || 0} / {timingSummary.on_time_count || 0} /{' '}
+              {timingSummary.late_count || 0}
+            </Typography>
+            <Sparkline values={timingOffsets} color="#1976d2" />
+          </Stack>
+        )
+      case 'dynamics':
+        return (
+          <Stack spacing={1}>
+            <Typography variant="body2">Jerkiness: {formatScore(dynamicsAnalysis?.jerkiness_score)}</Typography>
+            <Typography variant="body2">
+              Normalized:{' '}
+              {formatScore(
+                dynamicsAnalysis?.normalized_jerkiness !== null && dynamicsAnalysis?.normalized_jerkiness !== undefined
+                  ? dynamicsAnalysis.normalized_jerkiness * 100
+                  : null,
+                1,
+              )}
+              %
+            </Typography>
+            <Sparkline values={dynamicsCurvature} color="#9c27b0" />
+          </Stack>
+        )
+      case 'evenness':
+        return (
+          <Typography variant="body2" color="text.secondary">
+            Evenness analysis placeholder — coming soon.
+          </Typography>
+        )
+      case 'duration':
+        return (
+          <Typography variant="body2" color="text.secondary">
+            Duration-specific analysis not implemented yet; showing timing overview above.
+          </Typography>
+        )
+      default:
+        return (
+          <Stack spacing={1}>
+            <Typography variant="body2">DTW Cost: {formatScore(analysisResults.dtw_cost)}</Typography>
+            <Typography variant="body2">Matched: {analysisResults.matched_count || 0}</Typography>
+            <Typography variant="body2">Missed: {analysisResults.missed_count || 0}</Typography>
+            <Typography variant="body2">Additional: {analysisResults.additional_count || 0}</Typography>
+          </Stack>
+        )
+    }
+  }
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -150,22 +264,73 @@ const PerformanceDetailPage = () => {
         </Typography>
       </Stack>
 
-      {/* Analysis Mode Selector */}
-      <Paper elevation={3} sx={{ p: 2 }}>
-        <FormControl fullWidth>
-          <InputLabel>Analysis Mode</InputLabel>
-          <Select
-            value={analysisMode}
-            label="Analysis Mode"
-            onChange={(e) => setAnalysisMode(e.target.value)}
-          >
-            {ANALYSIS_MODES.map((mode) => (
-              <MenuItem key={mode.value} value={mode.value}>
-                {mode.label}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
+      {/* Analysis Mode Selector + Metrics */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Stack spacing={2}>
+          <FormControl fullWidth>
+            <InputLabel>Analysis Mode</InputLabel>
+            <Select
+              value={analysisMode}
+              label="Analysis Mode"
+              onChange={(e) => setAnalysisMode(e.target.value)}
+            >
+              {ANALYSIS_MODES.map((mode) => (
+                <MenuItem key={mode.value} value={mode.value}>
+                  {mode.label}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+
+          <Stack direction="row" spacing={2} flexWrap="wrap">
+            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
+              <Typography variant="subtitle2" color="text.secondary">
+                DTW Cost
+              </Typography>
+              <Typography variant="h6">{formatScore(analysisResults?.dtw_cost)}</Typography>
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
+              <Typography variant="subtitle2" color="text.secondary">
+                Timing (mean abs)
+              </Typography>
+              <Typography variant="h6">{formatMs(timingAnalysis?.summary?.mean_abs_ms)}</Typography>
+              <Sparkline values={timingOffsets} color="#1976d2" />
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
+              <Typography variant="subtitle2" color="text.secondary">
+                Dynamics (jerkiness)
+              </Typography>
+              <Typography variant="h6">
+                {formatScore(
+                  dynamicsAnalysis?.normalized_jerkiness !== null && dynamicsAnalysis?.normalized_jerkiness !== undefined
+                    ? dynamicsAnalysis.normalized_jerkiness * 100
+                    : null,
+                  1,
+                )}
+                %
+              </Typography>
+              <Sparkline values={dynamicsCurvature} color="#9c27b0" />
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px', opacity: 0.6 }}>
+              <Typography variant="subtitle2" color="text.secondary">
+                Evenness
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Coming soon (placeholder)
+              </Typography>
+            </Paper>
+          </Stack>
+
+          <Box>
+            <Typography variant="subtitle1" gutterBottom>
+              {ANALYSIS_MODES.find((m) => m.value === analysisMode)?.label || 'Analysis'} Details
+            </Typography>
+            {renderAnalysisDetail()}
+          </Box>
+        </Stack>
       </Paper>
 
       {/* Audio Player Section */}

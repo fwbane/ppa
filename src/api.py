@@ -497,8 +497,6 @@ async def update_session_spans_endpoint(
                     abs(new_end_time - old_end_time) > 0.01
                 )
                 
-                logger.info(f"Time change check: old=({old_start_time}, {old_end_time}), new=({new_start_time}, {new_end_time}), changed={times_changed}")
-                
                 if times_changed:
                     logger.info("Times changed, re-running DTW alignment")
                     # Load session and run DTW alignment
@@ -625,33 +623,22 @@ async def update_session_spans_endpoint(
                             # Update span with refined alignment
                             updated_span_data["start_note_index"] = refined_start_idx
                             updated_span_data["end_note_index"] = refined_end_idx
-                            refined_start_time = float(session.performance_notes[refined_start_idx].start_time)
-                            refined_end_time = float(session.performance_notes[refined_end_idx].end_time)
-                            updated_span_data["start_time"] = refined_start_time
-                            updated_span_data["end_time"] = refined_end_time
+                            updated_span_data["start_time"] = float(session.performance_notes[refined_start_idx].start_time)
+                            updated_span_data["end_time"] = float(session.performance_notes[refined_end_idx].end_time)
                             updated_span_data["analysis_results"] = analysis_results
                             logger.info(f"DTW alignment complete: indices {refined_start_idx}-{refined_end_idx}")
-                            logger.info(f"Times refined: user input ({new_start_time}, {new_end_time}) -> DTW result ({refined_start_time}, {refined_end_time})")
                         else:
-                            logger.warning("DTW alignment failed, keeping user-entered times without refinement")
+                            logger.warning("DTW alignment failed, keeping original times")
                             updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
                             updated_span_data["end_time"] = new_end_time if new_end_time is not None else old_end_time
-                            # Preserve existing analysis_results since DTW failed
-                            if "analysis_results" in matching_span:
-                                updated_span_data["analysis_results"] = matching_span["analysis_results"]
                     else:
-                        logger.warning("Invalid span or reference not found, keeping user-entered times")
+                        logger.warning("Invalid span or reference not found, keeping original times")
                         updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
                         updated_span_data["end_time"] = new_end_time if new_end_time is not None else old_end_time
-                        # Preserve existing analysis_results 
-                        if "analysis_results" in matching_span:
-                            updated_span_data["analysis_results"] = matching_span["analysis_results"]
                 else:
-                    # Times haven't changed, preserve all existing data including analysis_results
-                    logger.info("Times unchanged, preserving all existing data")
+                    # Times haven't changed, just preserve existing data
                     updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
                     updated_span_data["end_time"] = new_end_time if new_end_time is not None else old_end_time
-                    # matching_span already copied, so analysis_results should already be in updated_span_data
                 
                 # Ensure span_id is preserved
                 ensure_span_id(updated_span_data)
@@ -696,11 +683,9 @@ async def update_session_spans_endpoint(
                 detail="Failed to update session spans",
             )
 
-        # Return the updated spans so frontend can see the refined times and analysis
         return {
             "message": "Session spans updated successfully",
             "session_id": session_id_int,
-            "spans": updated_spans,
         }
 
     except ValueError:
