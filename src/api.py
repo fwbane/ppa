@@ -489,8 +489,170 @@ async def update_session_spans_endpoint(
                 logger.info(f"REQUEST times: start={new_start_time}, end={new_end_time}")
                 logger.info(f"EXISTING times: start={matching_span.get('start_time')}, end={matching_span.get('end_time')}")
                 
-                updated_span_data["start_time"] = new_start_time if new_start_time is not None else matching_span.get("start_time", 0.0)
-                updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span.get("end_time", 0.0)
+                # Check if times have changed - if so, re-run DTW alignment
+                old_start_time = matching_span.get("start_time", 0.0)
+                old_end_time = matching_span.get("end_time", 0.0)
+                times_changed = (
+                    abs(new_start_time - old_start_time) > 0.01 or 
+                    abs(new_end_time - old_end_time) > 0.01
+                )
+                
+                logger.info(f"Time change check: old=({old_start_time}, {old_end_time}), new=({new_start_time}, {new_end_time}), changed={times_changed}")
+                
+                if times_changed:
+                    logger.info("Times changed, re-running DTW alignment")
+                    # Load session and run DTW alignment
+                    session_file_path = existing_session["filename"]
+                    
+                    # Handle relative paths
+                    if not os.path.isabs(session_file_path) and not os.path.exists(session_file_path):
+                        performance_dir_path = os.path.join("data", "performance", os.path.basename(session_file_path))
+                        if os.path.exists(performance_dir_path):
+                            session_file_path = performance_dir_path
+                    
+                    session = Session(
+                        performance_file_path=session_file_path,
+                        session_id=session_id_int,
+                        skip_auto_save=True,
+                    )
+                    
+                    # Find note indices from new times
+                    start_idx = 0
+                    for i, note in enumerate(session.performance_notes):
+                        if note.start_time >= new_start_time:
+                            start_idx = i
+                            break
+                    else:
+                        start_idx = len(session.performance_notes) - 1
+                    
+                    end_idx = len(session.performance_notes) - 1
+                    for i in range(len(session.performance_notes) - 1, -1, -1):
+                        note = session.performance_notes[i]
+                        if note.end_time <= new_end_time:
+                            end_idx = i
+                            break
+                    
+                    # Get reference data and notes
+                    ref_id = updated_span_data.get("ref_id")
+                    reference_library = get_all_references(DB_PATH)
+                    ref_data = next((r for r in reference_library if r["id"] == ref_id), None)
+                    
+                    if ref_data and start_idx < end_idx:
+                        from .load_midi import load_midi_notes
+                        from .session_analysis import refine_match
+                        from .performance import Performance
+                        
+                        reference_notes = load_midi_notes(ref_data["filename"])
+                        
+                        # Run DTW alignment
+                        cost, refined_start_idx, refined_end_idx, path = refine_match(
+                            reference_notes=reference_notes,
+                            performance_notes=session.performance_notes,
+                            start_idx=start_idx,
+                            end_idx=end_idx,
+                        )
+                        
+                        if cost != float('inf') and refined_start_idx != -1 and refined_end_idx != -1:
+                            # Create Performance object to process DTW results
+                            performance = Performance(
+                                ref_id=ref_id,
+                                session_id=session_id_int,
+                                start_idx=refined_start_idx,
+                                end_idx=refined_end_idx,
+                                perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
+                                reference_notes=reference_notes,
+                            )
+                            performance.alignment_score = cost
+                            
+                            # Adjust path to subtract the start_idx from the performance indices
+                            adjusted_path = [
+                                (p[0], p[1] - refined_start_idx if p[1] != -1 else -1)
+                                for p in path
+                            ]
+                            performance.alignment_path = adjusted_path
+                            performance.process_dtw_results()
+                            
+                            # Serialize notes with DTW analysis
+                            performance_notes_serialized = [
+                                {
+                                    "pitch": n.pitch,
+                                    "start_time": float(n.start_time),
+                                    "end_time": float(n.end_time),
+                                    "velocity": n.velocity,
+                                    "match_type": getattr(n, "match_type", "unaligned"),
+                                    "error_category": getattr(n, "error_category", None),
+                                    "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                                    "error_cost": float(getattr(n, "error_cost", 0.0)),
+                                    "ref_note_index": getattr(n, "ref_note_index", -1),
+                                }
+                                for n in performance.performance_notes
+                            ]
+                            
+                            reference_notes_serialized = [
+                                {
+                                    "pitch": n.pitch,
+                                    "start_time": float(n.start_time),
+                                    "end_time": float(n.end_time),
+                                    "velocity": n.velocity,
+                                    "match_type": getattr(n, "match_type", "unaligned"),
+                                    "error_category": getattr(n, "error_category", None),
+                                    "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
+                                    "error_cost": float(getattr(n, "error_cost", 0.0)),
+                                }
+                                for n in performance.reference_notes
+                            ]
+                            
+                            # Update analysis results
+                            analysis_results = {
+                                "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
+                                "avg_tempo_ratio": 1.0,
+                                "matched_count": sum(
+                                    1 for n in performance.reference_notes
+                                    if getattr(n, "match_type", None) == "matched"
+                                ),
+                                "missed_count": sum(
+                                    1 for n in performance.reference_notes
+                                    if getattr(n, "match_type", None) == "missed"
+                                ),
+                                "additional_count": sum(
+                                    1 for n in performance.performance_notes
+                                    if getattr(n, "match_type", None) == "additional"
+                                ),
+                                "notes": performance_notes_serialized,
+                                "reference_notes": reference_notes_serialized,
+                            }
+                            
+                            # Update span with refined alignment
+                            updated_span_data["start_note_index"] = refined_start_idx
+                            updated_span_data["end_note_index"] = refined_end_idx
+                            refined_start_time = float(session.performance_notes[refined_start_idx].start_time)
+                            refined_end_time = float(session.performance_notes[refined_end_idx].end_time)
+                            updated_span_data["start_time"] = refined_start_time
+                            updated_span_data["end_time"] = refined_end_time
+                            updated_span_data["analysis_results"] = analysis_results
+                            logger.info(f"DTW alignment complete: indices {refined_start_idx}-{refined_end_idx}")
+                            logger.info(f"Times refined: user input ({new_start_time}, {new_end_time}) -> DTW result ({refined_start_time}, {refined_end_time})")
+                        else:
+                            logger.warning("DTW alignment failed, keeping user-entered times without refinement")
+                            updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
+                            updated_span_data["end_time"] = new_end_time if new_end_time is not None else old_end_time
+                            # Preserve existing analysis_results since DTW failed
+                            if "analysis_results" in matching_span:
+                                updated_span_data["analysis_results"] = matching_span["analysis_results"]
+                    else:
+                        logger.warning("Invalid span or reference not found, keeping user-entered times")
+                        updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
+                        updated_span_data["end_time"] = new_end_time if new_end_time is not None else old_end_time
+                        # Preserve existing analysis_results 
+                        if "analysis_results" in matching_span:
+                            updated_span_data["analysis_results"] = matching_span["analysis_results"]
+                else:
+                    # Times haven't changed, preserve all existing data including analysis_results
+                    logger.info("Times unchanged, preserving all existing data")
+                    updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
+                    updated_span_data["end_time"] = new_end_time if new_end_time is not None else old_end_time
+                    # matching_span already copied, so analysis_results should already be in updated_span_data
+                
                 # Ensure span_id is preserved
                 ensure_span_id(updated_span_data)
                 updated_spans.append(updated_span_data)
@@ -534,9 +696,11 @@ async def update_session_spans_endpoint(
                 detail="Failed to update session spans",
             )
 
+        # Return the updated spans so frontend can see the refined times and analysis
         return {
             "message": "Session spans updated successfully",
             "session_id": session_id_int,
+            "spans": updated_spans,
         }
 
     except ValueError:
@@ -572,8 +736,6 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
             detail="File must be a MIDI file (.mid or .midi)",
         )
 
-    # Create temporary file for upload
-    temp_file = None
     temp_file_path = None
 
     try:
@@ -583,24 +745,21 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         existing_session_id = existing_session["id"] if existing_session else None
 
         # Save uploaded file to permanent location in data/performance/
-        suffix = Path(file.filename).suffix
         performance_dir = Path("data/performance")
         performance_dir.mkdir(parents=True, exist_ok=True)
         
-        # Create a unique filename if file already exists
-        base_filename = Path(file.filename).stem
+        # Check if file already exists - if so, reuse it instead of saving duplicate
         saved_file_path = performance_dir / file.filename
-        counter = 1
-        while saved_file_path.exists():
-            saved_file_path = performance_dir / f"{base_filename}_{counter}{suffix}"
-            counter += 1
         
-        # Save the file
-        with open(saved_file_path, "wb") as saved_file:
-            shutil.copyfileobj(file.file, saved_file)
+        if saved_file_path.exists():
+            logger.info(f"File already exists at {saved_file_path}, reusing existing file")
+        else:
+            # Save the file only if it doesn't exist
+            with open(saved_file_path, "wb") as saved_file:
+                shutil.copyfileobj(file.file, saved_file)
+            logger.info(f"Uploaded file saved to: {saved_file_path}")
         
         temp_file_path = str(saved_file_path)
-        logger.info(f"Uploaded file saved to: {temp_file_path}")
 
         # Load reference library
         reference_library = get_all_references(DB_PATH)

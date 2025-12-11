@@ -442,14 +442,11 @@ const SessionPage = () => {
       }
 
       setSaveSuccess(true)
-      // DEBUG: Don't reload immediately so we can see console logs
-      console.log('=== SAVE COMPLETED - Check logs above ===')
-      // Clear success message after 10 seconds and reload session data
+      console.log('=== SAVE COMPLETED - Reloading to show updated data ===')
+      // Reload session data immediately to show updated DTW alignment
       setTimeout(() => {
-        setSaveSuccess(false)
-        // Reload session to get updated data with proper IDs
         window.location.reload()
-      }, 10000) // Extended to 10 seconds for debugging
+      }, 1500) // Short delay to show success message
     } catch (error) {
       console.error('Error saving segments:', error)
       setSaveError(error.message || 'Failed to save segments')
