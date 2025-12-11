@@ -923,7 +923,17 @@ async def get_reference_history(reference_id: int):
         historical_data = []
         
         for session_summary in all_sessions:
-            session_id = session_summary["id"]
+            # Frontend-facing IDs are formatted like "sess-123"; convert to int for DB lookups
+            raw_id = session_summary.get("id")
+            if isinstance(raw_id, str) and raw_id.startswith("sess-"):
+                try:
+                    session_id = int(raw_id.replace("sess-", ""))
+                except ValueError:
+                    logger.warning(f"Skipping session with non-numeric id: {raw_id}")
+                    continue
+            else:
+                session_id = int(raw_id)
+
             session_detail = get_session_by_id(session_id, DB_PATH)
             
             if not session_detail or not session_detail.get("spans"):

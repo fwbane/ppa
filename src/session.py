@@ -41,7 +41,12 @@ class Session:
         self.reference_library: List[
             Dict
         ] = []  # Store reference library for later use
-        self.timestamp: str = datetime.now().isoformat()
+        # Prefer MIDI file modified time for session timestamp; fall back to now if unavailable
+        try:
+            mtime = os.path.getmtime(performance_file_path)
+            self.timestamp: str = datetime.fromtimestamp(mtime).isoformat()
+        except Exception:
+            self.timestamp: str = datetime.now().isoformat()
         self.duration: float = 0.0
         self.user_score: float = 0.0
         self.linked_audio_path: str = ""

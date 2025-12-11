@@ -17,9 +17,9 @@ import {
   TextField,
 } from '@mui/material'
 import { DataGrid } from '@mui/x-data-grid'
-import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import AddIcon from '@mui/icons-material/Add'
 import FolderIcon from '@mui/icons-material/Folder'
+import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useQuery } from '@tanstack/react-query'
 
 const fetchRawReferences = async () => {
@@ -355,17 +355,19 @@ const ReferenceLibraryPage = () => {
         renderCell: (params) => {
           const refId = params.row.id
           return (
-            <IconButton
-              size="small"
-              onClick={(e) => {
-                e.stopPropagation()
-                handleTitleClick(refId)
-              }}
-              aria-label="View reference details"
-              color="primary"
-            >
-              <OpenInNewIcon fontSize="small" />
-            </IconButton>
+            <Stack direction="row" spacing={1}>
+              <IconButton
+                size="small"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  handleTitleClick(refId)
+                }}
+                aria-label="View reference details"
+                color="primary"
+              >
+                <VisibilityIcon fontSize="small" />
+              </IconButton>
+            </Stack>
           )
         },
       },
@@ -407,66 +409,69 @@ const ReferenceLibraryPage = () => {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%', maxWidth: 'none' }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ width: '100%' }}>
-        <Typography variant="h5">Reference Library</Typography>
-        <Stack direction="row" spacing={2}>
-          <Button
-            variant="outlined"
-            color="primary"
-            onClick={() => setAddFileDialogOpen(true)}
-            startIcon={<AddIcon />}
-          >
-            Add File
-          </Button>
-          <Button
-            variant="outlined"
-            color="primary"
-            onClick={() => setAddDirectoryDialogOpen(true)}
-            startIcon={<FolderIcon />}
-          >
-            Add Directory
-          </Button>
-        <Button
-          variant="contained"
-          color="primary"
-          onClick={handleSave}
-          disabled={isSaving || Object.keys(editedReferences).length === 0}
-          startIcon={isSaving ? <CircularProgress size={20} /> : null}
-        >
-          {isSaving ? 'Saving...' : 'Save Changes'}
-        </Button>
-        </Stack>
-      </Stack>
-
-      {saveError && (
-        <Alert severity="error" onClose={() => setSaveError(null)}>
-          {saveError}
-        </Alert>
-      )}
-
-      {saveSuccess && (
-        <Alert severity="success" onClose={() => setSaveSuccess(false)}>
-          Changes saved successfully!
-        </Alert>
-      )}
-
-      {(addError || addSuccess) && (
-        <Alert 
-          severity={addSuccess ? 'success' : 'error'} 
-          onClose={() => {
-            setAddError(null)
-            setAddSuccess(false)
-          }}
-        >
-          {addSuccess ? 'Operation completed successfully!' : addError}
-        </Alert>
-      )}
-
       <Paper elevation={3} sx={{ p: 3, width: '100%' }}>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Edit fields directly in the table. Click the icon to view reference details.
-        </Typography>
-        <Box sx={{ height: 600, width: '100%' }}>
+        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+          <Box>
+            <Typography variant="h5">Reference Library</Typography>
+            <Typography variant="body2" color="text.secondary">
+              Edit metadata directly in the table or open a reference to view details.
+            </Typography>
+          </Box>
+          <Stack direction="row" spacing={2}>
+            <Button
+              variant="outlined"
+              color="primary"
+              onClick={() => setAddFileDialogOpen(true)}
+              startIcon={<AddIcon />}
+            >
+              Add File
+            </Button>
+            <Button
+              variant="outlined"
+              color="primary"
+              onClick={() => setAddDirectoryDialogOpen(true)}
+              startIcon={<FolderIcon />}
+            >
+              Add Directory
+            </Button>
+            <Button
+              variant="contained"
+              color="primary"
+              onClick={handleSave}
+              disabled={isSaving || Object.keys(editedReferences).length === 0}
+              startIcon={isSaving ? <CircularProgress size={20} /> : null}
+            >
+              {isSaving ? 'Saving...' : 'Save Changes'}
+            </Button>
+          </Stack>
+        </Stack>
+
+        {saveError && (
+          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setSaveError(null)}>
+            {saveError}
+          </Alert>
+        )}
+
+        {saveSuccess && (
+          <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSaveSuccess(false)}>
+            Changes saved successfully!
+          </Alert>
+        )}
+
+        {(addError || addSuccess) && (
+          <Alert
+            severity={addSuccess ? 'success' : 'error'}
+            sx={{ mb: 2 }}
+            onClose={() => {
+              setAddError(null)
+              setAddSuccess(false)
+            }}
+          >
+            {addSuccess ? 'Operation completed successfully!' : addError}
+          </Alert>
+        )}
+
+        <Box sx={{ height: 500, width: '100%' }}>
           <DataGrid
             rows={rows}
             columns={columns}
