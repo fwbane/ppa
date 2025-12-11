@@ -188,9 +188,9 @@ def calculate_note_dtw(
     # Track min/max performance indices to determine the span
     perf_indices_in_path = []
 
-    while i > 0 or j > 0:
-        if i == 0 and j == 0: break 
-        
+    # For subsequence DTW, only trace back until all reference notes are matched (i > 0)
+    # We don't need to trace back through insertions at the start (when i=0 but j>0)
+    while i > 0:
         # KEY CHANGE: Translate sorted indices back to original indices immediately
         # i-1 is the sorted index for ref, j-1 is the sorted index for perf
         # We handle boundary checks (i-1 >= 0) implicitly by the loop logic

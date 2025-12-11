@@ -169,7 +169,7 @@ The built files will be in `frontend/dist/`.
 - [ ] Span table in database, class in backend code
 - [ ] Replace all span tuples/lists etc. with span objects
 - [ ] Bayesian optimization for best dtw loss values 
-
+- [ ] Add zoom and scroll to piano roll
 
 
 

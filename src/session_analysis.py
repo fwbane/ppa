@@ -71,6 +71,7 @@ def refine_spans_with_silence(
             else:
                 # No silence, expand backward
                 refined_start -= 1
+                expansion_backward += 1
         
         expansion_forward = 0
         # Expand forward: check time gap between current span end and next note
@@ -170,6 +171,7 @@ def refine_match(
         logger.info("Refined cost exceeds threshold, trying again with a smaller span")
         series = [n for n in performance_notes[start_idx:expanded_endidx+1]]
         cost, startidx, endidx, path = calculate_note_dtw(query, series, threshold_value=threshold_value)
+        num_notes = endidx - startidx + 1  # Recalculate num_notes after retry
         if (cost/num_notes) > threshold_value:
             logger.info(f"Refined cost {cost} (normalized cost {cost/num_notes}) exceeds threshold {threshold_value}. Discarding match.")
             return (np.inf, -1, -1, [])    

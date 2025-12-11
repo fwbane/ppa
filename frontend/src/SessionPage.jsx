@@ -24,6 +24,48 @@ import VisibilityIcon from '@mui/icons-material/Visibility'
 import AudioPlayer from './AudioPlayer.jsx'
 import PianoRollChart from './PianoRollChart.jsx'
 
+// Custom input component that only updates parent state on blur/enter
+// This prevents re-sorting and re-rendering on every keystroke
+const EditableTimeCell = ({ value, onChange, rowId, field }) => {
+  const [localValue, setLocalValue] = React.useState(value)
+  const inputRef = React.useRef(null)
+
+  // Sync local value when parent value changes (e.g., after save/reload)
+  React.useEffect(() => {
+    setLocalValue(value)
+  }, [value])
+
+  const commitChange = () => {
+    const numValue = parseFloat(localValue)
+    if (!isNaN(numValue) && numValue !== value) {
+      onChange(rowId, field, numValue)
+    }
+  }
+
+  return (
+    <Input
+      ref={inputRef}
+      type="number"
+      value={localValue}
+      onChange={(e) => setLocalValue(e.target.value)}
+      onBlur={commitChange}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          commitChange()
+          inputRef.current?.blur()
+        }
+      }}
+      inputProps={{
+        step: 0.1,
+        min: 0,
+        style: { textAlign: 'right', width: '100%' },
+      }}
+      sx={{ width: '100%' }}
+    />
+  )
+}
+
 const SessionPage = () => {
   const { sessionId } = useParams()
   const navigate = useNavigate()
@@ -221,21 +263,14 @@ const SessionPage = () => {
         headerName: 'Start Time (s)',
         flex: 1,
         sortable: true,
-        editable: true,
+        editable: false,
         type: 'number',
         renderCell: (params) => (
-          <Input
-            type="number"
+          <EditableTimeCell
             value={params.value}
-            onChange={(e) =>
-              handleSegmentTimeUpdate(params.row.id, 'startTime', e.target.value)
-            }
-            inputProps={{
-              step: 0.1,
-              min: 0,
-              style: { textAlign: 'right', width: '100%' },
-            }}
-            sx={{ width: '100%' }}
+            onChange={handleSegmentTimeUpdate}
+            rowId={params.row.id}
+            field="startTime"
           />
         ),
       },
@@ -244,21 +279,14 @@ const SessionPage = () => {
         headerName: 'End Time (s)',
         flex: 1,
         sortable: true,
-        editable: true,
+        editable: false,
         type: 'number',
         renderCell: (params) => (
-          <Input
-            type="number"
+          <EditableTimeCell
             value={params.value}
-            onChange={(e) =>
-              handleSegmentTimeUpdate(params.row.id, 'endTime', e.target.value)
-            }
-            inputProps={{
-              step: 0.1,
-              min: 0,
-              style: { textAlign: 'right', width: '100%' },
-            }}
-            sx={{ width: '100%' }}
+            onChange={handleSegmentTimeUpdate}
+            rowId={params.row.id}
+            field="endTime"
           />
         ),
       },
@@ -368,54 +396,32 @@ const SessionPage = () => {
 
       // Update segments with the new data from server (to get proper IDs and indices)
       if (updatedSessionData.spans && Array.isArray(updatedSessionData.spans)) {
-        // Map our current segments to the updated spans by matching ref_id and time
-        const updatedSegments = segments.map((seg) => {
-          // For new spans, find the matching span in the updated session data
-          if (seg.id.startsWith('new-')) {
-            const matchingSpan = updatedSessionData.spans.find(
-              (span) =>
-                span.ref_id === seg.ref_id &&
-                Math.abs(span.start_time - seg.startTime) < 0.1 &&
-                Math.abs(span.end_time - seg.endTime) < 0.1
-            )
-            if (matchingSpan) {
-              return {
-                id: `existing-${updatedSessionData.spans.indexOf(matchingSpan)}`,
-                title: matchingSpan.ref_title || `Reference ${matchingSpan.ref_id}`,
-                start_time: seg.startTime, // Use user's edited time
-                end_time: seg.endTime, // Use user's edited time
-                ref_id: matchingSpan.ref_id,
-                start_note_index: matchingSpan.start_note_index,
-                end_note_index: matchingSpan.end_note_index,
-                span_id: matchingSpan.span_id, // Preserve span_id
-              }
-            }
+        // Build a map of user's edited times by span_id for existing segments
+        const editedTimesMap = new Map()
+        for (const seg of existingSpans) {
+          if (seg.span_id) {
+            editedTimesMap.set(seg.span_id, {
+              startTime: seg.startTime,
+              endTime: seg.endTime,
+            })
           }
-          // For existing spans, find the matching span and update times
-          const matchingSpan = updatedSessionData.spans.find(
-            (span) =>
-              span.ref_id === seg.ref_id &&
-              span.start_note_index === seg.start_note_index
-          )
-          if (matchingSpan) {
-            return {
-              ...seg,
-              start_time: seg.startTime, // Use user's edited time
-              end_time: seg.endTime, // Use user's edited time
-              span_id: matchingSpan.span_id || seg.span_id, // Preserve span_id
-            }
-          }
-          return seg
-        }).filter((seg) => seg !== null)
+        }
 
-        // Now update all spans with the edited times
-        const spansToUpdate = updatedSegments.map((seg) => ({
-          span_id: seg.span_id, // Include span_id for reliable matching
-          ref_id: seg.ref_id,
-          start_note_index: seg.start_note_index,
-          start_time: seg.startTime,
-          end_time: seg.endTime,
-        }))
+        // Build spansToUpdate from SERVER data (to include ALL spans, including new ones)
+        // but apply user's edited times for existing spans that were modified
+        const spansToUpdate = updatedSessionData.spans.map((serverSpan) => {
+          // Check if user edited this span's times
+          const editedTimes = editedTimesMap.get(serverSpan.span_id)
+          
+          return {
+            span_id: serverSpan.span_id,
+            ref_id: serverSpan.ref_id,
+            start_note_index: serverSpan.start_note_index,
+            // Use user's edited times if available, otherwise use server times
+            start_time: editedTimes ? editedTimes.startTime : serverSpan.start_time,
+            end_time: editedTimes ? editedTimes.endTime : serverSpan.end_time,
+          }
+        })
 
         // DEBUG: Log what we're about to send
         console.log('=== SPANS TO UPDATE (sending to backend) ===')
