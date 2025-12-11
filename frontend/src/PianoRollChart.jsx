@@ -1,187 +1,181 @@
 import * as React from 'react'
-import {
-  ScatterChart,
-  Scatter,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-} from 'recharts'
+import Plot from 'react-plotly.js'
 
 /**
- * PianoRollChart
+ * Interactive piano roll using Plotly.
  *
  * Props:
  * - notes: Array<{
- *     time_start: number;        // seconds or beats
- *     time_end?: number;          // optional end time for domain calculation
- *     pitch: number;             // MIDI note number
- *     status: 'correct' | 'extra' | 'missed';
- *     error_category?:           // for correct notes only
- *       | 'very_late'
- *       | 'late_3'
- *       | 'late_1'
- *       | 'very_early'
- *       | 'early_3'
- *       | 'early_1';
+ *     time_start: number
+ *     time_end?: number
+ *     pitch: number
+ *     status?: 'correct' | 'extra' | 'missed'
+ *     error_category?: 'very_late' | 'late_3' | 'late_1' | 'neutral' | 'early_1' | 'early_3' | 'very_early'
  *   }>
- * - currentTime: number (default: 0) // X-coordinate for the vertical reference line
+ * - currentTime: number // X-coordinate for the vertical reference line
+ * - height: number // optional height in px (default 320)
  */
-const PianoRollChart = ({ notes, currentTime = 0 }) => {
-  // Calculate X-axis domain from notes (first note start_time to last note end_time + margin)
-  const xAxisDomain = React.useMemo(() => {
-    if (!notes || notes.length === 0) {
-      return ['dataMin', 'dataMax']
-    }
-
-    // Find minimum start_time (first note)
-    const minStartTime = Math.min(...notes.map(n => n.time_start || 0))
-    
-    // Find maximum end_time (last note end), or fallback to max start_time if end_time not available
-    const maxEndTime = Math.max(
-      ...notes.map(n => (n.time_end !== undefined ? n.time_end : n.time_start || 0))
-    )
-
-    // Add a small margin (5% of the total duration, with a minimum of 0.5 seconds)
-    const duration = maxEndTime - minStartTime
-    const margin = Math.max(duration * 0.05, 0.5)
-
-    return [minStartTime - margin, maxEndTime + margin]
-  }, [notes])
-
-  // Map incoming notes to the data format Recharts expects
-  const data = React.useMemo(
-    () =>
-      (notes || []).map((n, index) => ({
-        id: index,
-        x: n.time_start,
-        y: n.pitch,
-        status: n.status || 'correct',
-        error_category: n.error_category || null,
-      })),
-    [notes],
+const PianoRollChart = ({ notes, currentTime = 0, height = 320 }) => {
+  const COLOR_MAP = React.useMemo(
+    () => ({
+      // Gradient: early (blue) -> neutral (black) -> late (red)
+      very_early: '#003f5c',
+      early_3: '#2f4b7c',
+      early_1: '#665191',
+      neutral: '#000000',
+      late_1: '#a05195',
+      late_3: '#d45087',
+      very_late: '#f95d6a',
+      missed: '#7f7f7f',
+      additional: '#ffa600',
+      unaligned: '#c0c0c0',
+    }),
+    [],
   )
 
-  // MIDI note number -> note name (e.g., 60 -> C4)
-  const midiToNoteName = (midi) => {
+  const midiToNoteName = React.useCallback((midi) => {
     if (typeof midi !== 'number' || Number.isNaN(midi)) return ''
     const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
     const noteIndex = ((midi % 12) + 12) % 12
     const octave = Math.floor(midi / 12) - 1
     return `${names[noteIndex]}${octave}`
-  }
+  }, [])
 
-  // Color mapping based on status + error_category
-  const getColor = (status, errorCategory) => {
-    if (status === 'extra') {
-      return '#ff9800' // Orange
-    }
-    if (status === 'missed') {
-      return '#b0b0b0' // Gray (or #9e9e9e or #808080?)
+  const domain = React.useMemo(() => {
+    if (!notes || notes.length === 0) {
+      return { xMin: 0, xMax: 1, yMin: 48, yMax: 72 }
     }
 
-    // status === 'correct' (or default)
-    switch (errorCategory) {
-      case 'very_late':
-        return '#8B0000' // dark red
-      case 'late_3':
-        return '#FF0000' // red
-      case 'late_1':
-        return '#FF9999' // slightly red
-      case 'very_early':
-        return '#00008B' // dark blue
-      case 'early_3':
-        return '#0000FF' // blue
-      case 'early_1':
-        return '#9999FF' // slightly blue
-      default:
-        return '#000000' // default correct: black
+    const xStarts = notes.map((n) => n.time_start ?? 0)
+    const xEnds = notes.map((n) => (n.time_end !== undefined ? n.time_end : n.time_start ?? 0))
+    const pitches = notes.map((n) => n.pitch ?? 0)
+
+    const minStart = Math.min(...xStarts)
+    const maxEnd = Math.max(...xEnds)
+    const duration = Math.max(maxEnd - minStart, 0.01)
+    const margin = Math.max(duration * 0.05, 0.5)
+
+    const minPitch = Math.max(0, Math.min(...pitches) - 2)
+    const maxPitch = Math.min(127, Math.max(...pitches) + 2)
+
+    return {
+      xMin: minStart - margin,
+      xMax: maxEnd + margin,
+      yMin: minPitch,
+      yMax: maxPitch,
     }
-  }
+  }, [notes])
+
+  const traces = React.useMemo(() => {
+    if (!notes || notes.length === 0) return []
+
+    const buckets = new Map()
+    notes.forEach((note, idx) => {
+      const status = note.status || 'correct'
+      const category =
+        status === 'extra'
+          ? 'additional'
+          : status === 'missed'
+            ? 'missed'
+            : note.error_category || 'neutral'
+
+      if (!buckets.has(category)) {
+        buckets.set(category, {
+          x: [],
+          y: [],
+          text: [],
+          customdata: [],
+        })
+      }
+
+      const bucket = buckets.get(category)
+      bucket.x.push(note.time_start ?? 0)
+      bucket.y.push(note.pitch ?? 0)
+      bucket.text.push(midiToNoteName(note.pitch))
+      bucket.customdata.push({
+        status,
+        error: note.error_category || 'neutral',
+        timeEnd: note.time_end ?? null,
+      })
+    })
+
+    return Array.from(buckets.entries()).map(([category, bucket]) => ({
+      type: 'scattergl',
+      mode: 'markers',
+      x: bucket.x,
+      y: bucket.y,
+      customdata: bucket.customdata,
+      text: bucket.text,
+      name: category.replace('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+      marker: {
+        size: 8,
+        color: COLOR_MAP[category] || COLOR_MAP.unaligned,
+        line: { width: 1, color: 'rgba(0,0,0,0.25)' },
+      },
+      hovertemplate:
+        'Time: %{x:.2f}s<br>' +
+        'Pitch: %{text}<br>' +
+        'Status: %{customdata.status}<br>' +
+        'Error: %{customdata.error}<extra></extra>',
+    }))
+  }, [COLOR_MAP, midiToNoteName, notes])
+
+  const verticalLine = Number.isFinite(currentTime)
+    ? [
+        {
+          type: 'line',
+          x0: currentTime,
+          x1: currentTime,
+          y0: domain.yMin,
+          y1: domain.yMax,
+          line: { color: '#ff4136', width: 2, dash: 'dash' },
+        },
+      ]
+    : []
+
+  const pitchTicks = React.useMemo(() => {
+    const ticks = []
+    const start = Math.max(0, Math.floor(domain.yMin / 12) * 12)
+    const end = Math.min(127, Math.ceil(domain.yMax / 12) * 12)
+    for (let p = start; p <= end; p += 12) {
+      ticks.push(p)
+    }
+    return ticks
+  }, [domain.yMax, domain.yMin])
 
   return (
-    <ResponsiveContainer width="100%" height={300}>
-      <ScatterChart
-        margin={{
-          top: 20,
-          right: 20,
-          bottom: 20,
-          left: 20,
-        }}
-      >
-        <CartesianGrid strokeDasharray="3 3" />
-        <XAxis
-          type="number"
-          dataKey="x"
-          name="Time"
-          unit="s"
-          tick={{ fontSize: 12 }}
-          domain={xAxisDomain}
-        />
-        <YAxis
-          type="number"
-          dataKey="y"
-          name="Pitch"
-          tick={{ fontSize: 12 }}
-          domain={['dataMin - 1', 'dataMax + 1']}
-          tickFormatter={midiToNoteName}
-        />
-        <ReferenceLine
-          x={currentTime}
-          stroke="#ff0000"
-          strokeWidth={2}
-          strokeDasharray="5 5"
-        />
-        <Tooltip
-          cursor={{ strokeDasharray: '3 3' }}
-          content={({ active, payload }) => {
-            if (!active || !payload || payload.length === 0) {
-              return null
-            }
-            
-            const data = payload[0].payload
-            const timeValue = data.x
-            const pitchValue = data.y
-            const errorCategory = data.error_category
-            
-            return (
-              <div
-                style={{
-                  backgroundColor: 'white',
-                  border: '1px solid #ccc',
-                  borderRadius: '4px',
-                  padding: '8px',
-                  boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-                }}
-              >
-                <p style={{ margin: '4px 0' }}>
-                  <strong>Time:</strong> {timeValue?.toFixed(2)}s
-                </p>
-                <p style={{ margin: '4px 0' }}>
-                  <strong>Pitch:</strong> {midiToNoteName(pitchValue)}
-                </p>
-                <p style={{ margin: '4px 0' }}>
-                  <strong>Error Category:</strong> {errorCategory || 'N/A'}
-                </p>
-              </div>
-            )
-          }}
-        />
-        <Scatter
-          name="Notes"
-          data={data}
-          fillOpacity={0.9}
-          shape={(props) => {
-            const { cx, cy, payload } = props
-            const color = getColor(payload.status, payload.error_category)
-            // Simple circular "note head"; swap to <rect> if you prefer rectangles
-            return <circle cx={cx} cy={cy} r={4} fill={color} />
-          }}
-        />
-      </ScatterChart>
-    </ResponsiveContainer>
+    <Plot
+      data={traces}
+      layout={{
+        height,
+        margin: { l: 60, r: 20, t: 20, b: 60 },
+        xaxis: {
+          title: 'Time (s)',
+          range: [domain.xMin, domain.xMax],
+          zeroline: false,
+        },
+        yaxis: {
+          title: 'MIDI Pitch',
+          range: [domain.yMin, domain.yMax],
+          tickmode: 'linear',
+          dtick: 12,
+          tickvals: pitchTicks,
+          ticktext: pitchTicks.map(midiToNoteName),
+        },
+        shapes: verticalLine,
+        hovermode: 'closest',
+        legend: { orientation: 'h', y: -0.2 },
+        paper_bgcolor: '#ffffff',
+        plot_bgcolor: '#ffffff',
+      }}
+      config={{
+        displaylogo: false,
+        responsive: true,
+        modeBarButtonsToRemove: ['select2d', 'lasso2d'],
+      }}
+      style={{ width: '100%', height: '100%' }}
+      useResizeHandler
+    />
   )
 }
 

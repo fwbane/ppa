@@ -13,11 +13,13 @@ from .session_manager import get_session_by_id
 
 
 try:
-    import matplotlib.pyplot as plt
+    import plotly.graph_objects as go
+    from plotly.colors import qualitative
+    from plotly.subplots import make_subplots
 
-    MATPLOTLIB_AVAILABLE = True
+    PLOTLY_AVAILABLE = True
 except ImportError:
-    MATPLOTLIB_AVAILABLE = False
+    PLOTLY_AVAILABLE = False
 
 logger = get_logger(__name__)
 
@@ -405,10 +407,11 @@ class Performance:
         save_path: Optional[str] = None,
     ) -> None:
         """
-        Visualize the analyzed performance using matplotlib (pianoroll-style).
+        Visualize the analyzed performance using Plotly (interactive piano-roll).
 
         Shows the reference and performance tracks side by side, with performance notes
-        colored based on their error_category (or 'additional' status).
+        colored based on their error_category (or 'additional' status). Plotly provides
+        built-in zoom/pan for closer inspection.
 
         Args:
             figsize: Figure size as (width, height) in inches
@@ -416,224 +419,154 @@ class Performance:
             save_path: Optional path to save the figure. If None, displays interactively.
 
         Raises:
-            ImportError: If matplotlib is not installed
+            ImportError: If plotly is not installed
         """
-        if not MATPLOTLIB_AVAILABLE:
+        if not PLOTLY_AVAILABLE:
             raise ImportError(
-                "matplotlib is required for visualization. "
-                "Install with: pip install matplotlib"
+                "plotly is required for visualization. "
+                "Install with: pip install plotly"
             )
 
-        # Color mapping for error categories
+        # Color mapping for error categories (colorblind-friendly)
+        palette = qualitative.Safe
         error_colors = {
-            "very_early": "#00008B",  # Dark blue
-            "early_3": "#0000FF",  # Blue
-            "early_1": "#9999FF",  # Light blue
-            "neutral": "#00FF00",  # Green
-            "late_1": "#FF9999",  # Light red
-            "late_3": "#FF0000",  # Red
-            "very_late": "#8B0000",  # Dark red
-            "missed": "#808080",  # Gray
-            "additional": "#FF9800",  # Orange
-            "unaligned": "#CCCCCC",  # Light gray
+            "very_early": palette[0],   # navy
+            "early_3": palette[1],      # blue
+            "early_1": palette[2],      # teal
+            "neutral": palette[3],      # green
+            "late_1": palette[5],       # orange
+            "late_3": palette[6],       # red
+            "very_late": palette[7],    # dark red
+            "missed": "#7f7f7f",        # gray
+            "additional": palette[4],   # gold
+            "unaligned": "#c0c0c0",     # light gray
         }
 
-        # Find the time range
+        # Early exit if nothing to draw
         all_notes = self.reference_notes + self.performance_notes
         if not all_notes:
             logger.warning("No notes to visualize")
             return
 
-        # Align times: subtract the first performance note's start_time from all performance notes
-        perf_time_offset = 0.0
-        if self.performance_notes:
-            perf_time_offset = self.performance_notes[0].start_time
+        # Align times: subtract starting offsets for cleaner display
+        perf_time_offset = self.performance_notes[0].start_time if self.performance_notes else 0.0
+        ref_time_offset = self.reference_notes[0].start_time if self.reference_notes else 0.0
 
-        # Also align reference to start at 0 for proper comparison
-        ref_time_offset = 0.0
-        if self.reference_notes:
-            ref_time_offset = self.reference_notes[0].start_time
-
-        # Calculate aligned times
         aligned_ref_times = [
-            (
-                note.start_time - ref_time_offset,
-                note.end_time - ref_time_offset,
-            )
+            (note.start_time - ref_time_offset, note.end_time - ref_time_offset)
             for note in self.reference_notes
         ]
         aligned_perf_times = [
-            (
-                note.start_time - perf_time_offset,
-                note.end_time - perf_time_offset,
-            )
+            (note.start_time - perf_time_offset, note.end_time - perf_time_offset)
             for note in self.performance_notes
         ]
 
-        # Find the maximum time after alignment
+        # Determine ranges
         max_time = 0.0
         if aligned_ref_times:
-            max_time = max(
-                max_time, max(end_time for _, end_time in aligned_ref_times)
-            )
+            max_time = max(max_time, max(end for _, end in aligned_ref_times))
         if aligned_perf_times:
-            max_time = max(
-                max_time, max(end_time for _, end_time in aligned_perf_times)
+            max_time = max(max_time, max(end for _, end in aligned_perf_times))
+
+        min_pitch = max(0, min(note.pitch for note in all_notes) - 5)
+        max_pitch = min(127, max(note.pitch for note in all_notes) + 5)
+
+        # Use resolution to suggest sensible x-axis tick spacing (defaults to ~0.5s)
+        ticks_per_second = resolution * 2  # assuming 120 BPM (2 beats per second)
+        seconds_per_tick = 1.0 / ticks_per_second if ticks_per_second else 0.0
+        suggested_dtick = max(seconds_per_tick * resolution, 0.1)
+
+        # Helper to build polyline data per trace (None separates segments)
+        def _segmentize(notes: List[Note], aligned_times: List[Tuple[float, float]]):
+            xs, ys = [], []
+            for note, (start, end) in zip(notes, aligned_times):
+                xs.extend([start, end, None])
+                ys.extend([note.pitch, note.pitch, None])
+            return xs, ys
+
+        # Reference trace (single color)
+        ref_x, ref_y = _segmentize(self.reference_notes, aligned_ref_times)
+
+        # Performance traces grouped by error category for a clearer legend
+        category_traces: Dict[str, Dict[str, List[float]]] = defaultdict(
+            lambda: {"x": [], "y": []}
+        )
+        for note, (start, end) in zip(self.performance_notes, aligned_perf_times):
+            category = (
+                "additional"
+                if note.match_type == "additional"
+                else (note.error_category or "unaligned")
+            )
+            category_traces[category]["x"].extend([start, end, None])
+            category_traces[category]["y"].extend([note.pitch, note.pitch, None])
+
+        # Build figure with two stacked plots
+        fig = make_subplots(
+            rows=2,
+            cols=1,
+            shared_xaxes=True,
+            subplot_titles=("Reference Score", "Performance (Colored by Error Category)"),
+        )
+
+        fig.add_trace(
+            go.Scattergl(
+                x=ref_x,
+                y=ref_y,
+                mode="lines",
+                line=dict(color="#555555", width=6),
+                name="Reference",
+                hoverinfo="x+y",
+            ),
+            row=1,
+            col=1,
+        )
+
+        # Add one trace per category for performance notes
+        for cat, data in category_traces.items():
+            fig.add_trace(
+                go.Scattergl(
+                    x=data["x"],
+                    y=data["y"],
+                    mode="lines",
+                    line=dict(color=error_colors.get(cat, "#c0c0c0"), width=6),
+                    name=cat.replace("_", " ").title(),
+                    hoverinfo="x+y",
+                ),
+                row=2,
+                col=1,
             )
 
-        min_pitch = min(note.pitch for note in all_notes)
-        max_pitch = max(note.pitch for note in all_notes)
-
-        # Expand pitch range slightly for better visualization
-        min_pitch = max(0, min_pitch - 5)
-        max_pitch = min(127, max_pitch + 5)
-        num_pitches = max_pitch - min_pitch + 1
-
-        # Convert time to ticks
-        ticks_per_second = (
-            resolution * 2
-        )  # Assuming 120 BPM (2 beats per second)
-        total_ticks = int(max_time * ticks_per_second) + 1
-
-        # Create pianoroll arrays (time x pitch)
-        ref_pianoroll = np.zeros((total_ticks, 128), dtype=np.uint8)
-        perf_pianoroll = np.zeros((total_ticks, 128), dtype=np.uint8)
-        perf_colors = np.zeros(
-            (total_ticks, 128, 3), dtype=np.float32
-        )  # RGB colors
-
-        # Fill reference pianoroll (gray) with aligned times
-        for note, (aligned_start, aligned_end) in zip(
-            self.reference_notes, aligned_ref_times
-        ):
-            start_tick = int(aligned_start * ticks_per_second)
-            end_tick = int(aligned_end * ticks_per_second)
-            # Ensure ticks are within bounds
-            start_tick = max(0, min(start_tick, total_ticks - 1))
-            end_tick = max(start_tick + 1, min(end_tick, total_ticks))
-            ref_pianoroll[start_tick:end_tick, note.pitch] = 100
-
-        # Fill performance pianoroll with colors based on error_category (aligned times)
-        for note, (aligned_start, aligned_end) in zip(
-            self.performance_notes, aligned_perf_times
-        ):
-            start_tick = int(aligned_start * ticks_per_second)
-            end_tick = int(aligned_end * ticks_per_second)
-            # Ensure ticks are within bounds
-            start_tick = max(0, min(start_tick, total_ticks - 1))
-            end_tick = max(start_tick + 1, min(end_tick, total_ticks))
-
-            # Determine color
-            if note.match_type == "additional":
-                color_name = "additional"
-            else:
-                color_name = note.error_category or "unaligned"
-
-            color_hex = error_colors.get(color_name, "#CCCCCC")
-            # Convert hex to RGB (0-1 range)
-            color_rgb = tuple(
-                int(color_hex[i : i + 2], 16) / 255.0 for i in (1, 3, 5)
-            )
-
-            # Fill the note region
-            perf_pianoroll[start_tick:end_tick, note.pitch] = 100
-            perf_colors[start_tick:end_tick, note.pitch] = color_rgb
-
-        # Create figure with two subplots
-        fig, (ax1, ax2) = plt.subplots(
-            2, 1, figsize=figsize, sharex=True, sharey=True
+        # Layout and axes
+        fig.update_layout(
+            height=600,
+            width=figsize[0] * 60,  # approximate inches->pixels
+            title="Performance Analysis",
+            template="plotly_white",
+            legend_title_text="Legend",
+            hovermode="closest",
+            margin=dict(t=80, b=40, l=60, r=30),
         )
 
-        # Plot reference (grayscale)
-        ref_display = ref_pianoroll[:, min_pitch : max_pitch + 1].T
-        ax1.imshow(
-            ref_display,
-            aspect="auto",
-            origin="lower",
-            cmap="gray_r",
-            interpolation="nearest",
-            vmin=0,
-            vmax=100,
-        )
-        ax1.set_title("Reference Score", fontsize=14, fontweight="bold")
-        ax1.set_ylabel("MIDI Pitch", fontsize=12)
-        ax1.set_yticks(range(0, num_pitches, 12))
-        ax1.set_yticklabels([min_pitch + i for i in range(0, num_pitches, 12)])
+        fig.update_xaxes(title_text="Time (seconds)", row=2, col=1, range=[0, max_time * 1.05])
+        fig.update_yaxes(title_text="MIDI Pitch", range=[min_pitch, max_pitch], row=1, col=1)
+        fig.update_yaxes(title_text="MIDI Pitch", range=[min_pitch, max_pitch], row=2, col=1)
+        fig.update_xaxes(dtick=suggested_dtick, row=1, col=1)
+        fig.update_xaxes(dtick=suggested_dtick, row=2, col=1)
 
-        # Plot performance (colored)
-        perf_display = perf_pianoroll[:, min_pitch : max_pitch + 1].T
-        perf_colors_display = perf_colors[
-            :, min_pitch : max_pitch + 1, :
-        ].transpose(1, 0, 2)
-
-        # Create a colored image by blending the pianoroll with colors
-        perf_colored = np.zeros((num_pitches, total_ticks, 3))
-        for i in range(num_pitches):
-            for j in range(total_ticks):
-                if perf_display[i, j] > 0:
-                    perf_colored[i, j] = perf_colors_display[i, j]
-                else:
-                    perf_colored[i, j] = [1.0, 1.0, 1.0]  # White background
-
-        ax2.imshow(
-            perf_colored,
-            aspect="auto",
-            origin="lower",
-            interpolation="nearest",
-        )
-        ax2.set_title(
-            "Performance (Colored by Error Category)",
-            fontsize=14,
-            fontweight="bold",
-        )
-        ax2.set_xlabel("Time (ticks)", fontsize=12)
-        ax2.set_ylabel("MIDI Pitch", fontsize=12)
-        ax2.set_yticks(range(0, num_pitches, 12))
-        ax2.set_yticklabels([min_pitch + i for i in range(0, num_pitches, 12)])
-
-        # Convert x-axis from ticks to seconds
-        tick_positions = ax2.get_xticks()
-        time_labels = [
-            f"{tick / ticks_per_second:.1f}" for tick in tick_positions
-        ]
-        ax2.set_xticklabels(time_labels)
-        ax1.set_xlabel("Time (seconds)", fontsize=12)
-
-        # Add legend
-        from matplotlib.patches import Patch
-
-        legend_elements = [
-            Patch(facecolor=error_colors["very_early"], label="Very Early"),
-            Patch(facecolor=error_colors["early_3"], label="Early (3)"),
-            Patch(facecolor=error_colors["early_1"], label="Early (1)"),
-            Patch(facecolor=error_colors["neutral"], label="Neutral"),
-            Patch(facecolor=error_colors["late_1"], label="Late (1)"),
-            Patch(facecolor=error_colors["late_3"], label="Late (3)"),
-            Patch(facecolor=error_colors["very_late"], label="Very Late"),
-            Patch(facecolor=error_colors["additional"], label="Additional"),
-            Patch(facecolor=error_colors["missed"], label="Missed"),
-        ]
-        fig.legend(
-            handles=legend_elements, loc="upper right", ncol=3, fontsize=10
-        )
-
-        plt.tight_layout()
-
+        # Save or display
         if save_path:
-            # Determine format from file extension, default to PNG
             file_ext = Path(save_path).suffix.lower()
-            format_map = {
-                ".svg": "svg",
-                ".png": "png",
-                ".pdf": "pdf",
-                ".jpg": "jpeg",
-                ".jpeg": "jpeg",
-            }
-            file_format = format_map.get(file_ext, "png")
-            plt.savefig(
-                save_path, dpi=150, bbox_inches="tight", format=file_format
-            )
-            logger.info("Visualization saved to %s", save_path)
-            plt.close()
+            if file_ext in {".html", ".htm", ""}:
+                fig.write_html(save_path or "performance.html", include_plotlyjs="cdn")
+                logger.info("Interactive visualization saved to %s", save_path)
+            else:
+                try:
+                    fig.write_image(save_path)
+                    logger.info("Visualization saved to %s", save_path)
+                except Exception as exc:  # kaleido might be missing
+                    raise RuntimeError(
+                        f"Unable to save image to {save_path}. "
+                        "Install kaleido (pip install -U kaleido) for static exports."
+                    ) from exc
         else:
-            plt.show()
+            fig.show()
