@@ -907,7 +907,7 @@ async def get_reference_history(reference_id: int):
                 continue
             
             # Find spans matching this reference
-            for span in session_detail["spans"]:
+            for span_index, span in enumerate(session_detail["spans"]):
                 if span.get("ref_id") == reference_id:
                     dtw_cost = span.get("analysis_results", {}).get("dtw_cost", 0)
                     
@@ -925,6 +925,7 @@ async def get_reference_history(reference_id: int):
                     
                     historical_data.append({
                         "span_id": span_id,
+                        "span_index": span_index,
                         "date": date,
                         "alignment_score": round(alignment_score, 1),
                         "session_id": session_id,

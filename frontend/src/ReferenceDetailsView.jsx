@@ -1,6 +1,8 @@
 import * as React from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { Box, Paper, Typography, Button, Stack, CircularProgress, Alert } from '@mui/material'
+import { Box, Paper, Typography, Button, Stack, CircularProgress, Alert, IconButton } from '@mui/material'
+import { DataGrid } from '@mui/x-data-grid'
+import LaunchIcon from '@mui/icons-material/Launch'
 import HistoricalLineChart from './HistoricalLineChart.jsx'
 import PianoRollChart from './PianoRollChart.jsx'
 
@@ -76,6 +78,65 @@ const ReferenceDetailsView = () => {
     fetchData()
   }, [referenceId])
 
+  const historyRows = React.useMemo(
+    () =>
+      historicalData.map((entry) => ({
+        id: entry.span_id || `${entry.session_id}-${entry.span_index}`,
+        ...entry,
+      })),
+    [historicalData],
+  )
+
+  const formatNumber = React.useCallback((value, decimals = 1) => {
+    if (!Number.isFinite(value)) {
+      return 'N/A'
+    }
+    return Number(value).toFixed(decimals)
+  }, [])
+
+  const historyColumns = React.useMemo(
+    () => [
+      {
+        field: 'date',
+        headerName: 'Date',
+        flex: 1,
+      },
+      {
+        field: 'alignment_score',
+        headerName: 'Alignment Score',
+        flex: 1,
+        valueFormatter: (params) => formatNumber(params?.value, 1),
+      },
+      {
+        field: 'dtw_cost',
+        headerName: 'DTW Cost',
+        flex: 1,
+        valueFormatter: (params) => formatNumber(params?.value, 2),
+      },
+      {
+        field: 'actions',
+        headerName: 'Actions',
+        flex: 0.5,
+        sortable: false,
+        renderCell: (params) => (
+          <IconButton
+            size="small"
+            color="primary"
+            aria-label="View performance"
+            onClick={() =>
+              navigate(
+                `/sessions/${params.row.session_id}/performances/${params.row.span_index}`,
+              )
+            }
+          >
+            <LaunchIcon fontSize="small" />
+          </IconButton>
+        ),
+      },
+    ],
+    [navigate],
+  )
+
   if (isLoading) {
     return (
       <Box
@@ -145,6 +206,37 @@ const ReferenceDetailsView = () => {
           <Typography variant="body2" color="text.secondary">
             No historical data available.
           </Typography>
+        )}
+      </Paper>
+
+      {/* Historical data table */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Typography variant="h6" gutterBottom>
+          Historical Practice Details
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          View alignment scores, DTW costs, and jump directly to each session.
+        </Typography>
+        {historyRows.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">
+            No historical spans available.
+          </Typography>
+        ) : (
+          <Box sx={{ height: 420, width: '100%' }}>
+            <DataGrid
+              rows={historyRows}
+              columns={historyColumns}
+              disableRowSelectionOnClick
+              sortingOrder={['asc', 'desc']}
+              initialState={{
+                sorting: {
+                  sortModel: [{ field: 'date', sort: 'asc' }],
+                },
+              }}
+              pageSize={5}
+              rowsPerPageOptions={[5, 10]}
+            />
+          </Box>
         )}
       </Paper>
 
