@@ -69,6 +69,7 @@ const EditableTimeCell = ({ value, onChange, rowId, field }) => {
 const SessionPage = () => {
   const { sessionId } = useParams()
   const navigate = useNavigate()
+  const numericSessionId = Number(sessionId)
 
   const [currentTime, setCurrentTime] = React.useState(0)
   const [audioUrl, setAudioUrl] = React.useState(null)
@@ -135,15 +136,13 @@ const SessionPage = () => {
   // Fetch session data
   React.useEffect(() => {
     const fetchSession = async () => {
-      if (!sessionId) {
+      if (!sessionId || Number.isNaN(numericSessionId)) {
         navigate('/')
         return
       }
 
       try {
-        // Extract numeric ID if it's in 'sess-{id}' format
-        const numericId = sessionId.replace('sess-', '')
-        const response = await fetch(`/api/v1/sessions/${numericId}`)
+        const response = await fetch(`/api/v1/sessions/${numericSessionId}`)
 
         if (!response.ok) {
           throw new Error(`Failed to fetch session: ${response.statusText}`)
@@ -302,7 +301,7 @@ const SessionPage = () => {
               size="small"
               onClick={(e) => {
                 e.stopPropagation()
-                const numericId = sessionId.replace('sess-', '')
+                const numericId = numericSessionId
                 // Use span_index if available, otherwise try to find it from the segment
                 let performanceId = params.row.span_index
                 if (performanceId === undefined) {
@@ -332,7 +331,7 @@ const SessionPage = () => {
         ),
       },
     ],
-    [handleSegmentTimeUpdate],
+    [handleSegmentTimeUpdate, numericSessionId],
   )
 
   const handleTimeUpdate = React.useCallback((time) => {
@@ -358,8 +357,7 @@ const SessionPage = () => {
         span_id: s.span_id
       })))
       
-      // Extract numeric ID if it's in 'sess-{id}' format
-      const numericId = sessionId.replace('sess-', '')
+      const numericId = numericSessionId
       
       // Separate existing spans (to update) and new spans (to create with alignment)
       const existingSpans = segments.filter((seg) => !seg.id.startsWith('new-'))

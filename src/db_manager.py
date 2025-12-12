@@ -639,7 +639,7 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
 
             # Format for frontend
             session_info = {
-                "id": f"sess-{session_data['id']}",  # Frontend expects string IDs like 'sess-101'
+                "id": session_data["id"],
                 "title": title,
                 "date": session_data["timestamp"].split("T")[0]
                 if "T" in session_data["timestamp"]

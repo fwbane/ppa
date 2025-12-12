@@ -49,7 +49,7 @@ const HomePage = () => {
       }
 
       const data = await response.json()
-      const sessionId = data.session_id || data.id?.replace('sess-', '')
+      const sessionId = data.session_id ?? data.id
 
       if (!sessionId) {
         throw new Error('No session ID returned from server')
@@ -80,10 +80,8 @@ const HomePage = () => {
   } = useReferences()
 
   const handlePreviousPracticeClick = (row) => {
-    if (row?.id) {
-      // Extract numeric ID from 'sess-{id}' format
-      const sessionId = row.id.replace('sess-', '')
-      navigate(`/sessions/${sessionId}`)
+    if (row?.id !== undefined && row?.id !== null) {
+      navigate(`/sessions/${row.id}`)
     }
   }
 

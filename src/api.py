@@ -128,7 +128,7 @@ async def get_sessions():
 
 
 @app.get("/api/v1/sessions/{session_id}")
-async def get_session(session_id: str):
+async def get_session(session_id: int):
     """
     Get detailed session analysis by ID.
 
@@ -141,16 +141,10 @@ async def get_session(session_id: str):
       - Reference notes for comparison
 
     Args:
-        session_id: Session ID (can be 'sess-123' format or just '123')
+        session_id: Session ID
     """
     try:
-        # Handle both 'sess-123' and '123' formats
-        if session_id.startswith("sess-"):
-            session_id_int = int(session_id.replace("sess-", ""))
-        else:
-            session_id_int = int(session_id)
-
-        session_data = get_session_by_id(session_id_int, DB_PATH)
+        session_data = get_session_by_id(session_id, DB_PATH)
 
         if not session_data:
             raise HTTPException(
@@ -161,11 +155,6 @@ async def get_session(session_id: str):
         # Return session data with full performance analysis
         # Format: { id, timestamp, filename, duration, spans: [{ ref_id, ref_title, ..., analysis_results: { notes: [...] } }] }
         return session_data
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid session ID format: {session_id}",
-        )
     except Exception as e:
         logger.error(f"Error retrieving session {session_id}: {e}")
         raise HTTPException(
@@ -182,14 +171,14 @@ class AddSpanRequest(BaseModel):
 
 @app.post("/api/v1/sessions/{session_id}/spans/add")
 async def add_session_span_endpoint(
-    session_id: str,
+    session_id: int,
     request: AddSpanRequest,
 ):
     """
     Add a new span to a session with DTW alignment.
     
     Args:
-        session_id: Session ID (can be 'sess-123' format or just '123')
+        session_id: Session ID
         ref_id: Reference ID
         start_time: Start time in seconds
         end_time: End time in seconds
@@ -198,14 +187,8 @@ async def add_session_span_endpoint(
         Success message with created span data
     """
     try:
-        # Handle both 'sess-123' and '123' formats
-        if session_id.startswith("sess-"):
-            session_id_int = int(session_id.replace("sess-", ""))
-        else:
-            session_id_int = int(session_id)
-
         # Get existing session
-        existing_session = get_session_by_id(session_id_int, DB_PATH)
+        existing_session = get_session_by_id(session_id, DB_PATH)
         if not existing_session:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -245,7 +228,7 @@ async def add_session_span_endpoint(
         
         session = Session(
             performance_file_path=session_file_path,
-            session_id=session_id_int,
+            session_id=session_id,
             skip_auto_save=True,
         )
 
@@ -297,7 +280,7 @@ async def add_session_span_endpoint(
         from .performance import Performance
         performance = Performance(
             ref_id=ref_id,
-            session_id=session_id_int,
+            session_id=session_id,
             start_idx=refined_start_idx,
             end_idx=refined_end_idx,
             perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
@@ -389,7 +372,7 @@ async def add_session_span_endpoint(
         existing_spans.append(new_span)
 
         # Update session in database
-        success = update_session_spans(session_id_int, existing_spans, DB_PATH)
+        success = update_session_spans(session_id, existing_spans, DB_PATH)
         
         if not success:
             raise HTTPException(
@@ -416,28 +399,22 @@ async def add_session_span_endpoint(
 
 @app.put("/api/v1/sessions/{session_id}/spans")
 async def update_session_spans_endpoint(
-    session_id: str,
+    session_id: int,
     spans: List[dict],
 ):
     """
     Update the spans data for a session.
     
     Args:
-        session_id: Session ID (can be 'sess-123' format or just '123')
+        session_id: Session ID
         spans: Updated list of span data with start_time and end_time
         
     Returns:
         Success message
     """
     try:
-        # Handle both 'sess-123' and '123' formats #TODO: No, don't
-        if session_id.startswith("sess-"):
-            session_id_int = int(session_id.replace("sess-", ""))
-        else:
-            session_id_int = int(session_id)
-
         # Get existing session to preserve other data
-        existing_session = get_session_by_id(session_id_int, DB_PATH)
+        existing_session = get_session_by_id(session_id, DB_PATH)
         if not existing_session:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -510,7 +487,7 @@ async def update_session_spans_endpoint(
                     
                     session = Session(
                         performance_file_path=session_file_path,
-                        session_id=session_id_int,
+                        session_id=session_id,
                         skip_auto_save=True,
                     )
                     
@@ -554,7 +531,7 @@ async def update_session_spans_endpoint(
                             # Create Performance object to process DTW results
                             performance = Performance(
                                 ref_id=ref_id,
-                                session_id=session_id_int,
+                                session_id=session_id,
                                 start_idx=refined_start_idx,
                                 end_idx=refined_end_idx,
                                 perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
@@ -675,7 +652,7 @@ async def update_session_spans_endpoint(
 
         
         # Update in database
-        success = update_session_spans(session_id_int, updated_spans, DB_PATH)
+        success = update_session_spans(session_id, updated_spans, DB_PATH)
         
         if not success:
             raise HTTPException(
@@ -685,14 +662,8 @@ async def update_session_spans_endpoint(
 
         return {
             "message": "Session spans updated successfully",
-            "session_id": session_id_int,
+            "session_id": session_id,
         }
-
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid session ID format: {session_id}",
-        )
     except HTTPException:
         raise
     except Exception as e:
@@ -783,7 +754,7 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
 
         # Return response
         return {
-            "id": f"sess-{session_id}",
+            "id": session_id,
             "session_id": session_id,
             "filename": file.filename,
             "duration": session.duration,
@@ -923,16 +894,12 @@ async def get_reference_history(reference_id: int):
         historical_data = []
         
         for session_summary in all_sessions:
-            # Frontend-facing IDs are formatted like "sess-123"; convert to int for DB lookups
             raw_id = session_summary.get("id")
-            if isinstance(raw_id, str) and raw_id.startswith("sess-"):
-                try:
-                    session_id = int(raw_id.replace("sess-", ""))
-                except ValueError:
-                    logger.warning(f"Skipping session with non-numeric id: {raw_id}")
-                    continue
-            else:
+            try:
                 session_id = int(raw_id)
+            except (TypeError, ValueError):
+                logger.warning(f"Skipping session with invalid id: {raw_id}")
+                continue
 
             session_detail = get_session_by_id(session_id, DB_PATH)
             

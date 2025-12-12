@@ -70,6 +70,7 @@ const formatScore = (val, decimals = 2) => {
 const PerformanceDetailPage = () => {
   const { sessionId, performanceId } = useParams()
   const navigate = useNavigate()
+  const numericSessionId = Number(sessionId)
 
   const [sessionData, setSessionData] = React.useState(null)
   const [performanceData, setPerformanceData] = React.useState(null)
@@ -82,7 +83,7 @@ const PerformanceDetailPage = () => {
   // Fetch session and performance data
   React.useEffect(() => {
     const fetchPerformance = async () => {
-      if (!sessionId || performanceId === undefined) {
+      if (!sessionId || performanceId === undefined || Number.isNaN(numericSessionId)) {
         navigate('/')
         return
       }
@@ -91,8 +92,7 @@ const PerformanceDetailPage = () => {
       setError(null)
 
       try {
-        const numericId = sessionId.replace('sess-', '')
-        const response = await fetch(`/api/v1/sessions/${numericId}`)
+        const response = await fetch(`/api/v1/sessions/${numericSessionId}`)
 
         if (!response.ok) {
           throw new Error(`Failed to fetch session: ${response.statusText}`)
