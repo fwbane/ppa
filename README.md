@@ -165,11 +165,11 @@ The built files will be in `frontend/dist/`.
 - [ ] Add multiple analysis modes (timing, dynamics, evenness/smoothness)
 - [ ] Support audio playback in app
 - [ ] Fix layout only taking up 1/3 of the screen lolz #BUG
-- [ ] Also the add span part is not working lololz #BUG
+- [x] Also the add span part is not working lololz #BUG
 - [ ] Span table in database, class in backend code
 - [ ] Replace all span tuples/lists etc. with span objects
 - [ ] Bayesian optimization for best dtw loss values 
-- [ ] Add zoom and scroll to piano roll
+- [x] Add zoom and scroll to piano roll
 
 
 

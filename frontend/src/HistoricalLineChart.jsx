@@ -31,24 +31,30 @@ const HistoricalLineChart = ({
   height = 300,
 }) => {
   // Format date for display
-  const formatDate = (dateValue) => {
+  const formatDate = React.useCallback((dateValue) => {
     if (!dateValue) return ''
-    const date = typeof dateValue === 'string' ? new Date(dateValue) : dateValue
-    if (isNaN(date.getTime())) return dateValue.toString()
+    const date =
+      dateValue instanceof Date
+        ? dateValue
+        : typeof dateValue === 'number'
+          ? new Date(dateValue)
+          : new Date(dateValue)
 
-    // Format as MM/DD/YYYY or use a more readable format
+    if (Number.isNaN(date.getTime())) return ''
+
     return date.toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
     })
-  }
+  }, [])
 
   // Custom tooltip component
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length > 0) {
       const data = payload[0].payload
-      const score = data[dataKey] ?? payload[0].value
+      const score = Number.isFinite(data[dataKey]) ? data[dataKey] : payload[0].value
+      const dateLabel = data.formattedDate || formatDate(data.timestamp ?? label)
 
       return (
         <div
@@ -64,7 +70,7 @@ const HistoricalLineChart = ({
             {formatDate(label)}
           </p>
           <p style={{ margin: 0, color: color }}>
-            {`Alignment Score: ${score.toFixed(1)}`}
+            {`Alignment Score: ${Number(score).toFixed(1)}`}
           </p>
         </div>
       )
@@ -74,17 +80,46 @@ const HistoricalLineChart = ({
 
   // Prepare data - ensure dates are properly formatted
   const chartData = React.useMemo(() => {
-    return data.map((item) => ({
-      ...item,
-      // Ensure date is in a format Recharts can handle
-      date:
-        item.date instanceof Date
-          ? item.date.toISOString()
-          : typeof item.date === 'string'
-            ? item.date
-            : item.date,
-    }))
-  }, [data])
+    return data
+      .map((item) => {
+        const rawDate = item.date
+        const normalizedDate =
+          rawDate instanceof Date
+            ? rawDate
+            : typeof rawDate === 'number'
+              ? new Date(rawDate)
+              : new Date(rawDate)
+
+        const isValidDate = normalizedDate && !Number.isNaN(normalizedDate.getTime())
+
+        return {
+          ...item,
+          timestamp: isValidDate ? normalizedDate.getTime() : null,
+          formattedDate: isValidDate ? formatDate(normalizedDate) : '',
+        }
+      })
+      .filter((item) => typeof item.timestamp === 'number')
+      .sort((a, b) => a.timestamp - b.timestamp)
+  }, [data, formatDate])
+
+  const yDomain = React.useMemo(() => {
+    if (!chartData.length) {
+      return [0, 100]
+    }
+    const values = chartData
+      .map((item) => Number(item[dataKey]))
+      .filter((score) => Number.isFinite(score))
+    if (!values.length) {
+      return [0, 100]
+    }
+    const minScore = Math.min(...values)
+    const maxScore = Math.max(...values)
+    const range = maxScore - minScore
+    const padding = range > 0 ? range * 0.1 : 1
+    const lower = Math.max(0, minScore - padding)
+    const upper = Math.min(100, maxScore + padding)
+    return [lower, upper]
+  }, [chartData, dataKey])
 
   return (
     <ResponsiveContainer width="100%" height={height}>
@@ -94,15 +129,16 @@ const HistoricalLineChart = ({
       >
         <CartesianGrid strokeDasharray="3 3" />
         <XAxis
-          dataKey="date"
+          dataKey="timestamp"
           tickFormatter={formatDate}
           tick={{ fontSize: 12 }}
-          angle={-45}
-          textAnchor="end"
+          type="number"
+          scale="time"
+          domain={['dataMin', 'dataMax']}
           height={60}
         />
         <YAxis
-          domain={[0, 100]}
+          domain={yDomain}
           label={{
             value: 'Alignment Score',
             angle: -90,

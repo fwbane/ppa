@@ -156,7 +156,7 @@ def refine_match(
         performance_notes: List[Note],
         start_idx: int,
         end_idx: int,
-        threshold_value: float = 20.0,
+        threshold_value: float = np.inf,
     ) -> Tuple[float, int, int]:
     """Refines matching spans for a single reference using DTW."""
     span = [(start_idx, min(start_idx + len(reference_notes),len(performance_notes)-1))]

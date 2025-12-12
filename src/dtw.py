@@ -96,7 +96,7 @@ def calculate_pitch_dtw_score(
     
     if match and match.value <= threshold_value:
         startidx, endidx = match.segment
-        cost = match.distance
+        cost = match.value
     else:
         cost = None
         startidx = -1 
@@ -222,5 +222,6 @@ def calculate_note_dtw(
     # The span is defined by the min and max ORIGINAL indices encountered in the path
     j_start = min(perf_indices_in_path)
     j_end = max(perf_indices_in_path)
+    final_score = final_score/(j_end-j_start)
     
     return final_score, j_start, j_end, path

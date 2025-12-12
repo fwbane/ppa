@@ -911,17 +911,7 @@ async def get_reference_history(reference_id: int):
                 if span.get("ref_id") == reference_id:
                     dtw_cost = span.get("analysis_results", {}).get("dtw_cost", 0)
                     
-                    # Normalize DTW cost to alignment score (0-100)
-                    # Lower cost = better performance
-                    # Normalize by reference note count
-                    if ref_note_count > 0 and dtw_cost > 0:
-                        normalized_cost = dtw_cost / ref_note_count
-                        # Threshold is typically 20.0 per note
-                        # Perfect match (0) -> 100, threshold (20) -> 0
-                        alignment_score = max(0, min(100, 100 - (normalized_cost / 20.0 * 100)))
-                    else:
-                        # If no cost or no notes, default to 0
-                        alignment_score = 0.0
+                    alignment_score = dtw_cost
                     
                     # Extract date from timestamp
                     timestamp = session_detail.get("timestamp", "")
@@ -937,7 +927,6 @@ async def get_reference_history(reference_id: int):
                         "span_id": span_id,
                         "date": date,
                         "alignment_score": round(alignment_score, 1),
-                        "dtw_cost": float(dtw_cost),
                         "session_id": session_id,
                     })
         
