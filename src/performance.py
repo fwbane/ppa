@@ -118,10 +118,16 @@ class Performance:
             return 1.0
 
         ratios = []
+        next_ratios = []
+        last_ratios = []
         for ref_note, perf_note in history:
             
             ref_dur = ref_note.duration
             perf_dur = perf_note.duration
+            ref_next_offset = ref_note.next_time_offset
+            perf_next_offset = perf_note.next_time_offset
+            ref_last_offset = ref_note.previous_time_offset
+            perf_last_offset = perf_note.previous_time_offset
 
             # Avoid division by zero for infinitesimally short notes
             if ref_dur > 1e-6:
@@ -129,14 +135,23 @@ class Performance:
             else:
                 # If reference duration is zero, assume ratio of 1.0
                 ratios.append(1.0)
+            if ref_next_offset > 1e-6:
+                next_ratios.append(perf_next_offset / ref_next_offset)
+            else:
+                next_ratios.append(1.0)
+            if ref_last_offset > 1e-6:
+                last_ratios.append(perf_last_offset / ref_last_offset)
+            else:
+                last_ratios.append(1.0)
 
+        all_offset_ratios = next_ratios + last_ratios
         # Need at least 3 ratios to meaningfully filter outliers
         if len(ratios) < 3:
-            return np.mean(ratios)
+            return np.mean(all_offset_ratios)
 
         # Calculate mean and standard deviation
-        mean_ratio = np.mean(ratios)
-        std_ratio = np.std(ratios)
+        mean_ratio = np.mean(all_offset_ratios)
+        std_ratio = np.std(all_offset_ratios)
 
         # If standard deviation is very small, no need to filter
         if std_ratio < 1e-6:
