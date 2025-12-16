@@ -82,15 +82,15 @@ const SessionPage = () => {
   // Dummy notes data for PianoRollChart
   const dummyNotes = React.useMemo(
     () => [
-      { time_start: 0.5, pitch: 60, status: 'correct', error_category: 'late_1' },
+      { time_start: 0.5, pitch: 60, status: 'correct', error_category: '+' },
       { time_start: 1.0, pitch: 62, status: 'correct', error_category: null },
-      { time_start: 1.5, pitch: 64, status: 'correct', error_category: 'early_1' },
+      { time_start: 1.5, pitch: 64, status: 'correct', error_category: '-' },
       { time_start: 2.0, pitch: 65, status: 'extra' },
-      { time_start: 2.5, pitch: 67, status: 'correct', error_category: 'very_late' },
+      { time_start: 2.5, pitch: 67, status: 'correct', error_category: '+++' },
       { time_start: 3.0, pitch: 69, status: 'missed' },
-      { time_start: 3.5, pitch: 60, status: 'correct', error_category: 'very_early' },
-      { time_start: 4.0, pitch: 62, status: 'correct', error_category: 'late_3' },
-      { time_start: 4.5, pitch: 64, status: 'correct', error_category: 'early_3' },
+      { time_start: 3.5, pitch: 60, status: 'correct', error_category: '---' },
+      { time_start: 4.0, pitch: 62, status: 'correct', error_category: '++' },
+      { time_start: 4.5, pitch: 64, status: 'correct', error_category: '--' },
       { time_start: 5.0, pitch: 65, status: 'correct', error_category: null },
     ],
     [],

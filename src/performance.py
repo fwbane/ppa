@@ -29,13 +29,23 @@ class Performance:
 
     # Thresholds: Fraction of expected duration (e.g., 0.15 = 15% error)
     TIMING_THRESHOLDS = {
-        "very_early": 0.25,
-        "early_3": 0.15,
-        "early_1": 0.05,
-        "neutral": 0.05,
-        "late_1": 0.05,
-        "late_3": 0.15,
-        "very_late": 0.25,
+        "---": 0.25,
+        "--": 0.15,
+        "-": 0.05,
+        "0": 0.05,
+        "+": 0.05,
+        "++": 0.15,
+        "+++": 0.25,
+    }
+
+    PITCH_THRESHOLDS = {
+        "---": 3,
+        "--": 2,
+        "-": 1,
+        "0": 0,
+        "+": 1,
+        "++": 2,
+        "+++": 3,
     }
 
     LOCAL_PRED_WINDOW = 9
@@ -288,6 +298,7 @@ class Performance:
                 perf_note.pitch_mismatch_error = abs(
                     ref_note.pitch - perf_note.pitch
                 )
+                perf_note.pitch_error_category = self._assign_pitch_error_category(perf_note, attribute="pitch_mismatch_error")
 
                 # --- Calculation ---
                 if T_perf_predicted_next is None:
@@ -319,7 +330,9 @@ class Performance:
                 D_expected = max(D_expected, 0.05)  # Min 50ms to prevent div/0
 
                 # Assign Bucket and Cost (Cost calculation needs to be fully present here!)
-                self._assign_error_category(perf_note, D_expected)
+                #TODO: remove error_category entirely once this update is done
+                perf_note.error_category = self._assign_timing_error_category(perf_note, D_expected)
+                perf_note.timing_error_category = perf_note.error_category
 
                 # Final Cost Calculation (Ensuring cost isn't 0.00 bug returns)
                 timing_cost = (
@@ -339,6 +352,11 @@ class Performance:
                 )
                 #TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
                 # TODO: Do we also need to be calculating this cost twice!?!?
+                perf_note.duration_error = duration_error/D_expected
+                perf_note.duration_error_category = self._assign_timing_error_category(perf_note, D_expected, attribute="duration_error")
+
+                perf_note.dynamic_jerkiness = 0.0  # Placeholder for now TODO: calculate dynamics jerkiness 
+                perf_note.pitch_mismatch_error
                 perf_note.error_cost = timing_cost + pitch_cost + duration_cost
 
                 # --- Update Prediction for the NEXT matched note (n+1) ---
@@ -387,33 +405,61 @@ class Performance:
                 perf_note.error_category = "additional"
                 perf_note.error_cost = self.weights["insertion_penalty"]
 
-    def _assign_error_category(
-        self, note: Note, expected_duration: float
-    ) -> None:
+    def _assign_pitch_error_category(
+        self, note: Note, attribute: str = "pitch_mismatch_error"
+    ) -> str:
         """Categorizes the timing error into buckets."""
 
         # Calculate relative error (percentage of note duration)
-        rel_error = note.signed_timing_error / expected_duration
+        rel_error = note.__getattribute__(attribute)
         abs_err = abs(rel_error)
 
-        cat = "neutral"
+        cat = "0"
 
         if rel_error < 0:  # Early
-            if abs_err >= self.TIMING_THRESHOLDS["very_early"]:
-                cat = "very_early"
-            elif abs_err >= self.TIMING_THRESHOLDS["early_3"]:
-                cat = "early_3"
-            elif abs_err >= self.TIMING_THRESHOLDS["early_1"]:
-                cat = "early_1"
+            if abs_err >= self.PITCH_THRESHOLDS["---"]:
+                cat = "---"
+            elif abs_err >= self.PITCH_THRESHOLDS["--"]:
+                cat = "--"
+            elif abs_err >= self.PITCH_THRESHOLDS["-"]:
+                cat = "-"
         else:  # Late
-            if abs_err >= self.TIMING_THRESHOLDS["very_late"]:
-                cat = "very_late"
-            elif abs_err >= self.TIMING_THRESHOLDS["late_3"]:
-                cat = "late_3"
-            elif abs_err >= self.TIMING_THRESHOLDS["late_1"]:
-                cat = "late_1"
+            if abs_err >= self.PITCH_THRESHOLDS["+++"]:
+                cat = "+++"
+            elif abs_err >= self.PITCH_THRESHOLDS["++"]:
+                cat = "++"
+            elif abs_err >= self.PITCH_THRESHOLDS["+"]:
+                cat = "+"
 
-        note.error_category = cat
+        return cat
+
+    def _assign_timing_error_category(
+        self, note: Note, expected_duration: float, attribute: str = "signed_timing_error"
+    ) -> str:
+        """Categorizes the timing error into buckets."""
+
+        # Calculate relative error (percentage of note duration)
+        rel_error = note.__getattribute__(attribute) / expected_duration
+        abs_err = abs(rel_error)
+
+        cat = "0"
+
+        if rel_error < 0:  # Early
+            if abs_err >= self.TIMING_THRESHOLDS["---"]:
+                cat = "---"
+            elif abs_err >= self.TIMING_THRESHOLDS["--"]:
+                cat = "--"
+            elif abs_err >= self.TIMING_THRESHOLDS["-"]:
+                cat = "-"
+        else:  # Late
+            if abs_err >= self.TIMING_THRESHOLDS["+++"]:
+                cat = "+++"
+            elif abs_err >= self.TIMING_THRESHOLDS["++"]:
+                cat = "++"
+            elif abs_err >= self.TIMING_THRESHOLDS["+"]:
+                cat = "+"
+
+        return cat
 
     def visualize(
         self,
@@ -445,13 +491,13 @@ class Performance:
         # Color mapping for error categories (colorblind-friendly)
         palette = qualitative.Safe
         error_colors = {
-            "very_early": palette[0],   # navy
-            "early_3": palette[1],      # blue
-            "early_1": palette[2],      # teal
-            "neutral": palette[3],      # green
-            "late_1": palette[5],       # orange
-            "late_3": palette[6],       # red
-            "very_late": palette[7],    # dark red
+            "---": palette[0],   # navy
+            "--": palette[1],      # blue
+            "-": palette[2],      # teal
+            "0": palette[3],      # green
+            "+": palette[5],       # orange
+            "++": palette[6],       # red
+            "+++": palette[7],    # dark red
             "missed": "#7f7f7f",        # gray
             "additional": palette[4],   # gold
             "unaligned": "#c0c0c0",     # light gray

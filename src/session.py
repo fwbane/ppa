@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .common import get_logger
 from .db_manager import DB_PATH, add_practice_session
 from .load_midi import load_midi_notes
-from .note import Note
+from .note import Note, serialize_notes
 from .performance import Performance
 from .session_analysis import scan_performance, refine_match
 from .dtw import preprocess_sort_chords
@@ -221,35 +221,14 @@ class Session:
                         continue
 
                 # Serialize performance notes with full analysis data
-                performance_notes_serialized = [
-                    {
-                        "pitch": n.pitch,
-                        "start_time": float(n.start_time),
-                        "end_time": float(n.end_time),
-                        "velocity": n.velocity,
-                        "match_type": getattr(n, "match_type", "unaligned"),
-                        "error_category": getattr(n, "error_category", None),
-                        "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                        "error_cost": float(getattr(n, "error_cost", 0.0)),
-                        "ref_note_index": getattr(n, "ref_note_index", -1),
-                    }
-                    for n in performance.performance_notes
-                ]
+                performance_notes_serialized = serialize_notes(
+                    performance.performance_notes
+                )
 
                 # Serialize reference notes
-                reference_notes_serialized = [
-                    {
-                        "pitch": n.pitch,
-                        "start_time": float(n.start_time),
-                        "end_time": float(n.end_time),
-                        "velocity": n.velocity,
-                        "match_type": getattr(n, "match_type", "unaligned"),
-                        "error_category": getattr(n, "error_category", None),
-                        "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                        "error_cost": float(getattr(n, "error_cost", 0.0)),
-                    }
-                    for n in performance.reference_notes
-                ]
+                reference_notes_serialized = serialize_notes(
+                    performance.reference_notes
+                )
 
                 # Extract analysis results with full note data
                 analysis_results = {
@@ -350,32 +329,11 @@ class Session:
                         continue
 
                 # Serialize notes for API
-                ref_notes_serialized = [
-                    {
-                        "pitch": n.pitch,
-                        "start_time": float(n.start_time),
-                        "end_time": float(n.end_time),
-                        "match_type": getattr(n, "match_type", "unaligned"),
-                        "error_category": getattr(n, "error_category", None),
-                        "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                        "error_cost": float(getattr(n, "error_cost", 0.0)),
-                        "velocity": getattr(n, "velocity", -1)
-                    }
-                    for n in performance.reference_notes
-                ]
+                ref_notes_serialized = serialize_notes(performance.reference_notes)
 
-                perf_notes_serialized = [
-                    {
-                        "pitch": n.pitch,
-                        "start_time": float(n.start_time),
-                        "end_time": float(n.end_time),
-                        "match_type": getattr(n, "match_type", "unaligned"),
-                        "error_category": getattr(n, "error_category", None),
-                        "ref_note_index": getattr(n, "ref_note_index", -1),
-                        "velocity": getattr(n, "velocity", -1)
-                    }
-                    for n in performance.performance_notes
-                ]
+                perf_notes_serialized = serialize_notes(
+                    performance.performance_notes
+                )
 
                 span_data = {
                     "span_id": str(uuid.uuid4()),  # Generate unique ID for each span

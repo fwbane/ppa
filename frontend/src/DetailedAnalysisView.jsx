@@ -31,7 +31,7 @@ import { useAnalysis } from './hooks/useAnalysis'
  *         end_time: number,
  *         velocity: number,
  *         match_type: 'matched' | 'missed' | 'additional',
- *         error_category: 'very_early' | 'early_3' | 'early_1' | 'neutral' | 'late_1' | 'late_3' | 'very_late',
+ *         error_category: '---' | '--' | '-' | '0' | '+' | '++' | '+++',
  *         signed_timing_error: number
  *       }>
  *     }

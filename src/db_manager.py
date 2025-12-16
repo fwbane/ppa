@@ -300,6 +300,106 @@ def _ensure_span_id(span: dict) -> dict:
     return span
 
 
+NOTE_SCHEMA_DEFAULTS = {
+    "pitch": 0,
+    "start_time": 0.0,
+    "end_time": 0.0,
+    "duration": 0.0,
+    "velocity": 0,
+    "match_type": "unaligned",
+    "error_category": "0",
+    "signed_timing_error": 0.0,
+    "pitch_mismatch_error": 0,
+    "duration_error": 0.0,
+    "dynamic_jerkiness": 0.0,
+    "timing_error_category": "0",
+    "pitch_error_category": "0",
+    "duration_error_category": "0",
+    "dynamic_jerkiness_category": "0",
+    "error_cost": 0.0,
+    "ref_note_index": -1,
+    "mapped_start_time": 0.0,
+    "previous_time_offset": 0.0,
+    "next_time_offset": 0.0,
+}
+
+
+def _ensure_note_schema(note: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize a serialized note dictionary to include all expected attributes."""
+    sanitized: Dict[str, Any] = {}
+    for key, default in NOTE_SCHEMA_DEFAULTS.items():
+        sanitized[key] = note.get(key, default)
+
+    start_time = float(sanitized["start_time"])
+    end_time = float(sanitized["end_time"])
+    duration_value = sanitized.get("duration")
+    if duration_value is None or duration_value == 0.0:
+        duration_value = end_time - start_time
+
+    sanitized["pitch"] = int(sanitized["pitch"])
+    sanitized["velocity"] = int(sanitized.get("velocity", 0))
+    sanitized["start_time"] = start_time
+    sanitized["end_time"] = end_time
+    sanitized["duration"] = float(duration_value)
+    sanitized["signed_timing_error"] = float(sanitized["signed_timing_error"])
+    sanitized["duration_error"] = float(sanitized["duration_error"])
+    sanitized["dynamic_jerkiness"] = float(sanitized["dynamic_jerkiness"])
+    sanitized["error_cost"] = float(sanitized["error_cost"])
+    sanitized["mapped_start_time"] = float(sanitized["mapped_start_time"])
+    sanitized["previous_time_offset"] = float(sanitized["previous_time_offset"])
+    sanitized["next_time_offset"] = float(sanitized["next_time_offset"])
+    sanitized["pitch_mismatch_error"] = int(sanitized["pitch_mismatch_error"])
+    sanitized["ref_note_index"] = int(sanitized["ref_note_index"])
+
+    str_fields = [
+        "match_type",
+        "error_category",
+        "timing_error_category",
+        "pitch_error_category",
+        "duration_error_category",
+        "dynamic_jerkiness_category",
+    ]
+    for field in str_fields:
+        sanitized[field] = str(sanitized.get(field, NOTE_SCHEMA_DEFAULTS[field]))
+
+    return sanitized
+
+
+def _sanitize_notes_list(notes: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Ensure each note dict in the list contains the full schema."""
+    if not notes:
+        return []
+    sanitized_notes = []
+    for note in notes:
+        if isinstance(note, dict):
+            sanitized_notes.append(_ensure_note_schema(note))
+    return sanitized_notes
+
+
+def _sanitize_span(span: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize a span dictionary before storage or consumption."""
+    span_copy = dict(span)
+    analysis_results = span_copy.get("analysis_results") or {}
+    if not isinstance(analysis_results, dict):
+        analysis_results = {}
+
+    notes = analysis_results.get("notes")
+    reference_notes = analysis_results.get("reference_notes")
+
+    analysis_results["notes"] = _sanitize_notes_list(notes)
+    analysis_results["reference_notes"] = _sanitize_notes_list(reference_notes)
+
+    span_copy["analysis_results"] = analysis_results
+    return span_copy
+
+
+def _sanitize_spans(spans: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Apply schema normalization to every span in a list."""
+    if not spans:
+        return []
+    return [_sanitize_span(span) for span in spans]
+
+
 def add_practice_session(
     timestamp: str,
     filename: str,
@@ -317,6 +417,7 @@ def add_practice_session(
     """
     # Ensure all spans have IDs before saving
     spans_analysis = [_ensure_span_id(span.copy()) for span in spans_analysis]
+    sanitized_spans = _sanitize_spans(spans_analysis)
     
     conn = None
     try:
@@ -337,7 +438,9 @@ def add_practice_session(
                     session_id,
                 )
                 # Update the spans_data for the existing session
-                spans_json = json.dumps(spans_analysis)
+                spans_json = json.dumps(
+                    convert_numpy_types(sanitized_spans)
+                )
                 cursor.execute(
                     f"UPDATE {SESSION_TABLE} SET spans_data = ?, duration = ?, timestamp = ?, filename = ? WHERE id = ?",
                     (spans_json, duration, timestamp, filename, session_id),
@@ -366,7 +469,7 @@ def add_practice_session(
             )
             # Update the spans_data for the existing session
             # Convert NumPy types to native Python types before JSON serialization
-            spans_analysis_clean = convert_numpy_types(spans_analysis)
+            spans_analysis_clean = convert_numpy_types(sanitized_spans)
             spans_json = json.dumps(spans_analysis_clean)
             cursor.execute(
                 f"UPDATE {SESSION_TABLE} SET spans_data = ?, duration = ?, timestamp = ? WHERE id = ?",
@@ -378,7 +481,7 @@ def add_practice_session(
 
         # Convert the complex list of spans into a JSON string for storage
         # Convert NumPy types to native Python types before JSON serialization
-        spans_analysis_clean = convert_numpy_types(spans_analysis)
+        spans_analysis_clean = convert_numpy_types(sanitized_spans)
         spans_json = json.dumps(spans_analysis_clean)
 
         cursor.execute(
@@ -462,7 +565,10 @@ def get_session_by_filename(
 
         # Convert the JSON string back into a Python list/dict structure
         if session_data["spans_data"]:
-            session_data["spans"] = json.loads(session_data["spans_data"])
+            spans = json.loads(session_data["spans_data"])
+            session_data["spans"] = _sanitize_spans(spans)
+        else:
+            session_data["spans"] = []
         del session_data["spans_data"]  # Clean up the raw JSON key
 
         return session_data
@@ -503,11 +609,14 @@ def get_session_by_id(
 
         # Convert the JSON string back into a Python list/dict structure
         if session_data["spans_data"]:
-            session_data["spans"] = json.loads(session_data["spans_data"])
+            spans = json.loads(session_data["spans_data"])
+            session_data["spans"] = _sanitize_spans(spans)
             # Log first span for debugging
             if session_data["spans"]:
                 first_span = session_data["spans"][0]
                 logger.info(f"GET - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
+        else:
+            session_data["spans"] = []
         del session_data["spans_data"]  # Clean up the raw JSON key
 
         return session_data
@@ -563,17 +672,18 @@ def update_session_spans(
                 first_span = current_spans[0]
                 logger.info(f"BEFORE UPDATE - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
 
+        sanitized_spans = _sanitize_spans(spans_analysis)
         # Convert the spans to JSON string
         # Convert NumPy types to native Python types before JSON serialization
-        spans_analysis_clean = convert_numpy_types(spans_analysis)
+        spans_analysis_clean = convert_numpy_types(sanitized_spans)
         spans_json = json.dumps(spans_analysis_clean)
         
         # Log what we're about to save
-        if spans_analysis_clean:
-            first_new_span = spans_analysis_clean[0]
+        if sanitized_spans:
+            first_new_span = sanitized_spans[0]
             logger.info(f"SAVING - First span: start={first_new_span.get('start_time')}, end={first_new_span.get('end_time')}")
         
-        logger.info(f"Updating session {session_id} with {len(spans_analysis)} spans")
+        logger.info(f"Updating session {session_id} with {len(sanitized_spans)} spans")
 
         # Update the spans_data
         cursor.execute(

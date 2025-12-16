@@ -26,6 +26,13 @@ const PianoRollChart = ({ notes, currentTime = 0, height = 320 }) => {
       late_1: '#a05195',
       late_3: '#d45087',
       very_late: '#f95d6a',
+      "---": '#003f5c',
+      "--": '#2f4b7c',
+      "-": '#665191',
+      "0": '#000000',
+      "+": '#a05195',
+      "++": '#d45087',
+      "++": '#f95d6a',      
       missed: '#7f7f7f',
       additional: '#ffa600',
       unaligned: '#c0c0c0',
@@ -77,7 +84,7 @@ const PianoRollChart = ({ notes, currentTime = 0, height = 320 }) => {
           ? 'additional'
           : status === 'missed'
             ? 'missed'
-            : note.error_category || 'neutral'
+            : note.error_category || '0'
 
       if (!buckets.has(category)) {
         buckets.set(category, {
@@ -94,7 +101,7 @@ const PianoRollChart = ({ notes, currentTime = 0, height = 320 }) => {
       bucket.text.push(midiToNoteName(note.pitch))
       bucket.customdata.push({
         status,
-        error: note.error_category || 'neutral',
+        error: note.error_category || '0',
         timeEnd: note.time_end ?? null,
       })
     })

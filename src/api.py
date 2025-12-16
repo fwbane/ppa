@@ -34,6 +34,7 @@ from .db_manager import (
 )
 from .library_manager import scan_directory_for_references
 from .session import Session
+from .note import serialize_notes
 
 logger = get_logger(__name__)
 
@@ -300,36 +301,8 @@ async def add_session_span_endpoint(
         # Get reference title
         ref_title = ref_data.get("title", f"Reference {ref_id}")
 
-        # Serialize performance notes
-        performance_notes_serialized = [
-            {
-                "pitch": n.pitch,
-                "start_time": float(n.start_time),
-                "end_time": float(n.end_time),
-                "velocity": n.velocity,
-                "match_type": getattr(n, "match_type", "unaligned"),
-                "error_category": getattr(n, "error_category", None),
-                "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                "error_cost": float(getattr(n, "error_cost", 0.0)),
-                "ref_note_index": getattr(n, "ref_note_index", -1),
-            }
-            for n in performance.performance_notes
-        ]
-
-        # Serialize reference notes
-        reference_notes_serialized = [
-            {
-                "pitch": n.pitch,
-                "start_time": float(n.start_time),
-                "end_time": float(n.end_time),
-                "velocity": n.velocity,
-                "match_type": getattr(n, "match_type", "unaligned"),
-                "error_category": getattr(n, "error_category", None),
-                "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                "error_cost": float(getattr(n, "error_cost", 0.0)),
-            }
-            for n in performance.reference_notes
-        ]
+        performance_notes_serialized = serialize_notes(performance.performance_notes)
+        reference_notes_serialized = serialize_notes(performance.reference_notes)
 
         # Build analysis results
         analysis_results = {
@@ -548,34 +521,8 @@ async def update_session_spans_endpoint(
                             performance.process_dtw_results()
                             
                             # Serialize notes with DTW analysis
-                            performance_notes_serialized = [
-                                {
-                                    "pitch": n.pitch,
-                                    "start_time": float(n.start_time),
-                                    "end_time": float(n.end_time),
-                                    "velocity": n.velocity,
-                                    "match_type": getattr(n, "match_type", "unaligned"),
-                                    "error_category": getattr(n, "error_category", None),
-                                    "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                                    "error_cost": float(getattr(n, "error_cost", 0.0)),
-                                    "ref_note_index": getattr(n, "ref_note_index", -1),
-                                }
-                                for n in performance.performance_notes
-                            ]
-                            
-                            reference_notes_serialized = [
-                                {
-                                    "pitch": n.pitch,
-                                    "start_time": float(n.start_time),
-                                    "end_time": float(n.end_time),
-                                    "velocity": n.velocity,
-                                    "match_type": getattr(n, "match_type", "unaligned"),
-                                    "error_category": getattr(n, "error_category", None),
-                                    "signed_timing_error": float(getattr(n, "signed_timing_error", 0.0)),
-                                    "error_cost": float(getattr(n, "error_cost", 0.0)),
-                                }
-                                for n in performance.reference_notes
-                            ]
+                            performance_notes_serialized = serialize_notes(performance.performance_notes)
+                            reference_notes_serialized = serialize_notes(performance.reference_notes)
                             
                             # Update analysis results
                             analysis_results = {
