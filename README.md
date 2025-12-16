@@ -170,6 +170,10 @@ The built files will be in `frontend/dist/`.
 - [ ] Replace all span tuples/lists etc. with span objects
 - [ ] Bayesian optimization for best dtw loss values 
 - [x] Add zoom and scroll to piano roll
+"Togetherness": Notes that appear in a cluster, what is the average time distance between them, and variance?
+"Accuracy": Just collapse into "note right or not"
+Refine alignment: If reference note is missing, look before and after aligned notes of neighboring references for extra performance notes, if pitch is the same, add a link
+
 
 
 
