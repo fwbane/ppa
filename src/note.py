@@ -6,6 +6,7 @@ from .common import get_logger
 logger = get_logger(__name__)
 
 
+
 def _build_note_serialization_payload(note: "Note") -> Dict[str, Any]:
     """Return a dict with every attribute that should be shared across the API and storage."""
     duration = note.duration
@@ -83,3 +84,57 @@ def serialize_note(note: "Note") -> Dict[str, Any]:
 def serialize_notes(notes: List["Note"]) -> List[Dict[str, Any]]:
     """Serialize a list of Note objects using ``serialize_note``."""
     return [serialize_note(note) for note in notes]
+
+def _coerce_notes(notes: list) -> List[Note]:
+    """Ensure a list of dictionaries is converted into Note instances."""
+    if not notes:
+        return []
+    converted: List[Note] = []
+    for n in notes:
+        if isinstance(n, Note):
+            converted.append(n)
+        elif isinstance(n, dict):
+            converted.append(_dict_to_note(n))
+    return converted
+
+
+def _normalized_time_fields(note: dict):
+    """Extract start/end times with sensible fallbacks from Note or dict."""
+    if isinstance(note, Note):
+        return float(note.start_time), float(note.end_time)
+
+    start_time = note.get("start_time", note.get("time_start", 0.0))
+    end_time = note.get("end_time", note.get("time_end"))
+    duration = note.get("duration")
+    if end_time is None and duration is not None:
+        end_time = float(start_time) + float(duration)
+    if end_time is None:
+        end_time = start_time
+    return float(start_time), float(end_time)
+
+
+def _dict_to_note(note_dict: dict) -> Note:
+    """Convert a stored note dictionary into a Note instance with defaults."""
+    start_time, end_time = _normalized_time_fields(note_dict)
+    return Note(
+        pitch=int(note_dict.get("pitch", 0)),
+        start_time=start_time,
+        end_time=end_time,
+        velocity=int(note_dict.get("velocity", 0) or 0),
+        previous_time_offset=float(note_dict.get("previous_time_offset", 0.0) or 0.0),
+        next_time_offset=float(note_dict.get("next_time_offset", 0.0) or 0.0),
+        duration=float(note_dict.get("duration", end_time - start_time)),
+        match_type=str(note_dict.get("match_type", "unaligned")),
+        error_category=str(note_dict.get("error_category", "0")),
+        signed_timing_error=float(note_dict.get("signed_timing_error", 0.0) or 0.0),
+        pitch_mismatch_error=int(note_dict.get("pitch_mismatch_error", 0) or 0),
+        duration_error=float(note_dict.get("duration_error", 0.0) or 0.0),
+        dynamic_jerkiness=float(note_dict.get("dynamic_jerkiness", 0.0) or 0.0),
+        timing_error_category=str(note_dict.get("timing_error_category", "0")),
+        pitch_error_category=str(note_dict.get("pitch_error_category", "0")),
+        duration_error_category=str(note_dict.get("duration_error_category", "0")),
+        dynamic_jerkiness_category=str(note_dict.get("dynamic_jerkiness_category", "0")),
+        error_cost=float(note_dict.get("error_cost", 0.0) or 0.0),
+        ref_note_index=int(note_dict.get("ref_note_index", -1) or -1),
+        mapped_start_time=float(note_dict.get("mapped_start_time", start_time) or start_time),
+    )
