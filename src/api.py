@@ -737,14 +737,19 @@ def _build_reference_views(reference_notes: List[dict]) -> List[NoteViewModel]:
     for ref_note in _coerce_notes(reference_notes):
         start_time, end_time = _normalized_time_fields(ref_note)
         hover_text = f"Reference pitch {ref_note.pitch}"
+        if ref_note.match_type == "missed":
+            color = "#9e9e9e"
+            hover_text += " - Missed"
+        else:
+            color = "#555555"
         views.append(
             NoteViewModel(
                 pitch=int(ref_note.pitch),
                 start_time=start_time,
                 end_time=end_time,
                 velocity=int(ref_note.velocity),
-                color="#e0e0e0",
-                opacity=0.5,
+                color=color,
+                opacity=1.0,
                 hover_text=hover_text,
             )
         )

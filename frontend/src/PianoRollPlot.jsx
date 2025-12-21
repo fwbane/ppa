@@ -6,23 +6,36 @@ import Plot from 'react-plotly.js'
  * Displays reference (top) and performance (bottom) in separate subplots with independent time ranges.
  */
 const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime = null }) => {
+  const midiToNoteName = React.useCallback((midi) => {
+    if (typeof midi !== 'number' || Number.isNaN(midi)) return ''
+    const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+    const noteIndex = ((midi % 12) + 12) % 12
+    const octave = Math.floor(midi / 12) - 1
+    return `${names[noteIndex]}${octave}`
+  }, [])
   const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
     if (!notes || notes.length === 0) {
       return null
     }
 
+    const starts = notes.map((n) => n.start_time ?? 0)
+    const ends = notes.map((n) => n.end_time ?? n.start_time ?? 0)
+    const widths = ends.map((end, idx) => Math.max(0.001, end - starts[idx]))
+
     return {
-      x: notes.map((n) => n.start_time ?? 0),
+      type: 'bar',
+      orientation: 'h',
+      base: starts,
+      x: widths,
       y: notes.map((n) => n.pitch ?? 0),
-      mode: 'markers',
-      type: 'scattergl',
       marker: {
         color: notes.map((n) => n.color ?? '#bdbdbd'),
         opacity: notes.map((n) => n.opacity ?? 1),
-        size: 10,
+        line: { width: 0 },
       },
-      text: notes.map((n) => n.hover_text ?? ''),
-      hovertemplate: '%{text}<br>Time: %{x:.2f}s<br>Pitch: %{y}<extra></extra>',
+      hovertext: notes.map((n) => n.hover_text ?? ''),
+      hovertemplate:
+        '%{hovertext}<br>Start: %{base:.2f}s<br>End: %{x:.2f}s <extra></extra>',
       name,
       xaxis,
       yaxis,
@@ -51,6 +64,30 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
   const refRange = React.useMemo(() => rangeForNotes(referenceNotes), [rangeForNotes, referenceNotes])
   const perfRange = React.useMemo(() => rangeForNotes(performanceNotes), [rangeForNotes, performanceNotes])
 
+  const buildKeyShapes = React.useCallback((range, xref, yref) => {
+    const shapes = []
+    const blackSet = new Set([1, 3, 6, 8, 10]) // C#, D#, F#, G#, A#
+    const startPitch = Math.floor(range.yMin)
+    const endPitch = Math.ceil(range.yMax)
+    for (let p = startPitch; p <= endPitch; p += 1) {
+      const isBlack = blackSet.has(((p % 12) + 12) % 12)
+      shapes.push({
+        type: 'rect',
+        xref,
+        yref,
+        x0: range.xMin,
+        x1: range.xMax,
+        y0: p,
+        y1: p + 1,
+        fillcolor: isBlack ? '#d4d4dd' : '#f8f4e6',
+        line: { width: 0 },
+        opacity: 0.35,
+        layer: 'below',
+      })
+    }
+    return shapes
+  }, [])
+
   const traces = React.useMemo(() => {
     const refTrace = traceFromNotes(referenceNotes, 'Reference', 'x', 'y')
     const perfTrace = traceFromNotes(performanceNotes, 'Performance', 'x2', 'y2')
@@ -58,8 +95,15 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
   }, [performanceNotes, referenceNotes, traceFromNotes])
 
   const shapes = React.useMemo(() => {
-    if (!Number.isFinite(currentTime)) return []
+    const keyBackgrounds = [
+      ...buildKeyShapes(refRange, 'x', 'y'),
+      ...buildKeyShapes(perfRange, 'x2', 'y2'),
+    ]
+    if (!Number.isFinite(currentTime)) {
+      return keyBackgrounds
+    }
     return [
+      ...keyBackgrounds,
       {
         type: 'line',
         x0: currentTime,
@@ -81,7 +125,26 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
         line: { color: '#ff4136', width: 2, dash: 'dash' },
       },
     ]
-  }, [currentTime, perfRange.yMax, perfRange.yMin, refRange.yMax, refRange.yMin])
+  }, [buildKeyShapes, currentTime, perfRange, refRange])
+
+  const buildTicks = React.useCallback((range) => {
+    const start = Math.max(0, Math.floor(range.yMin))
+    const end = Math.min(127, Math.ceil(range.yMax))
+    const vals = []
+    const texts = []
+    for (let p = start; p <= end; p += 1) {
+      const noteClass = ((p % 12) + 12) % 12
+      // Show only C and G to reduce clutter
+      if (noteClass === 0 || noteClass === 7) {
+        vals.push(p)
+        texts.push(midiToNoteName(p))
+      }
+    }
+    return { vals, texts }
+  }, [midiToNoteName])
+
+  const refTicks = React.useMemo(() => buildTicks(refRange), [buildTicks, refRange])
+  const perfTicks = React.useMemo(() => buildTicks(perfRange), [buildTicks, perfRange])
 
   return (
     <Plot
@@ -92,9 +155,21 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
         title: 'Performance Analysis',
         grid: { rows: 2, columns: 1, pattern: 'independent' },
         xaxis: { title: 'Time (s)', range: [refRange.xMin, refRange.xMax] },
-        yaxis: { title: 'Pitch (MIDI)', range: [refRange.yMin, refRange.yMax] },
+        yaxis: {
+          title: 'Note',
+          range: [refRange.yMin, refRange.yMax],
+          tickmode: 'array',
+          tickvals: refTicks.vals,
+          ticktext: refTicks.texts,
+        },
         xaxis2: { title: 'Time (s)', range: [perfRange.xMin, perfRange.xMax] },
-        yaxis2: { title: 'Pitch (MIDI)', range: [perfRange.yMin, perfRange.yMax] },
+        yaxis2: {
+          title: 'Note',
+          range: [perfRange.yMin, perfRange.yMax],
+          tickmode: 'array',
+          tickvals: perfTicks.vals,
+          ticktext: perfTicks.texts,
+        },
         hovermode: 'closest',
         legend: { orientation: 'h', y: -0.2 },
         paper_bgcolor: '#ffffff',
