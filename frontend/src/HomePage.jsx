@@ -85,6 +85,8 @@ const HomePage = () => {
     }
   }
 
+  const goToReferenceLibrary = () => navigate('/reference-library')
+
   const handleReferenceClick = (row) => {
     if (row?.id) {
       // Extract numeric ID from 'ref-{id}' format
@@ -122,7 +124,19 @@ const HomePage = () => {
                   justifyContent: 'center',
                 }}
               >
-                <Typography variant="h6" gutterBottom>
+                <Typography
+                  variant="h6"
+                  gutterBottom
+                  sx={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                  tabIndex={0}
+                  role="link"
+                  onClick={goToReferenceLibrary}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      goToReferenceLibrary()
+                    }
+                  }}
+                >
                   Reference Library
                 </Typography>
                 {isReferencesLoading && (

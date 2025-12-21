@@ -9,7 +9,6 @@ import {
 } from '@mui/material'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
 import HomePage from './HomePage.jsx'
-import PracticeAnatomyPage from './PracticeAnatomyPage.jsx'
 import DetailedAnalysisView from './DetailedAnalysisView.jsx'
 import ReferenceDetailsView from './ReferenceDetailsView.jsx'
 import ReferenceLibraryPage from './ReferenceLibraryPage.jsx'
@@ -22,7 +21,6 @@ function App() {
 
   const navItems = [
     { label: 'Upload/Home', key: 'home', path: '/' },
-    { label: 'Practice Anatomy', key: 'practice-anatomy', path: '/practice-anatomy' },
     { label: 'Reference Library', key: 'reference-library', path: '/reference-library' },
   ]
 
@@ -46,7 +44,13 @@ function App() {
         }}
       >
         <Toolbar>
-          <Typography variant="h6" noWrap component="div" sx={{ flexGrow: 1 }}>
+          <Typography
+            variant="h6"
+            noWrap
+            component="div"
+            sx={{ flexGrow: 1, cursor: 'pointer' }}
+            onClick={() => navigate('/')}
+          >
             Practice Performance Analyzer
           </Typography>
           {navItems.map((item) => (
@@ -80,7 +84,6 @@ function App() {
         <Toolbar />
         <Routes>
           <Route path="/" element={<HomePage />} />
-          <Route path="/practice-anatomy" element={<PracticeAnatomyPage />} />
           <Route path="/sessions/:sessionId" element={<SessionPage />} />
           <Route
             path="/sessions/:sessionId/performances/:performanceId"
