@@ -4,9 +4,7 @@ from typing import List, Dict, Tuple
 from .note import Note
 from .common import get_logger
 from multiprocessing import Pool, cpu_count
-from .dtw import calculate_pitch_dtw_score, preprocess_sort_chords, calculate_note_dtw
-from .library_manager import get_reference_by_id
-from .load_midi import load_midi_notes
+from .dtw import calculate_pitch_dtw_score, calculate_note_dtw
 
 logger = get_logger(__name__)
 # --- Configuration (Can be placed in a config file or passed as argument) ---

@@ -10,7 +10,7 @@ from .note import Note, serialize_notes
 from .performance import Performance
 from .session_analysis import scan_performance, refine_match
 from .dtw import preprocess_sort_chords
-from .library_manager import get_reference_by_id
+from .library_manager import get_reference_by_id # TODO: Change to DB method? This is confusing
 
 logger = get_logger(__name__)
 

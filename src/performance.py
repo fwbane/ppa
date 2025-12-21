@@ -5,10 +5,7 @@ from typing import Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from .common import get_logger
-from .dtw import calculate_pitch_dtw_score
-from .load_midi import load_midi_notes
 from .note import Note
-from .library_manager import get_reference_by_id 
 from .session_manager import get_session_by_id
 
 

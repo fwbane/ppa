@@ -13,7 +13,6 @@ import shutil
 import tempfile
 import uuid
 from contextlib import asynccontextmanager
-from enum import Enum
 from pathlib import Path
 from typing import List, Optional
 
@@ -36,15 +35,13 @@ from .db_manager import (
 )
 from .library_manager import scan_directory_for_references
 from .session import Session
-from .note import Note, serialize_notes, _coerce_notes, _dict_to_note
+from .note import serialize_notes
 from .visualization import (
-    _build_reference_views, 
     _build_timing_viz, 
     _build_dynamics_viz, 
     _build_duration_viz, 
     _build_pitch_viz, 
     VisualizationType, 
-    NoteViewModel,
     VisualizationResponse, 
     COLORS
 )
@@ -83,11 +80,6 @@ def ensure_spans_have_ids(spans: List[dict]) -> List[dict]:
 
 class DirectoryScanRequest(BaseModel):
     directory_path: str
-
-
-
-
-
 
 
 @asynccontextmanager
