@@ -49,6 +49,7 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
                     start_time=note.start,
                     end_time=note.end,
                     velocity=note.velocity,
+                    duration=note.end - note.start,
                 )
             )
 

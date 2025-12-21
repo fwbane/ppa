@@ -77,6 +77,7 @@ describe('PerformanceDetailPage', () => {
 
     expect(await screen.findByText(/Performance Visualization/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Visualization/i })).toBeInTheDocument()
+    expect(screen.getByText(/Duration/i)).toBeInTheDocument()
   })
 })
 

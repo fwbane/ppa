@@ -29,14 +29,15 @@ class Performance:
 
     # Thresholds: Fraction of expected duration (e.g., 0.15 = 15% error)
     TIMING_THRESHOLDS = {
-        "---": 0.25,
-        "--": 0.15,
-        "-": 0.05,
-        "0": 0.05,
-        "+": 0.05,
-        "++": 0.15,
-        "+++": 0.25,
+        "---": 0.40,
+        "--": 0.25,
+        "-": 0.10,
+        "0": 0.00,
+        "+": 0.10,
+        "++": 0.25,
+        "+++": 0.40,
     }
+
 
     PITCH_THRESHOLDS = {
         "---": 3,
@@ -344,7 +345,7 @@ class Performance:
                     perf_note.pitch_mismatch_error
                     * self.weights["pitch_mismatch"]
                 )
-                duration_error = abs(perf_note.duration - D_expected)
+                duration_error = perf_note.duration - D_expected
                 duration_cost = (
                     duration_error
                     / D_expected
@@ -352,12 +353,14 @@ class Performance:
                 )
                 #TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
                 # TODO: Do we also need to be calculating this cost twice!?!?
-                perf_note.duration_error = duration_error/D_expected
+                perf_note.duration_error = duration_error  # Store absolute error (not normalized)
                 perf_note.duration_error_category = self._assign_timing_error_category(perf_note, D_expected, attribute="duration_error")
 
                 perf_note.dynamic_jerkiness = 0.0  # Placeholder for now TODO: calculate dynamics jerkiness 
                 perf_note.pitch_mismatch_error
                 perf_note.error_cost = timing_cost + pitch_cost + duration_cost
+                ref_note.mapped_start_time = perf_note.start_time
+
 
                 # --- Update Prediction for the NEXT matched note (n+1) ---
                 T_perf_last_matched_start = perf_note.start_time

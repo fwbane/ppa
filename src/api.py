@@ -26,6 +26,7 @@ from .db_manager import (
     DB_PATH,
     add_reference_midi,
     get_all_references,
+    get_reference_by_id,
     get_all_sessions,
     get_session_by_id,
     get_session_by_filename,
@@ -36,6 +37,7 @@ from .db_manager import (
 from .library_manager import scan_directory_for_references
 from .session import Session
 from .note import Note, serialize_notes
+from .visualization import COLORS
 
 logger = get_logger(__name__)
 
@@ -77,6 +79,7 @@ class VisualizationType(str, Enum):
 
     TIMING = "timing"
     DYNAMICS = "dynamics"
+    DURATION = "duration"
     PITCH = "pitch"
 
 
@@ -230,8 +233,8 @@ async def add_session_span_endpoint(
         end_time = request.end_time
 
         # Get reference data
-        reference_library = get_all_references(DB_PATH)
-        ref_data = next((r for r in reference_library if r["id"] == ref_id), None)
+        #TODO: Lol why do we not just have a get_reference_by_id function
+        ref_data = get_reference_by_id(id=ref_id, db_path=DB_PATH)
         if not ref_data:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -768,9 +771,6 @@ def _build_timing_viz(span: dict) -> VisualizationResponse:
     for note in performance_notes:
         match_type = str(note.match_type or "matched")
         timing_error = float(note.signed_timing_error or 0.0)
-        abs_error = abs(timing_error)
-        # 50ms threshold for color change
-        threshold = 0.05
 
         if match_type == "missed":
             color = "#9e9e9e"
@@ -781,9 +781,9 @@ def _build_timing_viz(span: dict) -> VisualizationResponse:
             opacity = 0.9
             hover = "Extra performance note"
         else:
-            color = "#4caf50" if abs_error <= threshold else "#ff5252"
+            color = COLORS.get(note.timing_error_category)
             direction = "late" if timing_error > 0 else "early"
-            hover = f"Timing {direction} by {timing_error * 1000:.0f} ms"
+            hover = f"Timing {direction} by {timing_error * 1000:.0f} ms<br>Error category: {note.timing_error_category}"
             opacity = 1.0
 
         perf_views.append(
@@ -852,6 +852,48 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
         performance_notes=perf_views,
     )
 
+def _build_duration_viz(span: dict) -> VisualizationResponse:
+    """Build duration-focused visualization."""
+    analysis = span.get("analysis_results") or {}
+    performance_notes: List[Note] = _coerce_notes(analysis.get("notes") or [])
+    logger.info(performance_notes[-1])
+    reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
+
+    reference_views = _build_reference_views(reference_notes)
+    perf_views: List[NoteViewModel] = []
+
+    for note in performance_notes:
+        match_type = str(note.match_type or "matched")
+        error = note.duration_error
+
+        if match_type == "additional":
+            color = "#ffa726"
+            opacity = 0.9
+            hover = "Extra performance note"
+        else:
+            color = COLORS.get(note.duration_error_category)
+            hover = (
+                f"Duration diff: {error * 1000:.0f} ms<br>Error category: {note.duration_error_category}"
+                if error
+                else "Duration matched"
+            )
+            opacity = 1.0
+
+        perf_views.append(
+            _note_to_view_model(
+                note,
+                color=color,
+                opacity=opacity,
+                hover_text=hover,
+            )
+        )
+    
+
+    return VisualizationResponse(
+        visualization_type=VisualizationType.DURATION,
+        reference_notes=reference_views,
+        performance_notes=perf_views,
+    )
 
 def _build_pitch_viz(span: dict) -> VisualizationResponse:
     """Build pitch-focused visualization highlighting mismatches."""
@@ -875,7 +917,7 @@ def _build_pitch_viz(span: dict) -> VisualizationResponse:
             opacity = 0.9
             hover = "Extra performance note"
         else:
-            color = "#ff5252" if mismatch else "#66bb6a"
+            color = COLORS.get(note.pitch_error_category)
             hover = (
                 f"Pitch diff: {mismatch} semitone(s)"
                 if mismatch
@@ -905,6 +947,7 @@ def _build_visualization_response(span: dict, visualization_type: VisualizationT
         VisualizationType.TIMING: _build_timing_viz,
         VisualizationType.DYNAMICS: _build_dynamics_viz,
         VisualizationType.PITCH: _build_pitch_viz,
+        VisualizationType.DURATION: _build_duration_viz,
     }
 
     strategy = strategies.get(visualization_type)

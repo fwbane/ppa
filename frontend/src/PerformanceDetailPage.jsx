@@ -310,6 +310,7 @@ const PerformanceDetailPage = () => {
               <MenuItem value="timing">Timing Accuracy</MenuItem>
               <MenuItem value="dynamics">Dynamics / Velocity</MenuItem>
               <MenuItem value="pitch">Pitch / Wrong Notes</MenuItem>
+              <MenuItem value="duration">Duration</MenuItem>
             </Select>
           </FormControl>
         </Stack>

@@ -290,6 +290,38 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
             conn.close()
 
 
+def get_reference_by_id(id: int, db_path: str = DB_PATH) -> Dict:
+    """Retrieves reference with corresponding id from the database."""
+    conn = None
+    references = []
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        cursor.execute(
+            f"SELECT id, title, composer, performer, filename, note_count, feature_vector FROM {REF_TABLE} WHERE id = ?",
+            (id,),
+        )
+        row = cursor.fetchone()
+
+        cols = [column[0] for column in cursor.description]
+
+        if not row:
+            return None
+
+        ref_data = dict(zip(cols, row))
+        if ref_data['feature_vector']:
+            feature_vector = list(map(int, ref_data['feature_vector'].split(',')))
+            ref_data['feature_vector'] = feature_vector
+
+        return ref_data
+    except sqlite3.Error as e:
+        logger.info("Error retrieving reference: %s", e)
+        return []
+    finally:
+        if conn:
+            conn.close()
+
 # --- Practice Session Functions (NEW) ---
 
 
