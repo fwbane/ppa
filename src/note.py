@@ -43,6 +43,7 @@ class Note:
     velocity: int
     previous_time_offset: float = 0.0
     next_time_offset: float = 0.0
+    duration: float = 0.0
 
     # --- Analysis Attributes (Populated by Performance.process_dtw_results) ---
 
@@ -59,6 +60,7 @@ class Note:
     pitch_error_category: str = "0"
     duration_error_category: str = "0"
     dynamic_jerkiness_category: str = "0"
+    
 
     error_cost: float = 0.0  # Aggregated cost for coloring/scoring
 
@@ -67,10 +69,6 @@ class Note:
 
     # Positioning for Extra Notes
     mapped_start_time: float = 0.0
-
-    @property
-    def duration(self) -> float:
-        return self.end_time - self.start_time
 
     def to_dict(self) -> dict:
         """Serialize this note using the shared schema for API and storage."""

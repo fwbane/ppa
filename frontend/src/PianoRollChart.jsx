@@ -32,7 +32,7 @@ const PianoRollChart = ({ notes, currentTime = 0, height = 320 }) => {
       "0": '#000000',
       "+": '#a05195',
       "++": '#d45087',
-      "++": '#f95d6a',      
+      "+++": '#f95d6a',      
       missed: '#7f7f7f',
       additional: '#ffa600',
       unaligned: '#c0c0c0',

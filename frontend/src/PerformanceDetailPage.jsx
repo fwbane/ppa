@@ -14,7 +14,7 @@ import {
   InputLabel,
 } from '@mui/material'
 import AudioPlayer from './AudioPlayer.jsx'
-import PianoRollChart from './PianoRollChart.jsx'
+import PianoRollPlot from './PianoRollPlot.jsx'
 
 const ANALYSIS_MODES = [
   { value: 'timing', label: 'Timing' },
@@ -79,6 +79,10 @@ const PerformanceDetailPage = () => {
   const [analysisMode, setAnalysisMode] = React.useState('overall')
   const [currentTime, setCurrentTime] = React.useState(0)
   const [audioUrl, setAudioUrl] = React.useState(null)
+  const [vizType, setVizType] = React.useState('timing')
+  const [vizData, setVizData] = React.useState(null)
+  const [vizLoading, setVizLoading] = React.useState(false)
+  const [vizError, setVizError] = React.useState(null)
 
   // Fetch session and performance data
   React.useEffect(() => {
@@ -120,23 +124,42 @@ const PerformanceDetailPage = () => {
     fetchPerformance()
   }, [sessionId, performanceId, navigate])
 
-  // Transform performance notes for PianoRollChart
-  const pianoRollNotes = React.useMemo(() => {
-    if (!performanceData?.analysis_results?.notes) {
-      return []
+  // Fetch backend-driven visualization data when selection changes
+  React.useEffect(() => {
+    const perfIndex = Number(performanceId)
+    if (Number.isNaN(numericSessionId) || Number.isNaN(perfIndex)) return
+
+    setVizLoading(true)
+    setVizError(null)
+
+    const controller = new AbortController()
+
+    const fetchVisualization = async () => {
+      try {
+        const response = await fetch(
+          `/api/sessions/${numericSessionId}/performances/${perfIndex}/visualization?type=${vizType}`,
+          { signal: controller.signal },
+        )
+
+        if (!response.ok) {
+          throw new Error(`Failed to fetch visualization: ${response.statusText}`)
+        }
+
+        const data = await response.json()
+        setVizData(data)
+      } catch (err) {
+        if (err.name === 'AbortError') return
+        console.error('Error fetching visualization:', err)
+        setVizError(err.message || 'Failed to load visualization')
+      } finally {
+        setVizLoading(false)
+      }
     }
 
-    return performanceData.analysis_results.notes.map((note) => ({
-      time_start: note.start_time,
-      time_end: note.end_time,
-      pitch: note.pitch,
-      status: note.match_type === 'matched' ? 'correct' : note.match_type === 'missed' ? 'missed' : 'extra',
-      error_category: note.error_category || null,
-      velocity: note.velocity,
-      signed_timing_error: note.signed_timing_error,
-      error_cost: note.error_cost,
-    }))
-  }, [performanceData])
+    fetchVisualization()
+
+    return () => controller.abort()
+  }, [numericSessionId, performanceId, vizType])
 
   const handleTimeUpdate = React.useCallback((time) => {
     setCurrentTime(time)
@@ -265,6 +288,58 @@ const PerformanceDetailPage = () => {
       </Stack>
 
       {/* Analysis Mode Selector + Metrics */}
+      {/* Performance Piano Roll */}
+      <Paper elevation={3} sx={{ p: 3 }}>
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          justifyContent="space-between"
+          alignItems={{ xs: 'flex-start', sm: 'center' }}
+          spacing={2}
+          sx={{ mb: 2 }}
+        >
+          <Typography variant="h6">
+            Performance Visualization
+          </Typography>
+          <FormControl size="small" sx={{ minWidth: 200 }}>
+            <InputLabel>Visualization</InputLabel>
+            <Select
+              value={vizType}
+              label="Visualization"
+              onChange={(e) => setVizType(e.target.value)}
+            >
+              <MenuItem value="timing">Timing Accuracy</MenuItem>
+              <MenuItem value="dynamics">Dynamics / Velocity</MenuItem>
+              <MenuItem value="pitch">Pitch / Wrong Notes</MenuItem>
+            </Select>
+          </FormControl>
+        </Stack>
+
+        {vizError && (
+          <Alert severity="error" sx={{ mb: 2 }}>
+            {vizError}
+          </Alert>
+        )}
+
+        {vizLoading ? (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <CircularProgress size={24} />
+            <Typography variant="body2" color="text.secondary">
+              Loading visualization...
+            </Typography>
+          </Box>
+        ) : vizData ? (
+          <PianoRollPlot
+            referenceNotes={vizData.reference_notes || []}
+            performanceNotes={vizData.performance_notes || []}
+            currentTime={currentTime}
+          />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            No visualization available yet.
+          </Typography>
+        )}
+      </Paper>
+
       <Paper elevation={3} sx={{ p: 3 }}>
         <Stack spacing={2}>
           <FormControl fullWidth>
@@ -347,20 +422,6 @@ const PerformanceDetailPage = () => {
         ) : (
           <Typography variant="body2" color="text.secondary">
             Audio player will be available when audio file is connected.
-          </Typography>
-        )}
-      </Paper>
-
-      {/* Performance Piano Roll */}
-      <Paper elevation={3} sx={{ p: 3 }}>
-        <Typography variant="h6" gutterBottom>
-          Performance Piano Roll - {ANALYSIS_MODES.find((m) => m.value === analysisMode)?.label || 'Overall'}
-        </Typography>
-        {pianoRollNotes.length > 0 ? (
-          <PianoRollChart notes={pianoRollNotes} currentTime={currentTime} />
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            No performance notes available.
           </Typography>
         )}
       </Paper>
