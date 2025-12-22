@@ -1,3 +1,4 @@
+import numpy as np
 from pydantic import BaseModel
 from .note import Note, _coerce_notes, _normalized_time_fields
 
@@ -19,6 +20,8 @@ class VisualizationType(str, Enum):
     DYNAMICS = "dynamics"
     DURATION = "duration"
     PITCH = "pitch"
+    EVENNESS = "evenness"
+    VELOCITY = "velocity"
 
 class NoteViewModel(BaseModel):
     """Frontend-facing representation of a note with styling metadata."""
@@ -39,6 +42,43 @@ class VisualizationResponse(BaseModel):
     reference_notes: List[NoteViewModel]
     performance_notes: List[NoteViewModel]
 
+
+
+
+def _get_color_from_velocity(velocity: int, mean: float, std: float) -> str:
+    """
+    Maps velocity to a hex color using a Blue-Grey-Red gradient.
+    Z <= -2: Max Blue (#1919CD)
+    Z == 0:  Neutral Grey (#555555)
+    Z >= 2:  Max Red (#CD1919)
+    """
+    if std < 1: std = 1
+    
+    # Calculate Z-score and clamp to [-2, 2]
+    z = (velocity - mean) / std
+    z_clamped = max(-2, min(2, z))
+
+    # Define our color anchors as RGB tuples
+    COLOR_BLUE = (25, 25, 205)   # #1919CD
+    COLOR_GREY = (85, 85, 85)    # #555555
+    COLOR_RED  = (205, 25, 25)   # #CD1919
+
+    if z_clamped < 0:
+        # Interpolate between Blue and Grey
+        # normalized_diff is 0.0 at z=0 (Grey) and 1.0 at z=-2 (Blue)
+        normalized_diff = abs(z_clamped) / 2
+        r = int(COLOR_GREY[0] + (COLOR_BLUE[0] - COLOR_GREY[0]) * normalized_diff)
+        g = int(COLOR_GREY[1] + (COLOR_BLUE[1] - COLOR_GREY[1]) * normalized_diff)
+        b = int(COLOR_GREY[2] + (COLOR_BLUE[2] - COLOR_GREY[2]) * normalized_diff)
+    else:
+        # Interpolate between Grey and Red
+        # normalized_diff is 0.0 at z=0 (Grey) and 1.0 at z=2 (Red)
+        normalized_diff = z_clamped / 2
+        r = int(COLOR_GREY[0] + (COLOR_RED[0] - COLOR_GREY[0]) * normalized_diff)
+        g = int(COLOR_GREY[1] + (COLOR_RED[1] - COLOR_GREY[1]) * normalized_diff)
+        b = int(COLOR_GREY[2] + (COLOR_RED[2] - COLOR_GREY[2]) * normalized_diff)
+
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 def _note_to_view_model(
     note,
@@ -151,22 +191,13 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
         perf_velocity = int(note.velocity or 0)
 
         delta = perf_velocity - int(ref_velocity or perf_velocity)
-        if match_type == "missed":
-            color = "#9e9e9e"
-            opacity = 0.4
-            hover = "Missed reference note"
-        elif match_type == "additional":
+        if match_type == "additional":
             color = "#ffa726"
             opacity = 0.9
             hover = "Extra performance note"
         else:
-            if delta > 5:
-                color = "#ff7043"  # louder than reference
-            elif delta < -5:
-                color = "#42a5f5"  # softer than reference
-            else:
-                color = "#66bb6a"  # close to reference
-            hover = f"Velocity diff: {delta}"
+            color = COLORS.get(note.dynamic_jerkiness_category)
+            hover = f"Velocity diff: {delta}<br>Jerkiness: {note.dynamic_jerkiness}"
             opacity = 1.0
 
         perf_views.append(
@@ -180,6 +211,106 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
 
     return VisualizationResponse(
         visualization_type=VisualizationType.DYNAMICS,
+        reference_notes=reference_views,
+        performance_notes=perf_views,
+    )
+
+def _build_velocity_viz(span: dict) -> VisualizationResponse:
+    analysis = span.get("analysis_results") or {}
+    performance_notes = _coerce_notes(analysis.get("notes") or [])
+    reference_notes = _coerce_notes(analysis.get("reference_notes") or [])
+
+    reference_views = _build_reference_views(reference_notes)
+    ref_by_index = {idx: note for idx, note in enumerate(reference_notes)}
+    
+    # --- Calculate Population Stats ---
+    velocities = [n.velocity for n in performance_notes]
+    if not velocities:
+        return VisualizationResponse(visualization_type=VisualizationType.VELOCITY, 
+                                   reference_notes=[], performance_notes=[])
+    
+    mean_vel = np.mean(velocities)
+    std_vel = np.std(velocities)
+    
+    perf_views = []
+    for note in performance_notes:
+        match_type = str(note.match_type or "matched")
+        ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
+        ref_note = ref_by_index.get(ref_idx)
+        
+        perf_velocity = int(note.velocity or 0)
+        
+        if match_type == "additional":
+            color = "#ffa726" # Orange for extra notes
+            opacity = 0.8
+            hover = f"Extra Note<br>Velocity: {perf_velocity}"
+        else:
+            # 1. Calculate dynamic color based on Z-score
+            color = _get_color_from_velocity(perf_velocity, mean_vel, std_vel)
+            
+            # 2. Calculate delta vs reference if available
+            if ref_note:
+                delta = perf_velocity - ref_note.velocity
+                delta_str = f"{'+' if delta >= 0 else ''}{delta}"
+            else:
+                delta_str = "N/A"
+            
+            hover = (
+                f"Velocity: {perf_velocity} ({delta_str} vs Ref)<br>"
+                f"Jerkiness: {note.dynamic_jerkiness:.2f}"
+            )
+            opacity = 1.0
+
+        perf_views.append(
+            _note_to_view_model(
+                note,
+                color=color,
+                opacity=opacity,
+                hover_text=hover,
+            )
+        )
+
+    return VisualizationResponse(
+        visualization_type=VisualizationType.VELOCITY,
+        reference_notes=reference_views,
+        performance_notes=perf_views,
+    )
+
+def _build_evenness_viz(span: dict) -> VisualizationResponse:
+    """Build tempo evenness visualization based on onset offset ratios."""
+    analysis = span.get("analysis_results") or {}
+    performance_notes: List[Note] = _coerce_notes(analysis.get("notes") or [])
+    reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
+
+    reference_views = _build_reference_views(reference_notes)
+    ref_by_index = {idx: note for idx, note in enumerate(reference_notes or [])}
+    perf_views: List[NoteViewModel] = []
+
+    for note in performance_notes:
+        match_type = str(note.match_type or "matched")
+        ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
+
+
+        if match_type == "additional":
+            color = "#ffa726"
+            opacity = 0.9
+            hover = "Extra performance note"
+        else:
+            color = COLORS.get(note.tempo_evenness_category)
+            hover = f"Tempo evenness: {note.tempo_evenness}<br>Error category: {note.tempo_evenness_category}"
+            opacity = 1.0
+
+        perf_views.append(
+            _note_to_view_model(
+                note,
+                color=color,
+                opacity=opacity,
+                hover_text=hover,
+            )
+        )
+
+    return VisualizationResponse(
+        visualization_type=VisualizationType.EVENNESS,
         reference_notes=reference_views,
         performance_notes=perf_views,
     )

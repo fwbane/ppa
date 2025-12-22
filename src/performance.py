@@ -106,86 +106,118 @@ class Performance:
         self,
         matched_notes: List[Union[Tuple[Note, Note], None]],
         current_index: int,
-    ) -> float:
+    ) -> Tuple[float, float]: # <--- Returns (Prediction Mean, Evenness Std)
         """
-        Calculates the average duration ratio (Perf/Ref) of the last K matched notes.
-        Discards max and min ratios in window if they are more than 2 standard deviations from the mean.
+        Returns:
+            mean_ratio: The filtered average ratio (for prediction).
+            std_ratio: The raw standard deviation (for evenness measurement).
         """
-        # Determine the start index for the look-back window
         start_index = max(0, current_index - self.LOCAL_PRED_WINDOW)
 
-        # Slice the window of past matched notes and filter out None entries
+        # Slice the window of past matched notes
         history = [
             pair
             for pair in matched_notes[start_index:current_index]
             if pair is not None
         ]
 
+        # Default if no history
         if not history:
-            # For the first note(s), assume a ratio of 1.0 (no tempo change)
-            return 1.0
+            return 1.0, 0.0
 
         ratios = []
-        next_ratios = []
-        last_ratios = []
+        
+        # --- SAME LOGIC AS BEFORE ---
         for ref_note, perf_note in history:
+            # Use simple duration ratio or IOI ratio
+            ref_val = ref_note.duration if ref_note.duration > 1e-6 else 1e-6
+            ratios.append(perf_note.duration / ref_val)
             
-            ref_dur = ref_note.duration
-            perf_dur = perf_note.duration
-            ref_next_offset = ref_note.next_time_offset
-            perf_next_offset = perf_note.next_time_offset
-            ref_last_offset = ref_note.previous_time_offset
-            perf_last_offset = perf_note.previous_time_offset
+            # Note: If you want to be more robust, include next_time_offset ratios here too
+            # as you did in your original code.
+        
+        if len(ratios) < 2:
+            return np.mean(ratios) if ratios else 1.0, 0.0
 
-            # Avoid division by zero for infinitesimally short notes
-            if ref_dur > 1e-6:
-                ratios.append(perf_dur / ref_dur)
-            else:
-                # If reference duration is zero, assume ratio of 1.0
-                ratios.append(1.0)
-            if ref_next_offset > 1e-6:
-                next_ratios.append(perf_next_offset / ref_next_offset)
-            else:
-                next_ratios.append(1.0)
-            if ref_last_offset > 1e-6:
-                last_ratios.append(perf_last_offset / ref_last_offset)
-            else:
-                last_ratios.append(1.0)
+        # 1. Calculate Evenness (Raw Standard Deviation)
+        # We want the jitter BEFORE filtering outliers
+        raw_std = np.std(ratios)
 
-        all_offset_ratios = next_ratios + last_ratios
-        # Need at least 3 ratios to meaningfully filter outliers
-        if len(ratios) < 3:
-            return np.mean(all_offset_ratios)
+        # 2. Calculate Prediction (Filtered Mean)
+        # Same outlier removal logic as you had
+        mean_ratio = np.mean(ratios)
+        std_ratio = raw_std # Local var for filtering logic
 
-        # Calculate mean and standard deviation
-        mean_ratio = np.mean(all_offset_ratios)
-        std_ratio = np.std(all_offset_ratios)
-
-        # If standard deviation is very small, no need to filter
-        if std_ratio < 1e-6:
-            return mean_ratio
-
-        # Filter outliers: remove max and min if they are more than 2 std devs from mean
         filtered_ratios = ratios.copy()
-        max_ratio = max(filtered_ratios)
-        min_ratio = min(filtered_ratios)
+        if std_ratio > 1e-6:
+            max_ratio = max(filtered_ratios)
+            min_ratio = min(filtered_ratios)
+            
+            if max_ratio > mean_ratio + 2 * std_ratio:
+                filtered_ratios.remove(max_ratio)
+            if filtered_ratios and min_ratio < mean_ratio - 2 * std_ratio:
+                if min_ratio in filtered_ratios:
+                    filtered_ratios.remove(min_ratio)
 
-        # Remove max if it's an outlier
-        if max_ratio > mean_ratio + 2 * std_ratio:
-            filtered_ratios.remove(max_ratio)
+        final_mean = np.mean(filtered_ratios) if filtered_ratios else mean_ratio
 
-        # Remove min if it's an outlier (only if we still have ratios left)
-        if filtered_ratios and min_ratio < mean_ratio - 2 * std_ratio:
-            # Only remove min if it's different from max (in case we already removed it)
-            if min_ratio in filtered_ratios:
-                filtered_ratios.remove(min_ratio)
+        return final_mean, raw_std
 
-        # If we filtered out all ratios, return the original mean
-        if not filtered_ratios:
-            return mean_ratio
+    def _get_local_dynamics_jerk(
+        self,
+        matched_notes: List[Union[Tuple[Note, Note], None]],
+        current_index: int,
+    ) -> float:
+        """
+        Calculates the 'jerk' (2nd derivative of velocity) leading up to the current note.
+        Collapses chords in the history to single velocity averages.
+        """
+        start_index = max(0, current_index - self.LOCAL_PRED_WINDOW)
+        
+        # We only need the Performance notes from history
+        perf_history = [
+            pair[1] 
+            for pair in matched_notes[start_index : current_index + 1] # Include CURRENT note
+            if pair is not None
+        ]
+        
+        if len(perf_history) < 3:
+            return 0.0
 
-        # Return the mean of filtered ratios
-        return np.mean(filtered_ratios)
+        # 1. Collapse Chords (Group by Start Time)
+        # We create a mini time-series of (time, avg_velocity)
+        time_series = []
+        current_group = []
+        current_start = -1.0
+        
+        for note in perf_history:
+            # If this note is simultaneous with the previous one (tolerance check)
+            if abs(note.start_time - current_start) < 0.05:
+                current_group.append(note.velocity)
+            else:
+                # Commit previous group
+                if current_group:
+                    time_series.append(np.mean(current_group))
+                # Start new group
+                current_start = note.start_time
+                current_group = [note.velocity]
+                
+        # Append final group
+        if current_group:
+            time_series.append(np.mean(current_group))
+            
+        if len(time_series) < 3:
+            return 0.0
+            
+        # 2. Calculate 2nd Derivative on the last 3 data points
+        # Jerk = (Vel_current - Vel_last) - (Vel_last - Vel_2nd_last)
+        v_curr = time_series[-1]
+        v_last = time_series[-2]
+        v_prev = time_series[-3]
+        
+        velocity_jerk = abs((v_curr - v_last) - (v_last - v_prev))
+        
+        return velocity_jerk
 
     def process_dtw_results(self) -> None:
         """Calculates tempo-relative errors using a local, predictive model."""
@@ -297,6 +329,17 @@ class Performance:
                     ref_note.pitch - perf_note.pitch
                 )
                 perf_note.pitch_error_category = self._assign_pitch_error_category(perf_note, attribute="pitch_mismatch_error")
+                alpha_avg, tempo_std_dev = self._get_local_tempo_ratio(
+                    matched_notes_data, i
+                )
+
+                perf_note.tempo_evenness = tempo_std_dev
+                perf_note.tempo_evenness_category = self._assign_tempo_error_category(tempo_std_dev)
+                
+                dyn_jerk = self._get_local_dynamics_jerk(matched_notes_data, i)
+
+                perf_note.dynamic_jerkiness = dyn_jerk
+                perf_note.dynamic_jerkiness_category = self._assign_dynamics_category(dyn_jerk)                
 
                 # --- Calculation ---
                 if T_perf_predicted_next is None:
@@ -314,9 +357,6 @@ class Performance:
                     T_expected_start = T_perf_predicted_next
 
                     # Expected duration is simply the Ref duration scaled by the average alpha
-                    alpha_avg = self._get_local_tempo_ratio(
-                        matched_notes_data, i
-                    )
                     D_expected = ref_note.duration  * alpha_avg
                     O_expected = ref_note.previous_time_offset * alpha_avg
 
@@ -350,13 +390,13 @@ class Performance:
                 )
                 #TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
                 # TODO: Do we also need to be calculating this cost twice!?!?
+
                 perf_note.duration_error = duration_error  # Store absolute error (not normalized)
                 perf_note.duration_error_category = self._assign_timing_error_category(perf_note, D_expected, attribute="duration_error")
 
-                perf_note.dynamic_jerkiness = 0.0  # Placeholder for now TODO: calculate dynamics jerkiness 
-                perf_note.pitch_mismatch_error
                 perf_note.error_cost = timing_cost + pitch_cost + duration_cost
                 ref_note.mapped_start_time = perf_note.start_time
+                
 
 
                 # --- Update Prediction for the NEXT matched note (n+1) ---
@@ -365,9 +405,9 @@ class Performance:
                 O_ref_last_matched = ref_note.next_time_offset
 
                 # Calculate new alpha based on the history *including* the current note
-                alpha_next = self._get_local_tempo_ratio(
+                alpha_next, _ = self._get_local_tempo_ratio(
                     matched_notes_data, i + 1
-                ) # TODO: Should we just re-use alpha_avg to avoid extra computation?
+                )
 
                 # 
                 T_perf_predicted_next = (
@@ -404,6 +444,45 @@ class Performance:
                 perf_note.match_type = "additional"
                 perf_note.error_category = "additional"
                 perf_note.error_cost = self.weights["insertion_penalty"]
+
+    def _assign_tempo_error_category(self, std_dev: float) -> str:
+        cat = "0"
+        if std_dev < 0.0:
+            val = abs(std_dev)
+            if val >= 0.10:
+                cat = "-"
+            elif val >= 0.25:
+                cat = "--"
+            elif val >= 0.40:
+                cat = "---"
+        else:
+            if std_dev >= 0.10:
+                cat = "+"
+            elif std_dev >= 0.25:
+                cat = "++"
+            elif std_dev >= 0.40:
+                cat = "+++"
+        return cat
+
+    def _assign_dynamics_category(self, dyn_jerk: float) -> str:
+        cat = "0"
+        if dyn_jerk < 0:
+            val = abs(dyn_jerk)
+            if val >= 5:
+                cat = "-"
+            elif val >= 15:
+                cat = "--"
+            elif val > 25:
+                cat = "---"
+        else:
+            if dyn_jerk >= 5:
+                cat = "+"
+            elif dyn_jerk >= 15:
+                cat = "++"
+            elif dyn_jerk > 25:
+                cat = "+++"
+        return cat            
+
 
     def _assign_pitch_error_category(
         self, note: Note, attribute: str = "pitch_mismatch_error"

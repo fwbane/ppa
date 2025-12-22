@@ -22,10 +22,12 @@ def _build_note_serialization_payload(note: "Note") -> Dict[str, Any]:
         "pitch_mismatch_error": int(note.pitch_mismatch_error),
         "duration_error": float(note.duration_error),
         "dynamic_jerkiness": float(note.dynamic_jerkiness),
+        "tempo_evenness": float(note.tempo_evenness),
         "timing_error_category": note.timing_error_category,
         "pitch_error_category": note.pitch_error_category,
         "duration_error_category": note.duration_error_category,
         "dynamic_jerkiness_category": note.dynamic_jerkiness_category,
+        "tempo_evenness_category": note.tempo_evenness_category,
         "error_cost": float(note.error_cost),
         "ref_note_index": int(note.ref_note_index),
         "mapped_start_time": float(note.mapped_start_time),
@@ -56,11 +58,13 @@ class Note:
     signed_timing_error: float = 0.0  # Seconds. Positive=Late, Negative=Early
     pitch_mismatch_error: int = 0  # Semitones
     duration_error: float = 0.0
+    tempo_evenness: float = 0.0
     dynamic_jerkiness: float = 0.0
     timing_error_category: str = "0"
     pitch_error_category: str = "0"
     duration_error_category: str = "0"
     dynamic_jerkiness_category: str = "0"
+    tempo_evenness_category: str = "0"
     
 
     error_cost: float = 0.0  # Aggregated cost for coloring/scoring
@@ -129,11 +133,13 @@ def _dict_to_note(note_dict: dict) -> Note:
         signed_timing_error=float(note_dict.get("signed_timing_error", 0.0) or 0.0),
         pitch_mismatch_error=int(note_dict.get("pitch_mismatch_error", 0) or 0),
         duration_error=float(note_dict.get("duration_error", 0.0) or 0.0),
+        tempo_evenness=float(note_dict.get("tempo_evenness", 0.0) or 0.0),
         dynamic_jerkiness=float(note_dict.get("dynamic_jerkiness", 0.0) or 0.0),
         timing_error_category=str(note_dict.get("timing_error_category", "0")),
         pitch_error_category=str(note_dict.get("pitch_error_category", "0")),
         duration_error_category=str(note_dict.get("duration_error_category", "0")),
         dynamic_jerkiness_category=str(note_dict.get("dynamic_jerkiness_category", "0")),
+        tempo_evenness_category=str(note_dict.get("tempo_evenness_category", "0")),
         error_cost=float(note_dict.get("error_cost", 0.0) or 0.0),
         ref_note_index=int(note_dict.get("ref_note_index", -1) or -1),
         mapped_start_time=float(note_dict.get("mapped_start_time", start_time) or start_time),

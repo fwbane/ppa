@@ -89,7 +89,7 @@ class Session:
             ref = get_reference_by_id(reference_library, ref_id)
             reference_notes = load_midi_notes(ref['filename'])
             cost, startidx, endidx, path = refine_match(
-                reference_notes=reference_notes,
+                reference_notes=reference_notes, # TODO: missed notes being assigned here but not retained/saved
                 performance_notes=self.performance_notes,
                 start_idx=match[2],
                 end_idx=match[3],

@@ -343,11 +343,13 @@ NOTE_SCHEMA_DEFAULTS = {
     "signed_timing_error": 0.0,
     "pitch_mismatch_error": 0,
     "duration_error": 0.0,
+    "tempo_evenness": 0.0,
     "dynamic_jerkiness": 0.0,
     "timing_error_category": "0",
     "pitch_error_category": "0",
     "duration_error_category": "0",
     "dynamic_jerkiness_category": "0",
+    "tempo_evenness_category": "0",
     "error_cost": 0.0,
     "ref_note_index": -1,
     "mapped_start_time": 0.0,
@@ -375,6 +377,7 @@ def _ensure_note_schema(note: Dict[str, Any]) -> Dict[str, Any]:
     sanitized["duration"] = float(duration_value)
     sanitized["signed_timing_error"] = float(sanitized["signed_timing_error"])
     sanitized["duration_error"] = float(sanitized["duration_error"])
+    sanitized["tempo_evenness"] = float(sanitized["tempo_evenness"])
     sanitized["dynamic_jerkiness"] = float(sanitized["dynamic_jerkiness"])
     sanitized["error_cost"] = float(sanitized["error_cost"])
     sanitized["mapped_start_time"] = float(sanitized["mapped_start_time"])
@@ -390,6 +393,7 @@ def _ensure_note_schema(note: Dict[str, Any]) -> Dict[str, Any]:
         "pitch_error_category",
         "duration_error_category",
         "dynamic_jerkiness_category",
+        "tempo_evenness_category",
     ]
     for field in str_fields:
         sanitized[field] = str(sanitized.get(field, NOTE_SCHEMA_DEFAULTS[field]))

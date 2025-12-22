@@ -307,10 +307,13 @@ const PerformanceDetailPage = () => {
               label="Visualization"
               onChange={(e) => setVizType(e.target.value)}
             >
-              <MenuItem value="timing">Timing Accuracy</MenuItem>
-              <MenuItem value="dynamics">Dynamics / Velocity</MenuItem>
               <MenuItem value="pitch">Pitch / Wrong Notes</MenuItem>
+              <MenuItem value="timing">Timing Accuracy</MenuItem>
+              <MenuItem value="dynamics">Dynamic evenness</MenuItem>
+              <MenuItem value="evenness">Tempo evenness</MenuItem>
+              <MenuItem value="velocity">Note velocity</MenuItem>
               <MenuItem value="duration">Duration</MenuItem>
+
             </Select>
           </FormControl>
         </Stack>
