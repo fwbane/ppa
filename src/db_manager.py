@@ -1,4 +1,3 @@
-import json
 import os
 import sqlite3
 import uuid
@@ -44,6 +43,8 @@ DB_PATH = "./data/reference_library.db"
 TEST_DB_PATH = "./data/reference_library_test.db"
 REF_TABLE = "reference_midis"
 SESSION_TABLE = "practice_sessions"
+SPANS_TABLE = "practice_spans"
+NOTES_TABLE = "performance_notes"
 
 
 def _column_exists(cursor, table_name: str, column_name: str) -> bool:
@@ -54,13 +55,16 @@ def _column_exists(cursor, table_name: str, column_name: str) -> bool:
 
 
 def init_db(db_path: str = DB_PATH):
-    """Initializes the SQLite database and creates both reference and session tables."""
+    """Initializes the SQLite database and creates all tables with normalized schema."""
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
+        
+        # Enable foreign keys
+        cursor.execute("PRAGMA foreign_keys = ON")
 
-        # 1. Reference MIDI Table (Existing)
+        # 1. Reference MIDI Table
         cursor.execute(f"""
             CREATE TABLE IF NOT EXISTS {REF_TABLE} (
                 id INTEGER PRIMARY KEY,
@@ -73,43 +77,73 @@ def init_db(db_path: str = DB_PATH):
             )
         """)
 
-        # 2. Practice Sessions Table (NEW)
+        # 2. Practice Sessions Table (normalized - no spans_data JSON blob)
         cursor.execute(f"""
             CREATE TABLE IF NOT EXISTS {SESSION_TABLE} (
                 id INTEGER PRIMARY KEY,
-                timestamp TEXT NOT NULL,          -- File creation time (ISO format)
-                filename TEXT NOT NULL UNIQUE,    -- Path/name of the recording file
-                duration REAL,                    -- Total duration in seconds
-                spans_data TEXT,                   -- JSON list of identified spans and analysis results
-                user_score REAL,                  -- User-provided score or rating
-                audio_filepath TEXT               -- Path to the recorded audio file
+                timestamp TEXT NOT NULL,
+                filename TEXT NOT NULL UNIQUE,
+                duration REAL,
+                user_score REAL DEFAULT 0.0,
+                audio_filepath TEXT DEFAULT ''
             )
         """)
 
-        # 3. Migrate existing tables if needed (add missing columns)
-        # Check if table exists first
-        cursor.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-            (SESSION_TABLE,)
-        )
-        table_exists = cursor.fetchone() is not None
-        
-        if table_exists:
-            # Check if user_score column exists, if not add it
-            if not _column_exists(cursor, SESSION_TABLE, "user_score"):
-                logger.info("Adding user_score column to practice_sessions table")
-                try:
-                    cursor.execute(f"ALTER TABLE {SESSION_TABLE} ADD COLUMN user_score REAL DEFAULT 0.0")
-                except sqlite3.OperationalError as e:
-                    logger.warning(f"Could not add user_score column: {e}")
-            
-            # Check if audio_filepath column exists, if not add it
-            if not _column_exists(cursor, SESSION_TABLE, "audio_filepath"):
-                logger.info("Adding audio_filepath column to practice_sessions table")
-                try:
-                    cursor.execute(f"ALTER TABLE {SESSION_TABLE} ADD COLUMN audio_filepath TEXT DEFAULT ''")
-                except sqlite3.OperationalError as e:
-                    logger.warning(f"Could not add audio_filepath column: {e}")
+        # 3. Practice Spans Table (normalized from JSON)
+        # Note: reference_id foreign key is not strictly enforced to allow orphaned spans
+        # (spans referencing deleted references) and for backward compatibility with tests
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS {SPANS_TABLE} (
+                id INTEGER PRIMARY KEY,
+                session_id INTEGER NOT NULL,
+                reference_id INTEGER NOT NULL DEFAULT 0,
+                span_uuid TEXT,
+                start_note_index INTEGER,
+                end_note_index INTEGER,
+                start_time REAL,
+                end_time REAL,
+                dtw_cost REAL,
+                ref_title TEXT,
+                FOREIGN KEY(session_id) REFERENCES {SESSION_TABLE}(id) ON DELETE CASCADE
+            )
+        """)
+
+        # 4. Performance Notes Table (normalized from JSON)
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS {NOTES_TABLE} (
+                id INTEGER PRIMARY KEY,
+                span_id INTEGER NOT NULL,
+                ref_note_index INTEGER DEFAULT -1,
+                pitch INTEGER,
+                start_time REAL,
+                end_time REAL,
+                duration REAL,
+                velocity INTEGER,
+                match_type TEXT DEFAULT 'unaligned',
+                error_category TEXT DEFAULT '0',
+                signed_timing_error REAL DEFAULT 0.0,
+                pitch_mismatch_error INTEGER DEFAULT 0,
+                duration_error REAL DEFAULT 0.0,
+                tempo_evenness REAL DEFAULT 0.0,
+                dynamic_jerkiness REAL DEFAULT 0.0,
+                timing_error_category TEXT DEFAULT '0',
+                pitch_error_category TEXT DEFAULT '0',
+                duration_error_category TEXT DEFAULT '0',
+                dynamic_jerkiness_category TEXT DEFAULT '0',
+                tempo_evenness_category TEXT DEFAULT '0',
+                error_cost REAL DEFAULT 0.0,
+                mapped_start_time REAL DEFAULT 0.0,
+                previous_time_offset REAL DEFAULT 0.0,
+                next_time_offset REAL DEFAULT 0.0,
+                FOREIGN KEY(span_id) REFERENCES {SPANS_TABLE}(id) ON DELETE CASCADE
+            )
+        """)
+
+        # 5. Create indexes for performance
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_spans_session ON {SPANS_TABLE}(session_id)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_spans_reference ON {SPANS_TABLE}(reference_id)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_notes_span ON {NOTES_TABLE}(span_id)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_notes_ref_index ON {NOTES_TABLE}(ref_note_index, span_id)")
 
         conn.commit()
         print(f"Database initialized at {db_path}.")
@@ -436,6 +470,113 @@ def _sanitize_spans(spans: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any
     return [_sanitize_span(span) for span in spans]
 
 
+def _insert_span_and_notes(
+    cursor,
+    session_id: int,
+    span: Dict[str, Any],
+) -> int:
+    """
+    Insert a single span and its notes into the database.
+    
+    Args:
+        cursor: Database cursor
+        session_id: The parent session ID
+        span: Span data dictionary
+        
+    Returns:
+        The new span ID
+    """
+    # Ensure span has UUID
+    span = _ensure_span_id(span.copy())
+    
+    # Extract span-level data
+    reference_id = span.get("ref_id", 0)
+    span_uuid = span.get("span_id")
+    start_note_index = span.get("start_note_index")
+    end_note_index = span.get("end_note_index")
+    start_time = span.get("start_time", 0.0)
+    end_time = span.get("end_time", 0.0)
+    ref_title = span.get("ref_title", "")
+    
+    # Get DTW cost from analysis_results if present
+    analysis_results = span.get("analysis_results") or {}
+    dtw_cost = analysis_results.get("dtw_cost", span.get("alignment_score", 0.0))
+    
+    # Insert span
+    cursor.execute(
+        f"""
+        INSERT INTO {SPANS_TABLE} 
+        (session_id, reference_id, span_uuid, start_note_index, end_note_index, 
+         start_time, end_time, dtw_cost, ref_title)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            session_id,
+            reference_id,
+            span_uuid,
+            start_note_index,
+            end_note_index,
+            start_time,
+            end_time,
+            dtw_cost,
+            ref_title,
+        ),
+    )
+    span_id = cursor.lastrowid
+    
+    # Get notes from analysis_results or directly from span
+    notes = analysis_results.get("notes") or span.get("performance_notes") or []
+    
+    # Prepare notes for bulk insert
+    notes_data = []
+    for note in notes:
+        if isinstance(note, dict):
+            sanitized = _ensure_note_schema(note)
+            notes_data.append((
+                span_id,
+                sanitized.get("ref_note_index", -1),
+                sanitized.get("pitch", 0),
+                sanitized.get("start_time", 0.0),
+                sanitized.get("end_time", 0.0),
+                sanitized.get("duration", 0.0),
+                sanitized.get("velocity", 0),
+                sanitized.get("match_type", "unaligned"),
+                sanitized.get("error_category", "0"),
+                sanitized.get("signed_timing_error", 0.0),
+                sanitized.get("pitch_mismatch_error", 0),
+                sanitized.get("duration_error", 0.0),
+                sanitized.get("tempo_evenness", 0.0),
+                sanitized.get("dynamic_jerkiness", 0.0),
+                sanitized.get("timing_error_category", "0"),
+                sanitized.get("pitch_error_category", "0"),
+                sanitized.get("duration_error_category", "0"),
+                sanitized.get("dynamic_jerkiness_category", "0"),
+                sanitized.get("tempo_evenness_category", "0"),
+                sanitized.get("error_cost", 0.0),
+                sanitized.get("mapped_start_time", 0.0),
+                sanitized.get("previous_time_offset", 0.0),
+                sanitized.get("next_time_offset", 0.0),
+            ))
+    
+    # Bulk insert notes
+    if notes_data:
+        cursor.executemany(
+            f"""
+            INSERT INTO {NOTES_TABLE} 
+            (span_id, ref_note_index, pitch, start_time, end_time, duration, velocity,
+             match_type, error_category, signed_timing_error, pitch_mismatch_error,
+             duration_error, tempo_evenness, dynamic_jerkiness, timing_error_category,
+             pitch_error_category, duration_error_category, dynamic_jerkiness_category,
+             tempo_evenness_category, error_cost, mapped_start_time, previous_time_offset,
+             next_time_offset)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            notes_data,
+        )
+    
+    return span_id
+
+
 def add_practice_session(
     timestamp: str,
     filename: str,
@@ -447,22 +588,32 @@ def add_practice_session(
     session_id: Optional[int] = None,
 ) -> Optional[int]:
     """
-    Adds a new practice session record, including the results of the span analysis.
-    If session_id is provided, updates that session. Otherwise, if a session with the same filename already exists, 
-    returns the existing ID instead of creating a duplicate.
-    """
-    # Ensure all spans have IDs before saving
-    spans_analysis = [_ensure_span_id(span.copy()) for span in spans_analysis]
-    sanitized_spans = _sanitize_spans(spans_analysis)
+    Adds a new practice session record with normalized relational storage.
     
+    If session_id is provided, updates that session's spans. 
+    If a session with the same filename exists, updates it instead of creating a duplicate.
+    
+    Args:
+        timestamp: ISO format timestamp
+        filename: Path to the performance MIDI file
+        duration: Total duration in seconds
+        spans_analysis: List of span analysis data
+        db_path: Path to database file
+        user_score: User-provided score
+        audio_filepath: Path to recorded audio file
+        session_id: Optional existing session ID to update
+        
+    Returns:
+        Session ID if successful, None otherwise
+    """
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON")
 
         # If session_id is provided, update that specific session
         if session_id is not None:
-            # Verify the session exists
             cursor.execute(
                 f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
             )
@@ -473,14 +624,20 @@ def add_practice_session(
                     "Updating existing practice session ID: %s with new data.",
                     session_id,
                 )
-                # Update the spans_data for the existing session
-                spans_json = json.dumps(
-                    convert_numpy_types(sanitized_spans)
-                )
+                # Update session metadata
                 cursor.execute(
-                    f"UPDATE {SESSION_TABLE} SET spans_data = ?, duration = ?, timestamp = ?, filename = ? WHERE id = ?",
-                    (spans_json, duration, timestamp, filename, session_id),
+                    f"UPDATE {SESSION_TABLE} SET duration = ?, timestamp = ?, filename = ? WHERE id = ?",
+                    (duration, timestamp, filename, session_id),
                 )
+                # Delete old spans (cascade deletes notes)
+                cursor.execute(
+                    f"DELETE FROM {SPANS_TABLE} WHERE session_id = ?",
+                    (session_id,),
+                )
+                # Insert new spans and notes
+                for span in spans_analysis:
+                    _insert_span_and_notes(cursor, session_id, span)
+                
                 conn.commit()
                 logger.info("Updated practice session: ID %s", session_id)
                 return session_id
@@ -499,64 +656,199 @@ def add_practice_session(
         if existing:
             existing_id = existing[0]
             logger.info(
-                "Practice session with filename '%s' already exists in DB with ID: %s. Updating spans data.",
+                "Practice session with filename '%s' already exists in DB with ID: %s. Updating.",
                 filename,
                 existing_id,
             )
-            # Update the spans_data for the existing session
-            # Convert NumPy types to native Python types before JSON serialization
-            spans_analysis_clean = convert_numpy_types(sanitized_spans)
-            spans_json = json.dumps(spans_analysis_clean)
+            # Update session metadata
             cursor.execute(
-                f"UPDATE {SESSION_TABLE} SET spans_data = ?, duration = ?, timestamp = ? WHERE id = ?",
-                (spans_json, duration, timestamp, existing_id),
+                f"UPDATE {SESSION_TABLE} SET duration = ?, timestamp = ? WHERE id = ?",
+                (duration, timestamp, existing_id),
             )
+            # Delete old spans (cascade deletes notes)
+            cursor.execute(
+                f"DELETE FROM {SPANS_TABLE} WHERE session_id = ?",
+                (existing_id,),
+            )
+            # Insert new spans and notes
+            for span in spans_analysis:
+                _insert_span_and_notes(cursor, existing_id, span)
+            
             conn.commit()
             logger.info("Updated practice session: ID %s", existing_id)
             return existing_id
 
-        # Convert the complex list of spans into a JSON string for storage
-        # Convert NumPy types to native Python types before JSON serialization
-        spans_analysis_clean = convert_numpy_types(sanitized_spans)
-        spans_json = json.dumps(spans_analysis_clean)
-
+        # Insert new session
         cursor.execute(
             f"""
-            INSERT INTO {SESSION_TABLE} (timestamp, filename, duration, spans_data, user_score, audio_filepath)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """,
-            (timestamp, filename, duration, spans_json, user_score, audio_filepath),
+            INSERT INTO {SESSION_TABLE} (timestamp, filename, duration, user_score, audio_filepath)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (timestamp, filename, duration, user_score, audio_filepath),
         )
+        new_session_id = cursor.lastrowid
+        
+        # Insert spans and notes
+        for span in spans_analysis:
+            _insert_span_and_notes(cursor, new_session_id, span)
 
         conn.commit()
-        new_id = cursor.lastrowid
-        logger.info("Added new practice session: ID %s", new_id)
-        return new_id
+        logger.info("Added new practice session: ID %s", new_session_id)
+        return new_session_id
 
-    except sqlite3.IntegrityError:
-        # Fallback: This should not happen if we check first, but handle it gracefully
+    except sqlite3.IntegrityError as e:
         logger.warning(
-            "Integrity error: Session with filename '%s' already exists (should have been caught by check).",
+            "Integrity error adding session '%s': %s",
             filename,
+            e,
         )
-        # Try to get the existing ID
-        try:
-            cursor.execute(
-                f"SELECT id FROM {SESSION_TABLE} WHERE filename = ?",
-                (filename,),
-            )
-            existing = cursor.fetchone()
-            if existing:
-                return existing[0]
-        except Exception:
-            pass
+        if conn:
+            conn.rollback()
         return None
     except sqlite3.Error as e:
         logger.error("Error adding practice session: %s", e)
+        if conn:
+            conn.rollback()
         return None
     finally:
         if conn:
             conn.close()
+
+
+def _safe_str(value, default: str = "") -> str:
+    """Safely convert a value to string, handling bytes from SQLite."""
+    if value is None:
+        return default
+    if isinstance(value, bytes):
+        try:
+            return value.decode('utf-8')
+        except UnicodeDecodeError:
+            # If UTF-8 fails, try latin-1 which accepts any byte
+            return value.decode('latin-1')
+    return str(value)
+
+
+def _safe_float(value, default: float = 0.0) -> float:
+    """Safely convert a value to float."""
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_int(value, default: int = 0) -> int:
+    """Safely convert a value to int."""
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
+    """
+    Reconstruct spans and notes structure from normalized tables.
+    
+    Args:
+        cursor: Database cursor
+        session_id: The session ID to fetch spans for
+        
+    Returns:
+        List of span dictionaries with analysis_results containing notes
+    """
+    # Fetch all spans for this session
+    cursor.execute(
+        f"""
+        SELECT id, reference_id, span_uuid, start_note_index, end_note_index,
+               start_time, end_time, dtw_cost, ref_title
+        FROM {SPANS_TABLE}
+        WHERE session_id = ?
+        ORDER BY start_time
+        """,
+        (session_id,),
+    )
+    span_rows = cursor.fetchall()
+    
+    spans = []
+    for span_row in span_rows:
+        span_id = span_row[0]
+        
+        # Fetch all notes for this span
+        cursor.execute(
+            f"""
+            SELECT ref_note_index, pitch, start_time, end_time, duration, velocity,
+                   match_type, error_category, signed_timing_error, pitch_mismatch_error,
+                   duration_error, tempo_evenness, dynamic_jerkiness, timing_error_category,
+                   pitch_error_category, duration_error_category, dynamic_jerkiness_category,
+                   tempo_evenness_category, error_cost, mapped_start_time, previous_time_offset,
+                   next_time_offset
+            FROM {NOTES_TABLE}
+            WHERE span_id = ?
+            ORDER BY start_time
+            """,
+            (span_id,),
+        )
+        note_rows = cursor.fetchall()
+        
+        # Build notes list with safe type conversions
+        notes = []
+        for note_row in note_rows:
+            notes.append({
+                "ref_note_index": _safe_int(note_row[0], -1),
+                "pitch": _safe_int(note_row[1], 0),
+                "start_time": _safe_float(note_row[2], 0.0),
+                "end_time": _safe_float(note_row[3], 0.0),
+                "duration": _safe_float(note_row[4], 0.0),
+                "velocity": _safe_int(note_row[5], 0),
+                "match_type": _safe_str(note_row[6], "unaligned"),
+                "error_category": _safe_str(note_row[7], "0"),
+                "signed_timing_error": _safe_float(note_row[8], 0.0),
+                "pitch_mismatch_error": _safe_int(note_row[9], 0),
+                "duration_error": _safe_float(note_row[10], 0.0),
+                "tempo_evenness": _safe_float(note_row[11], 0.0),
+                "dynamic_jerkiness": _safe_float(note_row[12], 0.0),
+                "timing_error_category": _safe_str(note_row[13], "0"),
+                "pitch_error_category": _safe_str(note_row[14], "0"),
+                "duration_error_category": _safe_str(note_row[15], "0"),
+                "dynamic_jerkiness_category": _safe_str(note_row[16], "0"),
+                "tempo_evenness_category": _safe_str(note_row[17], "0"),
+                "error_cost": _safe_float(note_row[18], 0.0),
+                "mapped_start_time": _safe_float(note_row[19], 0.0),
+                "previous_time_offset": _safe_float(note_row[20], 0.0),
+                "next_time_offset": _safe_float(note_row[21], 0.0),
+            })
+        
+        # Count match types for summary
+        matched_count = sum(1 for n in notes if n.get("match_type") == "matched")
+        missed_count = sum(1 for n in notes if n.get("match_type") == "missed")
+        additional_count = sum(1 for n in notes if n.get("match_type") == "additional")
+        
+        # Build span dictionary with analysis_results structure for API compatibility
+        # Use safe conversions for all fields to handle bytes from SQLite
+        span_dict = {
+            "span_id": _safe_str(span_row[2], ""),  # span_uuid
+            "ref_id": _safe_int(span_row[1], 0),   # reference_id
+            "ref_title": _safe_str(span_row[8], ""),
+            "start_note_index": _safe_int(span_row[3]),
+            "end_note_index": _safe_int(span_row[4]),
+            "start_time": _safe_float(span_row[5], 0.0),
+            "end_time": _safe_float(span_row[6], 0.0),
+            "analysis_results": {
+                "dtw_cost": _safe_float(span_row[7], 0.0),
+                "avg_tempo_ratio": 1.0,  # TODO: Calculate from notes if needed
+                "matched_count": matched_count,
+                "missed_count": missed_count,
+                "additional_count": additional_count,
+                "notes": notes,
+                "reference_notes": [],  # Reference notes fetched from reference_midis when needed
+            },
+        }
+        spans.append(span_dict)
+    
+    return spans
 
 
 def get_session_by_filename(
@@ -564,7 +856,7 @@ def get_session_by_filename(
 ) -> Optional[Dict]:
     """
     Retrieves a practice session by filename (checks by basename to handle different paths).
-    Returns the session data if found, None otherwise.
+    Returns the session data with spans reconstructed from normalized tables.
     """
     conn = None
     try:
@@ -576,7 +868,7 @@ def get_session_by_filename(
 
         # Check for exact filename match first
         cursor.execute(
-            f"SELECT id, timestamp, filename, duration, spans_data, user_score, audio_filepath FROM {SESSION_TABLE} WHERE filename = ?",
+            f"SELECT id, timestamp, filename, duration, user_score, audio_filepath FROM {SESSION_TABLE} WHERE filename = ?",
             (filename,),
         )
         row = cursor.fetchone()
@@ -584,11 +876,11 @@ def get_session_by_filename(
         # If not found, check by basename
         if not row:
             cursor.execute(
-                f"SELECT id, timestamp, filename, duration, spans_data, user_score, audio_filepath FROM {SESSION_TABLE}",
+                f"SELECT id, timestamp, filename, duration, user_score, audio_filepath FROM {SESSION_TABLE}",
             )
             all_rows = cursor.fetchall()
             for r in all_rows:
-                stored_filename = r[2]  # filename is at index 2
+                stored_filename = _safe_str(r[2], "")  # filename is at index 2
                 if os.path.basename(stored_filename) == filename_basename:
                     row = r
                     break
@@ -596,16 +888,19 @@ def get_session_by_filename(
         if not row:
             return None
 
-        cols = ["id", "timestamp", "filename", "duration", "spans_data", "user_score", "audio_filepath"]
-        session_data = dict(zip(cols, row))
+        session_id = _safe_int(row[0])
+        # Use safe conversions for all fields
+        session_data = {
+            "id": session_id,
+            "timestamp": _safe_str(row[1], ""),
+            "filename": _safe_str(row[2], ""),
+            "duration": _safe_float(row[3], 0.0),
+            "user_score": _safe_float(row[4], 0.0),
+            "audio_filepath": _safe_str(row[5], ""),
+        }
 
-        # Convert the JSON string back into a Python list/dict structure
-        if session_data["spans_data"]:
-            spans = json.loads(session_data["spans_data"])
-            session_data["spans"] = _sanitize_spans(spans)
-        else:
-            session_data["spans"] = []
-        del session_data["spans_data"]  # Clean up the raw JSON key
+        # Reconstruct spans from normalized tables
+        session_data["spans"] = _reconstruct_spans_from_db(cursor, session_id)
 
         return session_data
 
@@ -620,8 +915,16 @@ def get_session_by_filename(
 def get_session_by_id(
     session_id: int, db_path: str = DB_PATH
 ) -> Optional[Dict]:
-    """Retrieves a single practice session record and parses the spans data."""
-    # Log the absolute path being used
+    """
+    Retrieves a single practice session record with spans reconstructed from normalized tables.
+    
+    Args:
+        session_id: The session ID to retrieve
+        db_path: Path to database file
+        
+    Returns:
+        Session dictionary with spans array, or None if not found
+    """
     abs_db_path = os.path.abspath(db_path)
     logger.info(f"=== GET_SESSION_BY_ID (session {session_id}) ===")
     logger.info(f"Database path: {abs_db_path}")
@@ -632,7 +935,7 @@ def get_session_by_id(
         cursor = conn.cursor()
 
         cursor.execute(
-            f"SELECT id, timestamp, filename, duration, spans_data, user_score, audio_filepath FROM {SESSION_TABLE} WHERE id = ?",
+            f"SELECT id, timestamp, filename, duration, user_score, audio_filepath FROM {SESSION_TABLE} WHERE id = ?",
             (session_id,),
         )
         row = cursor.fetchone()
@@ -640,25 +943,28 @@ def get_session_by_id(
         if not row:
             return None
 
-        cols = ["id", "timestamp", "filename", "duration", "spans_data", "user_score", "audio_filepath"]
-        session_data = dict(zip(cols, row))
+        # Use safe conversions for all fields to handle potential bytes from SQLite
+        session_data = {
+            "id": _safe_int(row[0]),
+            "timestamp": _safe_str(row[1], ""),
+            "filename": _safe_str(row[2], ""),
+            "duration": _safe_float(row[3], 0.0),
+            "user_score": _safe_float(row[4], 0.0),
+            "audio_filepath": _safe_str(row[5], ""),
+        }
 
-        # Convert the JSON string back into a Python list/dict structure
-        if session_data["spans_data"]:
-            spans = json.loads(session_data["spans_data"])
-            session_data["spans"] = _sanitize_spans(spans)
-            # Log first span for debugging
-            if session_data["spans"]:
-                first_span = session_data["spans"][0]
-                logger.info(f"GET - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
-        else:
-            session_data["spans"] = []
-        del session_data["spans_data"]  # Clean up the raw JSON key
+        # Reconstruct spans from normalized tables
+        session_data["spans"] = _reconstruct_spans_from_db(cursor, session_id)
+        
+        # Log first span for debugging
+        if session_data["spans"]:
+            first_span = session_data["spans"][0]
+            logger.info(f"GET - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
 
         return session_data
 
     except sqlite3.Error as e:
-        print(f"Error retrieving session: {e}")
+        logger.error(f"Error retrieving session: {e}")
         return None
     finally:
         if conn:
@@ -671,7 +977,8 @@ def update_session_spans(
     db_path: str = DB_PATH,
 ) -> bool:
     """
-    Updates the spans_data for an existing practice session.
+    Updates the spans for an existing practice session using normalized relational storage.
+    Deletes existing spans/notes and inserts new ones in a single transaction.
     
     Args:
         session_id: The session ID to update
@@ -681,7 +988,6 @@ def update_session_spans(
     Returns:
         True if update was successful, False otherwise
     """
-    # Log the absolute path being used
     abs_db_path = os.path.abspath(db_path)
     logger.info(f"=== UPDATE_SESSION_SPANS ===")
     logger.info(f"Database path: {abs_db_path}")
@@ -691,66 +997,52 @@ def update_session_spans(
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON")
 
-        # Check if session exists and get current data
+        # Check if session exists
         cursor.execute(
-            f"SELECT id, spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
+            f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
         )
         existing = cursor.fetchone()
         if not existing:
             logger.warning(f"Session {session_id} not found for update")
             return False
         
-        # Log current state BEFORE update
-        if existing[1]:
-            current_spans = json.loads(existing[1])
-            if current_spans:
-                first_span = current_spans[0]
-                logger.info(f"BEFORE UPDATE - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
-
-        sanitized_spans = _sanitize_spans(spans_analysis)
-        # Convert the spans to JSON string
-        # Convert NumPy types to native Python types before JSON serialization
-        spans_analysis_clean = convert_numpy_types(sanitized_spans)
-        spans_json = json.dumps(spans_analysis_clean)
-        
         # Log what we're about to save
-        if sanitized_spans:
-            first_new_span = sanitized_spans[0]
+        if spans_analysis:
+            first_new_span = spans_analysis[0]
             logger.info(f"SAVING - First span: start={first_new_span.get('start_time')}, end={first_new_span.get('end_time')}")
         
-        logger.info(f"Updating session {session_id} with {len(sanitized_spans)} spans")
+        logger.info(f"Updating session {session_id} with {len(spans_analysis)} spans")
 
-        # Update the spans_data
+        # Delete old spans (cascade deletes notes due to foreign key)
         cursor.execute(
-            f"UPDATE {SESSION_TABLE} SET spans_data = ? WHERE id = ?",
-            (spans_json, session_id),
+            f"DELETE FROM {SPANS_TABLE} WHERE session_id = ?",
+            (session_id,),
         )
-        
-        rows_affected = cursor.rowcount
-        logger.info(f"UPDATE query executed, rows affected: {rows_affected}")
+        deleted_count = cursor.rowcount
+        logger.info(f"Deleted {deleted_count} old spans")
+
+        # Insert new spans and notes
+        for span in spans_analysis:
+            _insert_span_and_notes(cursor, session_id, span)
 
         conn.commit()
         logger.info(f"Committed transaction for session {session_id}")
         
-        # Verify the update by reading back the data
+        # Verify by counting new spans
         cursor.execute(
-            f"SELECT spans_data FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
+            f"SELECT COUNT(*) FROM {SPANS_TABLE} WHERE session_id = ?", (session_id,)
         )
-        result = cursor.fetchone()
-        if result and result[0]:
-            verified_spans = json.loads(result[0])
-            if verified_spans:
-                first_verified = verified_spans[0]
-                logger.info(f"AFTER UPDATE - First span: start={first_verified.get('start_time')}, end={first_verified.get('end_time')}")
-            logger.info(f"Verified: Session {session_id} spans_data updated successfully")
-        else:
-            logger.warning(f"Warning: Could not verify update for session {session_id}")
+        span_count = cursor.fetchone()[0]
+        logger.info(f"Verified: Session {session_id} now has {span_count} spans")
         
         return True
 
     except sqlite3.Error as e:
         logger.error(f"Error updating session spans: {e}")
+        if conn:
+            conn.rollback()
         return False
     finally:
         if conn:
@@ -773,27 +1065,29 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
         )
         rows = cursor.fetchall()
 
-        cols = ["id", "timestamp", "filename", "duration", "user_score", "audio_filepath"]
-
         for row in rows:
-            session_data = dict(zip(cols, row))
+            # Use safe conversions for all fields
+            session_id = _safe_int(row[0])
+            timestamp = _safe_str(row[1], "")
+            filename = _safe_str(row[2], "")
+            duration = _safe_float(row[3], 0.0)
+            user_score = _safe_float(row[4], 0.0)
+            audio_filepath = _safe_str(row[5], "")
+            
             # Extract title from filename (basename without extension)
-            filename = session_data["filename"]
             title = os.path.basename(filename)
             if title.endswith(".mid"):
                 title = title[:-4]
 
             # Format for frontend
             session_info = {
-                "id": session_data["id"],
+                "id": session_id,
                 "title": title,
-                "date": session_data["timestamp"].split("T")[0]
-                if "T" in session_data["timestamp"]
-                else session_data["timestamp"][:10],
+                "date": timestamp.split("T")[0] if "T" in timestamp else timestamp[:10] if len(timestamp) >= 10 else timestamp,
                 "status": "Analyzed",  # Default status,
-                "duration": session_data["duration"],
-                "user_score": session_data["user_score"],
-                "audio_filepath": session_data["audio_filepath"],
+                "duration": duration,
+                "user_score": user_score,
+                "audio_filepath": audio_filepath,
             }
             sessions.append(session_info)
 
@@ -801,6 +1095,211 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
     except sqlite3.Error as e:
         logger.info("Error retrieving sessions: %s", e)
         return []
+    finally:
+        if conn:
+            conn.close()
+
+
+# --- Statistics Functions (NEW) ---
+
+
+def get_note_statistics(
+    reference_id: int,
+    ref_note_index: int,
+    db_path: str = DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    """
+    Get aggregate statistics for a specific note across all practice sessions.
+    
+    This enables efficient SQL-based aggregation without loading JSON blobs.
+    
+    Args:
+        reference_id: The reference MIDI ID
+        ref_note_index: The note index within the reference (e.g., note #339)
+        db_path: Path to database file
+        
+    Returns:
+        Dictionary with aggregate statistics, or None if no data found:
+        {
+            "reference_id": int,
+            "ref_note_index": int,
+            "times_played": int,
+            "avg_timing_error": float,
+            "min_timing_error": float,
+            "max_timing_error": float,
+            "std_timing_error": float,
+            "avg_duration_error": float,
+            "avg_pitch_mismatch": float,
+            "avg_error_cost": float,
+            "match_type_counts": {"matched": int, "missed": int, "additional": int, ...}
+        }
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Main aggregation query
+        cursor.execute(
+            f"""
+            SELECT 
+                COUNT(pn.id) as times_played,
+                AVG(pn.signed_timing_error) as avg_timing_error,
+                MIN(pn.signed_timing_error) as min_timing_error,
+                MAX(pn.signed_timing_error) as max_timing_error,
+                AVG(pn.duration_error) as avg_duration_error,
+                AVG(pn.pitch_mismatch_error) as avg_pitch_mismatch,
+                AVG(pn.error_cost) as avg_error_cost
+            FROM {NOTES_TABLE} pn
+            JOIN {SPANS_TABLE} ps ON pn.span_id = ps.id
+            WHERE ps.reference_id = ? AND pn.ref_note_index = ?
+            """,
+            (reference_id, ref_note_index),
+        )
+        row = cursor.fetchone()
+        
+        if not row or row[0] == 0:
+            return None
+        
+        times_played = row[0]
+        
+        # Calculate standard deviation for timing error
+        cursor.execute(
+            f"""
+            SELECT 
+                SUM((pn.signed_timing_error - ?) * (pn.signed_timing_error - ?)) / ?
+            FROM {NOTES_TABLE} pn
+            JOIN {SPANS_TABLE} ps ON pn.span_id = ps.id
+            WHERE ps.reference_id = ? AND pn.ref_note_index = ?
+            """,
+            (row[1], row[1], times_played, reference_id, ref_note_index),
+        )
+        variance_row = cursor.fetchone()
+        std_timing_error = (variance_row[0] ** 0.5) if variance_row and variance_row[0] else 0.0
+        
+        # Get match type distribution
+        cursor.execute(
+            f"""
+            SELECT pn.match_type, COUNT(*) as count
+            FROM {NOTES_TABLE} pn
+            JOIN {SPANS_TABLE} ps ON pn.span_id = ps.id
+            WHERE ps.reference_id = ? AND pn.ref_note_index = ?
+            GROUP BY pn.match_type
+            """,
+            (reference_id, ref_note_index),
+        )
+        match_type_rows = cursor.fetchall()
+        match_type_counts = {match_type: count for match_type, count in match_type_rows}
+        
+        return {
+            "reference_id": reference_id,
+            "ref_note_index": ref_note_index,
+            "times_played": times_played,
+            "avg_timing_error": row[1] if row[1] is not None else 0.0,
+            "min_timing_error": row[2] if row[2] is not None else 0.0,
+            "max_timing_error": row[3] if row[3] is not None else 0.0,
+            "std_timing_error": std_timing_error,
+            "avg_duration_error": row[4] if row[4] is not None else 0.0,
+            "avg_pitch_mismatch": row[5] if row[5] is not None else 0.0,
+            "avg_error_cost": row[6] if row[6] is not None else 0.0,
+            "match_type_counts": match_type_counts,
+        }
+
+    except sqlite3.Error as e:
+        logger.error(f"Error getting note statistics: {e}")
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_reference_statistics(
+    reference_id: int,
+    db_path: str = DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    """
+    Get aggregate statistics for an entire reference piece across all practice sessions.
+    
+    Args:
+        reference_id: The reference MIDI ID
+        db_path: Path to database file
+        
+    Returns:
+        Dictionary with aggregate statistics for the entire piece:
+        {
+            "reference_id": int,
+            "total_practice_sessions": int,
+            "total_spans": int,
+            "total_notes_played": int,
+            "avg_timing_error": float,
+            "avg_duration_error": float,
+            "avg_dtw_cost": float,
+            "problematic_notes": [{"ref_note_index": int, "avg_error": float}, ...]
+        }
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Overall statistics
+        cursor.execute(
+            f"""
+            SELECT 
+                COUNT(DISTINCT ps.session_id) as total_sessions,
+                COUNT(DISTINCT ps.id) as total_spans,
+                COUNT(pn.id) as total_notes,
+                AVG(pn.signed_timing_error) as avg_timing_error,
+                AVG(pn.duration_error) as avg_duration_error,
+                AVG(ps.dtw_cost) as avg_dtw_cost
+            FROM {SPANS_TABLE} ps
+            LEFT JOIN {NOTES_TABLE} pn ON pn.span_id = ps.id
+            WHERE ps.reference_id = ?
+            """,
+            (reference_id,),
+        )
+        row = cursor.fetchone()
+        
+        if not row or row[0] == 0:
+            return None
+        
+        # Find problematic notes (highest average error cost)
+        cursor.execute(
+            f"""
+            SELECT 
+                pn.ref_note_index,
+                AVG(pn.error_cost) as avg_error,
+                COUNT(*) as times_played
+            FROM {NOTES_TABLE} pn
+            JOIN {SPANS_TABLE} ps ON pn.span_id = ps.id
+            WHERE ps.reference_id = ? AND pn.ref_note_index >= 0
+            GROUP BY pn.ref_note_index
+            HAVING COUNT(*) >= 2
+            ORDER BY avg_error DESC
+            LIMIT 10
+            """,
+            (reference_id,),
+        )
+        problematic_rows = cursor.fetchall()
+        problematic_notes = [
+            {"ref_note_index": r[0], "avg_error": r[1], "times_played": r[2]}
+            for r in problematic_rows
+        ]
+        
+        return {
+            "reference_id": reference_id,
+            "total_practice_sessions": row[0],
+            "total_spans": row[1],
+            "total_notes_played": row[2] if row[2] else 0,
+            "avg_timing_error": row[3] if row[3] is not None else 0.0,
+            "avg_duration_error": row[4] if row[4] is not None else 0.0,
+            "avg_dtw_cost": row[5] if row[5] is not None else 0.0,
+            "problematic_notes": problematic_notes,
+        }
+
+    except sqlite3.Error as e:
+        logger.error(f"Error getting reference statistics: {e}")
+        return None
     finally:
         if conn:
             conn.close()

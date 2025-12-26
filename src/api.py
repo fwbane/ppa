@@ -29,6 +29,8 @@ from .db_manager import (
     get_all_sessions,
     get_session_by_id,
     get_session_by_filename,
+    get_note_statistics,
+    get_reference_statistics,
     init_db,
     update_reference,
     update_session_spans,
@@ -690,6 +692,48 @@ async def get_performance_visualization(
             )
 
         span = spans[performance_id]
+        
+        # Load reference notes dynamically if not present
+        # (Reference notes are not stored in the normalized DB, fetched on demand)
+        analysis_results = span.get("analysis_results") or {}
+        if not analysis_results.get("reference_notes"):
+            ref_id = span.get("ref_id")
+            if ref_id:
+                ref_data = get_reference_by_id(ref_id, DB_PATH)
+                if ref_data and ref_data.get("filename"):
+                    try:
+                        from .load_midi import load_midi_notes
+                        reference_notes = load_midi_notes(ref_data["filename"])
+                        # Serialize reference notes for visualization
+                        analysis_results["reference_notes"] = [
+                            {
+                                "pitch": int(n.pitch),
+                                "start_time": float(n.start_time),
+                                "end_time": float(n.end_time),
+                                "velocity": int(n.velocity),
+                                "duration": float(n.end_time - n.start_time),
+                                "match_type": "unaligned",  # Will be updated based on performance notes
+                            }
+                            for n in reference_notes
+                        ]
+                        # Mark reference notes as matched/missed based on performance notes
+                        perf_notes = analysis_results.get("notes") or []
+                        matched_ref_indices = set()
+                        for pn in perf_notes:
+                            ref_idx = pn.get("ref_note_index", -1)
+                            if ref_idx >= 0 and pn.get("match_type") == "matched":
+                                matched_ref_indices.add(ref_idx)
+                        
+                        for idx, ref_note in enumerate(analysis_results["reference_notes"]):
+                            if idx in matched_ref_indices:
+                                ref_note["match_type"] = "matched"
+                            else:
+                                ref_note["match_type"] = "missed"
+                        
+                        span["analysis_results"] = analysis_results
+                    except Exception as e:
+                        logger.warning(f"Could not load reference notes for ref_id {ref_id}: {e}")
+        
         visualization = _build_visualization_response(span, viz_type)
         return visualization
     except HTTPException:
@@ -1061,6 +1105,117 @@ async def add_reference(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error processing session: {str(e)}",
+        )
+
+
+@app.get("/api/v1/references/{reference_id}/stats")
+async def get_reference_stats_endpoint(reference_id: int):
+    """
+    Get aggregate statistics for a reference piece across all practice sessions.
+    
+    This endpoint leverages the normalized database schema to efficiently 
+    compute statistics without loading JSON blobs.
+    
+    Args:
+        reference_id: Reference ID
+        
+    Returns:
+        Aggregate statistics including:
+        - Total practice sessions and spans
+        - Average timing/duration errors
+        - Average DTW cost
+        - Top 10 problematic notes (by error cost)
+    """
+    try:
+        # Verify reference exists
+        ref = get_reference_by_id(reference_id, DB_PATH)
+        if not ref:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {reference_id} not found",
+            )
+        
+        stats = get_reference_statistics(reference_id, DB_PATH)
+        
+        if not stats:
+            return {
+                "reference_id": reference_id,
+                "total_practice_sessions": 0,
+                "total_spans": 0,
+                "total_notes_played": 0,
+                "avg_timing_error": 0.0,
+                "avg_duration_error": 0.0,
+                "avg_dtw_cost": 0.0,
+                "problematic_notes": [],
+                "message": "No practice data found for this reference",
+            }
+        
+        return stats
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting reference stats for {reference_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error getting reference statistics: {str(e)}",
+        )
+
+
+@app.get("/api/v1/references/{reference_id}/notes/{ref_note_index}/stats")
+async def get_note_stats_endpoint(reference_id: int, ref_note_index: int):
+    """
+    Get aggregate statistics for a specific note in a reference piece.
+    
+    This is the key endpoint enabled by database normalization - it answers:
+    "How do I efficiently get the average timing_error for note #339 in reference #27?"
+    
+    Args:
+        reference_id: Reference ID
+        ref_note_index: Note index within the reference (0-based)
+        
+    Returns:
+        Aggregate statistics for this specific note:
+        - Times played across all sessions
+        - Average/min/max/std timing error
+        - Average duration error
+        - Average pitch mismatch
+        - Match type distribution (matched/missed/additional counts)
+    """
+    try:
+        # Verify reference exists
+        ref = get_reference_by_id(reference_id, DB_PATH)
+        if not ref:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Reference {reference_id} not found",
+            )
+        
+        stats = get_note_statistics(reference_id, ref_note_index, DB_PATH)
+        
+        if not stats:
+            return {
+                "reference_id": reference_id,
+                "ref_note_index": ref_note_index,
+                "times_played": 0,
+                "avg_timing_error": 0.0,
+                "min_timing_error": 0.0,
+                "max_timing_error": 0.0,
+                "std_timing_error": 0.0,
+                "avg_duration_error": 0.0,
+                "avg_pitch_mismatch": 0.0,
+                "avg_error_cost": 0.0,
+                "match_type_counts": {},
+                "message": "No practice data found for this note",
+            }
+        
+        return stats
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting note stats for ref {reference_id} note {ref_note_index}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error getting note statistics: {str(e)}",
         )
 
 
