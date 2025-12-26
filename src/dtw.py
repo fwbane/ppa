@@ -7,6 +7,31 @@ from .note import Note
 
 logger = get_logger(__name__)
 
+THRESHOLDS = {'arp': 0.15,
+              'scale': 0.15,
+              'default': 0.35}
+
+REFINED_THRESHOLDS = {'arp': 6.0,
+                      'scale': 6.0,
+                      'default': 10.0}
+
+def get_raw_threshold(fp: str) -> float:
+    if '_arp_' in fp:
+        return THRESHOLDS['arp']
+    elif '_scale_' in fp:
+        return THRESHOLDS['scale']
+    else:
+        return THRESHOLDS['default']
+    
+def get_refined_threshold(fp: str) -> float:
+    if '_arp_' in fp:
+        return REFINED_THRESHOLDS['arp']
+    elif '_scale_' in fp:
+        return REFINED_THRESHOLDS['scale']
+    else:
+        return REFINED_THRESHOLDS['default']
+
+
 def preprocess_sort_chords(notes: List[Note], tolerance: float = 0.05) -> List[Note]:
     """Sorts simultaneous notes by pitch to allow DTW to match chords regardless of note order.
     Returns a new list of notes where near-simultaneous notes are sorted by pitch for sequence matching"""
@@ -85,23 +110,28 @@ def calculate_pitch_dtw_score(
     reference_notes: List[int],
     performance_notes: List[int],
     threshold_value: float = np.inf
-) -> Tuple[float, int, int]:
+) -> List[Tuple[float, int, int]]:
     """
     Calculates the DTW score between two sequences of MIDI pitch values.
     Used for coarse-grain matching of performance to reference. 
     Returns the total cost and the start and end indexes.
     """
     sa = subsequence_alignment(reference_notes, performance_notes)
-    match = sa.best_match()
-    
-    if match and match.value <= threshold_value:
-        startidx, endidx = match.segment
-        cost = match.value
+    matches = sa.best_matches()
+    return_matches = []
+    for match in matches:
+        if match.value <= threshold_value:
+            startidx, endidx = match.segment
+            cost = match.value
+            return_matches.append((cost, startidx, endidx))
+        else:
+            cost = None
+            startidx = -1 
+            endidx = -1
+    if return_matches:
+        return return_matches
     else:
-        cost = None
-        startidx = -1 
-        endidx = -1
-    return cost, startidx, endidx
+        return [(cost, startidx, endidx)]
 
 def calculate_note_dtw(
         reference_notes: List[Note],
@@ -147,7 +177,7 @@ def calculate_note_dtw(
     for i in range(1, N + 1):
         C[i, 0] = i * W["deletion_penalty"]
     for j in range(1, M + 1):
-        C[0, j] = j * W["insertion_penalty"]
+        C[0, j] = 0.0  # Open-begin: no penalty for starting at any point in the performance slice
 
     # --- D. Forward Pass (Calculation) ---
     for i in range(1, N + 1):
@@ -222,6 +252,5 @@ def calculate_note_dtw(
     # The span is defined by the min and max ORIGINAL indices encountered in the path
     j_start = min(perf_indices_in_path)
     j_end = max(perf_indices_in_path)
-    final_score = final_score/(j_end-j_start)
     
     return final_score, j_start, j_end, path

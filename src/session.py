@@ -9,7 +9,7 @@ from .load_midi import load_midi_notes
 from .note import Note, serialize_notes
 from .performance import Performance
 from .session_analysis import scan_performance, refine_match
-from .dtw import preprocess_sort_chords
+from .dtw import preprocess_sort_chords, preprocess_sort_chords_with_map, get_refined_threshold
 from .library_manager import get_reference_by_id # TODO: Change to DB method? This is confusing
 
 logger = get_logger(__name__)
@@ -58,7 +58,9 @@ class Session:
                 if self.performance_notes
                 else 0.0
             )
-            self.feature_vector: List[int] = [n.pitch for n in preprocess_sort_chords(self.performance_notes)]
+            # Use the mapping version to allow translating indices back to original performance notes
+            sorted_notes, self.performance_map = preprocess_sort_chords_with_map(self.performance_notes)
+            self.feature_vector: List[int] = [n.pitch for n in sorted_notes]
         if self.session_id is None and not skip_auto_save:
             self.session_id = self.save_to_db()
 
@@ -88,11 +90,17 @@ class Session:
             ref_id = match[0]
             ref = get_reference_by_id(reference_library, ref_id)
             reference_notes = load_midi_notes(ref['filename'])
+            refined_threshold = get_refined_threshold(ref['filename'])
+            # Translate sorted feature vector indices back to original performance note indices
+            orig_start_idx = self.performance_map[match[2]]
+            orig_end_idx = self.performance_map[match[3]]
+            
             cost, startidx, endidx, path = refine_match(
                 reference_notes=reference_notes, # TODO: missed notes being assigned here but not retained/saved
                 performance_notes=self.performance_notes,
-                start_idx=match[2],
-                end_idx=match[3],
+                start_idx=orig_start_idx,
+                end_idx=orig_end_idx,
+                threshold_value=refined_threshold
             )
             if cost is not None and startidx != -1 and endidx != -1:
                 refined_matches.append((ref_id, cost, startidx, endidx, path))

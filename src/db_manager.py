@@ -770,11 +770,15 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
         """,
         (session_id,),
     )
+    
+    # Use column names for robustness
+    span_columns = [col[0] for col in cursor.description]
     span_rows = cursor.fetchall()
     
     spans = []
     for span_row in span_rows:
-        span_id = span_row[0]
+        row_dict = dict(zip(span_columns, span_row))
+        span_id_db = row_dict["id"]
         
         # Fetch all notes for this span
         cursor.execute(
@@ -789,36 +793,39 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
             WHERE span_id = ?
             ORDER BY start_time
             """,
-            (span_id,),
+            (span_id_db,),
         )
+        
+        note_columns = [col[0] for col in cursor.description]
         note_rows = cursor.fetchall()
         
         # Build notes list with safe type conversions
         notes = []
         for note_row in note_rows:
+            nr = dict(zip(note_columns, note_row))
             notes.append({
-                "ref_note_index": _safe_int(note_row[0], -1),
-                "pitch": _safe_int(note_row[1], 0),
-                "start_time": _safe_float(note_row[2], 0.0),
-                "end_time": _safe_float(note_row[3], 0.0),
-                "duration": _safe_float(note_row[4], 0.0),
-                "velocity": _safe_int(note_row[5], 0),
-                "match_type": _safe_str(note_row[6], "unaligned"),
-                "error_category": _safe_str(note_row[7], "0"),
-                "signed_timing_error": _safe_float(note_row[8], 0.0),
-                "pitch_mismatch_error": _safe_int(note_row[9], 0),
-                "duration_error": _safe_float(note_row[10], 0.0),
-                "tempo_evenness": _safe_float(note_row[11], 0.0),
-                "dynamic_jerkiness": _safe_float(note_row[12], 0.0),
-                "timing_error_category": _safe_str(note_row[13], "0"),
-                "pitch_error_category": _safe_str(note_row[14], "0"),
-                "duration_error_category": _safe_str(note_row[15], "0"),
-                "dynamic_jerkiness_category": _safe_str(note_row[16], "0"),
-                "tempo_evenness_category": _safe_str(note_row[17], "0"),
-                "error_cost": _safe_float(note_row[18], 0.0),
-                "mapped_start_time": _safe_float(note_row[19], 0.0),
-                "previous_time_offset": _safe_float(note_row[20], 0.0),
-                "next_time_offset": _safe_float(note_row[21], 0.0),
+                "ref_note_index": _safe_int(nr.get("ref_note_index"), -1),
+                "pitch": _safe_int(nr.get("pitch"), 0),
+                "start_time": _safe_float(nr.get("start_time"), 0.0),
+                "end_time": _safe_float(nr.get("end_time"), 0.0),
+                "duration": _safe_float(nr.get("duration"), 0.0),
+                "velocity": _safe_int(nr.get("velocity"), 0),
+                "match_type": _safe_str(nr.get("match_type"), "unaligned"),
+                "error_category": _safe_str(nr.get("error_category"), "0"),
+                "signed_timing_error": _safe_float(nr.get("signed_timing_error"), 0.0),
+                "pitch_mismatch_error": _safe_int(nr.get("pitch_mismatch_error"), 0),
+                "duration_error": _safe_float(nr.get("duration_error"), 0.0),
+                "tempo_evenness": _safe_float(nr.get("tempo_evenness"), 0.0),
+                "dynamic_jerkiness": _safe_float(nr.get("dynamic_jerkiness"), 0.0),
+                "timing_error_category": _safe_str(nr.get("timing_error_category"), "0"),
+                "pitch_error_category": _safe_str(nr.get("pitch_error_category"), "0"),
+                "duration_error_category": _safe_str(nr.get("duration_error_category"), "0"),
+                "dynamic_jerkiness_category": _safe_str(nr.get("dynamic_jerkiness_category"), "0"),
+                "tempo_evenness_category": _safe_str(nr.get("tempo_evenness_category"), "0"),
+                "error_cost": _safe_float(nr.get("error_cost"), 0.0),
+                "mapped_start_time": _safe_float(nr.get("mapped_start_time"), 0.0),
+                "previous_time_offset": _safe_float(nr.get("previous_time_offset"), 0.0),
+                "next_time_offset": _safe_float(nr.get("next_time_offset"), 0.0),
             })
         
         # Count match types for summary
@@ -827,23 +834,22 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
         additional_count = sum(1 for n in notes if n.get("match_type") == "additional")
         
         # Build span dictionary with analysis_results structure for API compatibility
-        # Use safe conversions for all fields to handle bytes from SQLite
         span_dict = {
-            "span_id": _safe_str(span_row[2], ""),  # span_uuid
-            "ref_id": _safe_int(span_row[1], 0),   # reference_id
-            "ref_title": _safe_str(span_row[8], ""),
-            "start_note_index": _safe_int(span_row[3]),
-            "end_note_index": _safe_int(span_row[4]),
-            "start_time": _safe_float(span_row[5], 0.0),
-            "end_time": _safe_float(span_row[6], 0.0),
+            "span_id": _safe_str(row_dict.get("span_uuid"), ""),
+            "ref_id": _safe_int(row_dict.get("reference_id"), 0),
+            "ref_title": _safe_str(row_dict.get("ref_title"), ""),
+            "start_note_index": _safe_int(row_dict.get("start_note_index")),
+            "end_note_index": _safe_int(row_dict.get("end_note_index")),
+            "start_time": _safe_float(row_dict.get("start_time"), 0.0),
+            "end_time": _safe_float(row_dict.get("end_time"), 0.0),
             "analysis_results": {
-                "dtw_cost": _safe_float(span_row[7], 0.0),
-                "avg_tempo_ratio": 1.0,  # TODO: Calculate from notes if needed
+                "dtw_cost": _safe_float(row_dict.get("dtw_cost"), 0.0),
+                "avg_tempo_ratio": 1.0,
                 "matched_count": matched_count,
                 "missed_count": missed_count,
                 "additional_count": additional_count,
                 "notes": notes,
-                "reference_notes": [],  # Reference notes fetched from reference_midis when needed
+                "reference_notes": [], 
             },
         }
         spans.append(span_dict)

@@ -231,21 +231,26 @@ const SessionPage = () => {
   }
 
   // Handle deleting span
-  const handleDeleteSpan = (segmentId) => {
+  const handleDeleteSpan = React.useCallback((segmentId) => {
+    setSegments((prev) => {
+      const segment = prev.find(s => s.id === segmentId);
+      console.log('=== DELETING SPAN ===');
+      console.log('Segment ID:', segmentId);
+      console.log('Segment span_id (UUID):', segment?.span_id);
+      
+      return prev.filter((seg) => seg.id !== segmentId);
+    });
+    
     if (segmentId.startsWith('new-')) {
-      // Remove from segments and newSegmentIds
-      setSegments((prev) => prev.filter((seg) => seg.id !== segmentId))
       setNewSegmentIds((prev) => {
         const newSet = new Set(prev)
         newSet.delete(segmentId)
         return newSet
       })
     } else {
-      // Mark as deleted
-      setSegments((prev) => prev.filter((seg) => seg.id !== segmentId))
       setDeletedSegmentIds((prev) => new Set([...prev, segmentId]))
     }
-  }
+  }, []);
 
   // DataGrid columns with editable time fields
   const segmentColumns = React.useMemo(
@@ -331,7 +336,7 @@ const SessionPage = () => {
         ),
       },
     ],
-    [handleSegmentTimeUpdate, numericSessionId],
+    [handleSegmentTimeUpdate, handleDeleteSpan, numericSessionId, navigate],
   )
 
   const handleTimeUpdate = React.useCallback((time) => {
@@ -405,24 +410,44 @@ const SessionPage = () => {
           }
         }
 
-        // Build spansToUpdate from SERVER data (to include ALL spans, including new ones)
-        // but apply user's edited times for existing spans that were modified
-        const spansToUpdate = updatedSessionData.spans.map((serverSpan) => {
-          // Check if user edited this span's times
-          const editedTimes = editedTimesMap.get(serverSpan.span_id)
-          
-          return {
-            span_id: serverSpan.span_id,
-            ref_id: serverSpan.ref_id,
-            start_note_index: serverSpan.start_note_index,
-            // Use user's edited times if available, otherwise use server times
-            start_time: editedTimes ? editedTimes.startTime : serverSpan.start_time,
-            end_time: editedTimes ? editedTimes.endTime : serverSpan.end_time,
-          }
-        })
+        // Build spansToUpdate from SERVER data
+        // We need to keep:
+        // 1. Spans that were already there AND were not deleted by the user
+        // 2. Spans that were just added
+        
+        const originalSpanIds = new Set(sessionData.spans.map(s => s.span_id))
+        const currentExistingSpanIds = new Set(segments.filter(s => s.span_id).map(s => s.span_id))
+
+        const spansToUpdate = updatedSessionData.spans
+          .filter(serverSpan => {
+            const isOriginal = originalSpanIds.has(serverSpan.span_id)
+            if (!isOriginal) {
+              // This is a newly added span (from the spans/add calls above)
+              // We definitely want to keep it!
+              return true
+            }
+            // This was an original span, keep it only if it wasn't deleted from our local state
+            return currentExistingSpanIds.has(serverSpan.span_id)
+          })
+          .map((serverSpan) => {
+            // Check if user edited this span's times
+            const editedTimes = editedTimesMap.get(serverSpan.span_id)
+            
+            return {
+              span_id: serverSpan.span_id,
+              ref_id: serverSpan.ref_id,
+              start_note_index: serverSpan.start_note_index,
+              // Use user's edited times if available, otherwise use server times
+              start_time: editedTimes ? editedTimes.startTime : serverSpan.start_time,
+              end_time: editedTimes ? editedTimes.endTime : serverSpan.end_time,
+            }
+          })
 
         // DEBUG: Log what we're about to send
         console.log('=== SPANS TO UPDATE (sending to backend) ===')
+        console.log(`Original count: ${sessionData.spans.length}`)
+        console.log(`Current segments count: ${segments.length}`)
+        console.log(`Filtered spans to update count: ${spansToUpdate.length}`)
         console.log(spansToUpdate)
 
         const updateResponse = await fetch(`/api/v1/sessions/${numericId}/spans`, {

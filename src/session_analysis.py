@@ -4,7 +4,7 @@ from typing import List, Dict, Tuple
 from .note import Note
 from .common import get_logger
 from multiprocessing import Pool, cpu_count
-from .dtw import calculate_pitch_dtw_score, calculate_note_dtw
+from .dtw import calculate_pitch_dtw_score, calculate_note_dtw, get_raw_threshold
 
 logger = get_logger(__name__)
 # --- Configuration (Can be placed in a config file or passed as argument) ---
@@ -130,21 +130,24 @@ def analyze_unclassified_spans(
 def process_reference(
         r: Dict,
         series: List[int],
-        threshold_value: float = 0.15,
-        ) -> Tuple[int, float, int, int]:
+        ) -> List[Tuple[int, float, int, int]]:
     """Worker function to process one reference entry."""
     try:
         logger.debug(f"Processing {r['filename']}")
         query = r['feature_vector']
-
-        cost, startidx, endidx = calculate_pitch_dtw_score(query, series, threshold_value=threshold_value)
         
-        if cost:
-            return (r['id'], cost,  startidx, endidx)
+        threshold_value = get_raw_threshold(r['filename'])
+        matches = calculate_pitch_dtw_score(query, series, threshold_value=threshold_value)
+        return_matches = []
+        for match in matches:
+            cost, startidx, endidx = match
+            if cost is not None:
+                return_matches.append((r['id'], cost,  startidx, endidx))
+        if return_matches:
+            logger.info(f"{r['filename']}, Found {len(return_matches)} matches")
+            return return_matches
         else:
-            logger.debug(f"{r['filename']}, No match found")
             return None
-
     except Exception as e:
         logger.info(f"{r['filename']}, Search failed ({e})")
         return None
@@ -154,7 +157,7 @@ def refine_match(
         performance_notes: List[Note],
         start_idx: int,
         end_idx: int,
-        threshold_value: float = np.inf,
+        threshold_value: float = 6,
     ) -> Tuple[float, int, int]:
     """Refines matching spans for a single reference using DTW."""
     span = [(start_idx, min(start_idx + len(reference_notes),len(performance_notes)-1))]
@@ -223,6 +226,21 @@ def scan_performance(
         results = pool.starmap(process_reference, args)
 
     # Filter out None results
-    valid_matches = [res for res in results if res is not None]
-    
-    return valid_matches
+    valid_matches = []
+    for res in results:
+        if res is not  None:
+            for r in res:
+                if r is not None:
+                    valid_matches.append(r)
+    valid_matches.sort(key=lambda x: x[2])  # Sort by start_idx
+    final_matches = []
+    for match in valid_matches:
+        # if there are overlapping matches, keep the one with the lowest cost
+        if final_matches and not (match[2] > final_matches[-1][3]):
+            # Overlap detected
+            if match[1] < final_matches[-1][1]:
+                final_matches[-1] = match
+        else:
+            final_matches.append(match)
+
+    return final_matches

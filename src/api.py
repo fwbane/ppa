@@ -49,7 +49,7 @@ from .visualization import (
     VisualizationResponse, 
     COLORS
 )
-
+from .dtw import get_refined_threshold
 
 logger = get_logger(__name__)
 
@@ -276,6 +276,7 @@ async def add_session_span_endpoint(
         # Load reference notes
         from .load_midi import load_midi_notes
         reference_notes = load_midi_notes(ref_data["filename"])
+        threshold = get_refined_threshold(ref_data['filename'])
 
         # Run DTW alignment
         from .session_analysis import refine_match
@@ -284,6 +285,7 @@ async def add_session_span_endpoint(
             performance_notes=session.performance_notes,
             start_idx=start_idx,
             end_idx=end_idx,
+            threshold_value=threshold
         )
 
         if cost == float('inf') or refined_start_idx == -1 or refined_end_idx == -1:
@@ -506,6 +508,7 @@ async def update_session_spans_endpoint(
                         from .performance import Performance
                         
                         reference_notes = load_midi_notes(ref_data["filename"])
+                        threshold = get_refined_threshold(ref_data['filename'])
                         
                         # Run DTW alignment
                         cost, refined_start_idx, refined_end_idx, path = refine_match(
@@ -513,6 +516,7 @@ async def update_session_spans_endpoint(
                             performance_notes=session.performance_notes,
                             start_idx=start_idx,
                             end_idx=end_idx,
+                            threshold_value=threshold
                         )
                         
                         if cost != float('inf') and refined_start_idx != -1 and refined_end_idx != -1:
