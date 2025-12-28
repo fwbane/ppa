@@ -45,6 +45,7 @@ from .visualization import (
     _build_pitch_viz, 
     _build_evenness_viz,
     _build_velocity_viz,
+    _build_cluster_viz,
     VisualizationType, 
     VisualizationResponse, 
     COLORS
@@ -648,7 +649,8 @@ def _build_visualization_response(span: dict, visualization_type: VisualizationT
         VisualizationType.PITCH: _build_pitch_viz,
         VisualizationType.DURATION: _build_duration_viz,
         VisualizationType.EVENNESS: _build_evenness_viz,
-        VisualizationType.VELOCITY: _build_velocity_viz
+        VisualizationType.VELOCITY: _build_velocity_viz,
+        VisualizationType.CLUSTER: _build_cluster_viz
     }
 
     strategy = strategies.get(visualization_type)

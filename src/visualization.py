@@ -22,6 +22,7 @@ class VisualizationType(str, Enum):
     PITCH = "pitch"
     EVENNESS = "evenness"
     VELOCITY = "velocity"
+    CLUSTER = "cluster"
 
 class NoteViewModel(BaseModel):
     """Frontend-facing representation of a note with styling metadata."""
@@ -398,6 +399,68 @@ def _build_pitch_viz(span: dict) -> VisualizationResponse:
 
     return VisualizationResponse(
         visualization_type=VisualizationType.PITCH,
+        reference_notes=reference_views,
+        performance_notes=perf_views,
+    )
+
+def _build_cluster_viz(span: dict) -> VisualizationResponse:
+    """Build cluster-focused visualization highlighting chords."""
+    analysis = span.get("analysis_results") or {}
+    performance_notes: List[Note] = _coerce_notes(analysis.get("notes") or [])
+    reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
+
+    reference_views = _build_reference_views(reference_notes)
+    perf_views: List[NoteViewModel] = []
+
+    # 1. Pre-calculate centroids for clusters
+    cluster_groups = {}
+    for note in performance_notes:
+        cid = getattr(note, "cluster_id", -1)
+        if cid >= 0:
+            if cid not in cluster_groups:
+                cluster_groups[cid] = []
+            cluster_groups[cid].append(note)
+    
+    centroids = {cid: np.mean([n.start_time for n in notes]) for cid, notes in cluster_groups.items()}
+
+    # 2. Map notes to view models with new coloring logic
+    for note in performance_notes:
+        cluster_id = getattr(note, "cluster_id", -1)
+        if cluster_id >= 0:
+            centroid = centroids[cluster_id]
+            diff_ms = (note.start_time - centroid) * 1000
+            
+            if diff_ms > 25:
+                color = COLORS["+++"]
+            elif diff_ms > 15:
+                color = COLORS["++"]
+            elif diff_ms > 8:
+                color = COLORS["+"]
+            elif diff_ms < -25:
+                color = COLORS["---"]
+            elif diff_ms < -15:
+                color = COLORS["--"]
+            elif diff_ms < -8:
+                color = COLORS["-"]
+            else:
+                color = COLORS["0"]
+            
+            hover = f"Cluster ID: {cluster_id}<br>Centroid offset: {diff_ms:+.1f} ms"
+        else:
+            color = "#9e9e9e" # Light grey for single notes
+            hover = "Single note"
+
+        perf_views.append(
+            _note_to_view_model(
+                note,
+                color=color,
+                opacity=1.0,
+                hover_text=hover,
+            )
+        )
+
+    return VisualizationResponse(
+        visualization_type=VisualizationType.CLUSTER,
         reference_notes=reference_views,
         performance_notes=perf_views,
     )

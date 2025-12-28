@@ -312,6 +312,7 @@ const PerformanceDetailPage = () => {
               <MenuItem value="dynamics">Dynamic evenness</MenuItem>
               <MenuItem value="evenness">Tempo evenness</MenuItem>
               <MenuItem value="velocity">Note velocity</MenuItem>
+              <MenuItem value="cluster">Cluster tracking</MenuItem>
               <MenuItem value="duration">Duration</MenuItem>
 
             </Select>

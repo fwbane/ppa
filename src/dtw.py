@@ -78,7 +78,7 @@ def preprocess_sort_chords_with_map(notes: List[Note], tolerance: float = 0.05) 
     i = 0
     while i < len(indexed_notes):
         # Start of a potential chord group
-        current_idx, current_note = indexed_notes[i]
+        _, current_note = indexed_notes[i]
         window_start = current_note.start_time
         
         # Find all notes within the tolerance window

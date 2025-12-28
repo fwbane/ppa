@@ -169,11 +169,15 @@ def refine_match(
     cost, startidx, endidx, path = calculate_note_dtw(query, series, threshold_value=threshold_value)
     num_notes = endidx - startidx + 1
     if (cost/num_notes) > threshold_value:
+        old_cost = cost
         logger.info("Refined cost exceeds threshold, trying again with a smaller span")
         series = [n for n in performance_notes[start_idx:expanded_endidx+1]]
         cost, startidx, endidx, path = calculate_note_dtw(query, series, threshold_value=threshold_value)
         num_notes = endidx - startidx + 1  # Recalculate num_notes after retry
+
         if (cost/num_notes) > threshold_value:
+            if cost > old_cost:
+                cost = old_cost
             logger.info(f"Refined cost {cost} (normalized cost {cost/num_notes}) exceeds threshold {threshold_value}. Discarding match.")
             return (np.inf, -1, -1, [])    
         

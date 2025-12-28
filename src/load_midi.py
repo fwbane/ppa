@@ -56,6 +56,31 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
     note_events.sort(
         key=lambda x: x.start_time
     )  # Sort by start_time (index 1)
+
+    # Identify clusters (chords)
+    tolerance = 0.05
+    i = 0
+    cluster_counter = 0
+    while i < len(note_events):
+        # Find group of notes starting within tolerance of the current note
+        window_start = note_events[i].start_time
+        j = i
+        chord_group = []
+        
+        while j < len(note_events) and (note_events[j].start_time - window_start) <= tolerance:
+            chord_group.append(note_events[j])
+            j += 1
+        
+        # If there's more than one note in the group, it's a chord/cluster
+        if len(chord_group) > 1:
+            for n in chord_group:
+                n.cluster_id = cluster_counter
+            cluster_counter += 1
+        else:
+            # Single note: reset cluster_id
+            chord_group[0].cluster_id = -1
+        i = j
+
     # add previous_time_offset and next_time_offset
     previous_note = None
     for i, note in enumerate(note_events):

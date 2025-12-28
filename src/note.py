@@ -16,6 +16,7 @@ def _build_note_serialization_payload(note: "Note") -> Dict[str, Any]:
         "end_time": float(note.end_time),
         "duration": float(duration),
         "velocity": int(note.velocity),
+        "cluster_id": int(note.cluster_id),
         "match_type": note.match_type,
         "error_category": note.error_category,
         "signed_timing_error": float(note.signed_timing_error),
@@ -47,6 +48,7 @@ class Note:
     previous_time_offset: float = 0.0
     next_time_offset: float = 0.0
     duration: float = 0.0
+    cluster_id: int = -1
 
     # --- Analysis Attributes (Populated by Performance.process_dtw_results) ---
 
@@ -128,6 +130,7 @@ def _dict_to_note(note_dict: dict) -> Note:
         previous_time_offset=float(note_dict.get("previous_time_offset", 0.0) or 0.0),
         next_time_offset=float(note_dict.get("next_time_offset", 0.0) or 0.0),
         duration=float(note_dict.get("duration", end_time - start_time)),
+        cluster_id=int(note_dict.get("cluster_id", -1) or -1),
         match_type=str(note_dict.get("match_type", "unaligned")),
         error_category=str(note_dict.get("error_category", "0")),
         signed_timing_error=float(note_dict.get("signed_timing_error", 0.0) or 0.0),

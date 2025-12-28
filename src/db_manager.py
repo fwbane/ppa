@@ -119,6 +119,7 @@ def init_db(db_path: str = DB_PATH):
                 end_time REAL,
                 duration REAL,
                 velocity INTEGER,
+                cluster_id INTEGER DEFAULT -1,
                 match_type TEXT DEFAULT 'unaligned',
                 error_category TEXT DEFAULT '0',
                 signed_timing_error REAL DEFAULT 0.0,
@@ -372,6 +373,7 @@ NOTE_SCHEMA_DEFAULTS = {
     "end_time": 0.0,
     "duration": 0.0,
     "velocity": 0,
+    "cluster_id": -1,
     "match_type": "unaligned",
     "error_category": "0",
     "signed_timing_error": 0.0,
@@ -406,6 +408,7 @@ def _ensure_note_schema(note: Dict[str, Any]) -> Dict[str, Any]:
 
     sanitized["pitch"] = int(sanitized["pitch"])
     sanitized["velocity"] = int(sanitized.get("velocity", 0))
+    sanitized["cluster_id"] = int(sanitized.get("cluster_id", -1))
     sanitized["start_time"] = start_time
     sanitized["end_time"] = end_time
     sanitized["duration"] = float(duration_value)
@@ -540,6 +543,7 @@ def _insert_span_and_notes(
                 sanitized.get("end_time", 0.0),
                 sanitized.get("duration", 0.0),
                 sanitized.get("velocity", 0),
+                sanitized.get("cluster_id", -1),
                 sanitized.get("match_type", "unaligned"),
                 sanitized.get("error_category", "0"),
                 sanitized.get("signed_timing_error", 0.0),
@@ -564,12 +568,12 @@ def _insert_span_and_notes(
             f"""
             INSERT INTO {NOTES_TABLE} 
             (span_id, ref_note_index, pitch, start_time, end_time, duration, velocity,
-             match_type, error_category, signed_timing_error, pitch_mismatch_error,
+             cluster_id, match_type, error_category, signed_timing_error, pitch_mismatch_error,
              duration_error, tempo_evenness, dynamic_jerkiness, timing_error_category,
              pitch_error_category, duration_error_category, dynamic_jerkiness_category,
              tempo_evenness_category, error_cost, mapped_start_time, previous_time_offset,
              next_time_offset)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             notes_data,
         )
@@ -784,7 +788,7 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
         cursor.execute(
             f"""
             SELECT ref_note_index, pitch, start_time, end_time, duration, velocity,
-                   match_type, error_category, signed_timing_error, pitch_mismatch_error,
+                   cluster_id, match_type, error_category, signed_timing_error, pitch_mismatch_error,
                    duration_error, tempo_evenness, dynamic_jerkiness, timing_error_category,
                    pitch_error_category, duration_error_category, dynamic_jerkiness_category,
                    tempo_evenness_category, error_cost, mapped_start_time, previous_time_offset,
@@ -810,6 +814,7 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
                 "end_time": _safe_float(nr.get("end_time"), 0.0),
                 "duration": _safe_float(nr.get("duration"), 0.0),
                 "velocity": _safe_int(nr.get("velocity"), 0),
+                "cluster_id": _safe_int(nr.get("cluster_id"), -1),
                 "match_type": _safe_str(nr.get("match_type"), "unaligned"),
                 "error_category": _safe_str(nr.get("error_category"), "0"),
                 "signed_timing_error": _safe_float(nr.get("signed_timing_error"), 0.0),

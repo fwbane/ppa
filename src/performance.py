@@ -325,6 +325,7 @@ class Performance:
                 ref_note.match_type = "matched"
                 perf_note.match_type = "matched"
                 perf_note.ref_note_index = i
+                perf_note.cluster_id = ref_note.cluster_id
                 perf_note.pitch_mismatch_error = abs(
                     ref_note.pitch - perf_note.pitch
                 )
