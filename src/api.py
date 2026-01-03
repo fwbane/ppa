@@ -277,7 +277,9 @@ async def add_session_span_endpoint(
         # Load reference notes
         from .load_midi import load_midi_notes
         reference_notes = load_midi_notes(ref_data["filename"])
-        threshold = get_refined_threshold(ref_data['filename'])
+        #threshold = get_refined_threshold(ref_data['filename'])
+        threshold = 9999.0  # Disable thresholding for span addition
+        
 
         # Run DTW alignment
         from .session_analysis import refine_match
@@ -322,9 +324,13 @@ async def add_session_span_endpoint(
         performance_notes_serialized = serialize_notes(performance.performance_notes)
         reference_notes_serialized = serialize_notes(performance.reference_notes)
 
+        num_notes = len(performance.performance_notes)
+        dtw_cost = float(performance.alignment_score) if performance.alignment_score else 0.0
+        normalized_dtw_cost = dtw_cost / num_notes if num_notes > 0 else 0.0
+
         # Build analysis results
         analysis_results = {
-            "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
+            "dtw_cost": dtw_cost,
             "avg_tempo_ratio": 1.0,  # TODO: Calculate from performance data
             "matched_count": sum(
                 1 for n in performance.reference_notes
@@ -338,6 +344,8 @@ async def add_session_span_endpoint(
                 1 for n in performance.performance_notes
                 if getattr(n, "match_type", None) == "additional"
             ),
+            "num_notes": num_notes,
+            "normalized_dtw_cost": normalized_dtw_cost,
             "num_right_notes": performance.num_right_notes,
             "percent_right_notes": performance.percent_right_notes,
             "num_wrong_notes": performance.num_wrong_notes,
@@ -560,9 +568,13 @@ async def update_session_spans_endpoint(
                             performance_notes_serialized = serialize_notes(performance.performance_notes)
                             reference_notes_serialized = serialize_notes(performance.reference_notes)
                             
+                            num_notes = len(performance.performance_notes)
+                            dtw_cost = float(performance.alignment_score) if performance.alignment_score else 0.0
+                            normalized_dtw_cost = dtw_cost / num_notes if num_notes > 0 else 0.0
+
                             # Update analysis results
                             analysis_results = {
-                                "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
+                                "dtw_cost": dtw_cost,
                                 "avg_tempo_ratio": 1.0,
                                 "matched_count": sum(
                                     1 for n in performance.reference_notes
@@ -576,6 +588,8 @@ async def update_session_spans_endpoint(
                                     1 for n in performance.performance_notes
                                     if getattr(n, "match_type", None) == "additional"
                                 ),
+                                "num_notes": num_notes,
+                                "normalized_dtw_cost": normalized_dtw_cost,
                                 "num_right_notes": performance.num_right_notes,
                                 "percent_right_notes": performance.percent_right_notes,
                                 "num_wrong_notes": performance.num_wrong_notes,

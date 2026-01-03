@@ -116,6 +116,8 @@ def init_db(db_path: str = DB_PATH):
                 avg_absolute_dynamic_jerkiness REAL DEFAULT 0.0,
                 togetherness_score REAL DEFAULT 0.0,
                 average_onset_error REAL DEFAULT 0.0,
+                num_notes INTEGER DEFAULT 0,
+                normalized_dtw_cost REAL DEFAULT 0.0,
                 detailed_stats TEXT,
                 FOREIGN KEY(session_id) REFERENCES {SESSION_TABLE}(id) ON DELETE CASCADE
             )
@@ -134,6 +136,8 @@ def init_db(db_path: str = DB_PATH):
             ("avg_absolute_dynamic_jerkiness", "REAL DEFAULT 0.0"),
             ("togetherness_score", "REAL DEFAULT 0.0"),
             ("average_onset_error", "REAL DEFAULT 0.0"),
+            ("num_notes", "INTEGER DEFAULT 0"),
+            ("normalized_dtw_cost", "REAL DEFAULT 0.0"),
             ("detailed_stats", "TEXT"),
         ]
         for col_name, col_def in new_columns:
@@ -550,6 +554,8 @@ def _insert_span_and_notes(
     avg_absolute_dynamic_jerkiness = analysis_results.get("avg_absolute_dynamic_jerkiness", 0.0)
     togetherness_score = analysis_results.get("togetherness_score", 0.0)
     average_onset_error = analysis_results.get("average_onset_error", 0.0)
+    num_notes = analysis_results.get("num_notes", 0)
+    normalized_dtw_cost = analysis_results.get("normalized_dtw_cost", 0.0)
 
     # Prepare detailed stats for storage
     detailed_stats_data = {
@@ -569,8 +575,8 @@ def _insert_span_and_notes(
          num_right_notes, percent_right_notes, num_wrong_notes, num_extra_notes,
          num_missed_notes, notes_per_second, avg_absolute_duration_error,
          avg_absolute_tempo_evenness, avg_absolute_dynamic_jerkiness, togetherness_score, average_onset_error,
-         detailed_stats)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         num_notes, normalized_dtw_cost, detailed_stats)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             session_id,
@@ -593,6 +599,8 @@ def _insert_span_and_notes(
             avg_absolute_dynamic_jerkiness,
             togetherness_score,
             average_onset_error,
+            num_notes,
+            normalized_dtw_cost,
             json.dumps(detailed_stats_data),
         ),
     )
@@ -842,7 +850,7 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
                num_right_notes, percent_right_notes, num_wrong_notes, num_extra_notes,
                num_missed_notes, notes_per_second, avg_absolute_duration_error,
                avg_absolute_tempo_evenness, avg_absolute_dynamic_jerkiness, togetherness_score, average_onset_error,
-               detailed_stats
+               num_notes, normalized_dtw_cost, detailed_stats
         FROM {SPANS_TABLE}
         WHERE session_id = ?
         ORDER BY start_time
@@ -913,6 +921,16 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
         missed_count = sum(1 for n in notes if n.get("match_type") == "missed")
         additional_count = sum(1 for n in notes if n.get("match_type") == "additional")
         
+        # For backward compatibility, if num_notes is 0, calculate from notes list
+        num_notes_val = _safe_int(row_dict.get("num_notes"), 0)
+        dtw_cost_val = _safe_float(row_dict.get("dtw_cost"), 0.0)
+        if num_notes_val == 0 and len(notes) > 0:
+            num_notes_val = len(notes)
+            
+        normalized_dtw_cost_val = _safe_float(row_dict.get("normalized_dtw_cost"), 0.0)
+        if normalized_dtw_cost_val == 0.0 and num_notes_val > 0:
+            normalized_dtw_cost_val = dtw_cost_val / num_notes_val
+        
         # Parse detailed stats if present
         detailed_stats = {}
         if row_dict.get("detailed_stats"):
@@ -931,7 +949,7 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
             "start_time": _safe_float(row_dict.get("start_time"), 0.0),
             "end_time": _safe_float(row_dict.get("end_time"), 0.0),
             "analysis_results": {
-                "dtw_cost": _safe_float(row_dict.get("dtw_cost"), 0.0),
+                "dtw_cost": dtw_cost_val,
                 "avg_tempo_ratio": 1.0,
                 "matched_count": matched_count,
                 "missed_count": missed_count,
@@ -947,6 +965,8 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
                 "avg_absolute_dynamic_jerkiness": _safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
                 "togetherness_score": _safe_float(row_dict.get("togetherness_score"), 0.0),
                 "average_onset_error": _safe_float(row_dict.get("average_onset_error"), 0.0),
+                "num_notes": num_notes_val,
+                "normalized_dtw_cost": normalized_dtw_cost_val,
                 "timing_stats": detailed_stats.get("timing_stats", {}),
                 "dynamics_stats": detailed_stats.get("dynamics_stats", {}),
                 "evenness_stats": detailed_stats.get("evenness_stats", {}),

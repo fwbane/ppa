@@ -153,17 +153,27 @@ const SessionPage = () => {
 
         // Transform spans into segments for the table
         if (data.spans && Array.isArray(data.spans)) {
-          const transformedSegments = data.spans.map((span, index) => ({
-            id: `existing-${index}`,
-            title: span.ref_title || `Reference ${span.ref_id}`,
-            startTime: span.start_time || 0.0,
-            endTime: span.end_time || 0.0,
-            ref_id: span.ref_id,
-            start_note_index: span.start_note_index,
-            end_note_index: span.end_note_index,
-            span_id: span.span_id, // Store span_id for updates
-            span_index: index, // Store index for navigation
-          }))
+          const transformedSegments = data.spans.map((span, index) => {
+            const results = span.analysis_results || {}
+            return {
+              id: `existing-${index}`,
+              title: span.ref_title || `Reference ${span.ref_id}`,
+              startTime: parseFloat((span.start_time || 0.0).toFixed(2)),
+              endTime: parseFloat((span.end_time || 0.0).toFixed(2)),
+              ref_id: span.ref_id,
+              start_note_index: span.start_note_index,
+              end_note_index: span.end_note_index,
+              span_id: span.span_id, // Store span_id for updates
+              span_index: index, // Store index for navigation
+              // Add stats for table columns
+              numNotes: results.num_notes || 0,
+              accuracy: results.percent_right_notes || 0,
+              notesPerSecond: results.notes_per_second || 0,
+              normalizedDtwCost: results.normalized_dtw_cost || 0,
+              meanTimingError: results.average_onset_error || 0,
+              togethernessScore: results.togetherness_score || 0,
+            }
+          })
           setSegments(transformedSegments)
           setNewSegmentIds(new Set())
           setDeletedSegmentIds(new Set())
@@ -293,6 +303,73 @@ const SessionPage = () => {
             field="endTime"
           />
         ),
+      },
+      {
+        field: 'numNotes',
+        headerName: 'Notes',
+        flex: 0.8,
+        type: 'number',
+        sortable: true,
+      },
+      {
+        field: 'accuracy',
+        headerName: 'Accuracy (%)',
+        flex: 1,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return `${value.toFixed(1)}%`
+        },
+      },
+      {
+        field: 'notesPerSecond',
+        headerName: 'Notes/s',
+        flex: 0.8,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(2)
+        },
+      },
+      {
+        field: 'normalizedDtwCost',
+        headerName: 'Norm. Cost',
+        flex: 1,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(4)
+        },
+      },
+      {
+        field: 'meanTimingError',
+        headerName: 'Timing Err (s)',
+        flex: 1,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(3)
+        },
+      },
+      {
+        field: 'togethernessScore',
+        headerName: 'Togetherness',
+        flex: 1,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(3)
+        },
       },
       {
         field: 'actions',

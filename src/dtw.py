@@ -13,7 +13,7 @@ THRESHOLDS = {'arp': 0.15,
 
 REFINED_THRESHOLDS = {'arp': 6.0,
                       'scale': 6.0,
-                      'default': 10.0}
+                      'default': 11.0}
 
 def get_raw_threshold(fp: str) -> float:
     if '_arp_' in fp:
