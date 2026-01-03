@@ -1,4 +1,5 @@
 import os
+import json
 import sqlite3
 import uuid
 from typing import Any, Dict, List, Optional
@@ -104,9 +105,41 @@ def init_db(db_path: str = DB_PATH):
                 end_time REAL,
                 dtw_cost REAL,
                 ref_title TEXT,
+                num_right_notes INTEGER DEFAULT 0,
+                percent_right_notes REAL DEFAULT 0.0,
+                num_wrong_notes INTEGER DEFAULT 0,
+                num_extra_notes INTEGER DEFAULT 0,
+                num_missed_notes INTEGER DEFAULT 0,
+                notes_per_second REAL DEFAULT 0.0,
+                avg_absolute_duration_error REAL DEFAULT 0.0,
+                avg_absolute_tempo_evenness REAL DEFAULT 0.0,
+                avg_absolute_dynamic_jerkiness REAL DEFAULT 0.0,
+                togetherness_score REAL DEFAULT 0.0,
+                average_onset_error REAL DEFAULT 0.0,
+                detailed_stats TEXT,
                 FOREIGN KEY(session_id) REFERENCES {SESSION_TABLE}(id) ON DELETE CASCADE
             )
         """)
+
+        # Migration for existing databases: add columns if they don't exist
+        new_columns = [
+            ("num_right_notes", "INTEGER DEFAULT 0"),
+            ("percent_right_notes", "REAL DEFAULT 0.0"),
+            ("num_wrong_notes", "INTEGER DEFAULT 0"),
+            ("num_extra_notes", "INTEGER DEFAULT 0"),
+            ("num_missed_notes", "INTEGER DEFAULT 0"),
+            ("notes_per_second", "REAL DEFAULT 0.0"),
+            ("avg_absolute_duration_error", "REAL DEFAULT 0.0"),
+            ("avg_absolute_tempo_evenness", "REAL DEFAULT 0.0"),
+            ("avg_absolute_dynamic_jerkiness", "REAL DEFAULT 0.0"),
+            ("togetherness_score", "REAL DEFAULT 0.0"),
+            ("average_onset_error", "REAL DEFAULT 0.0"),
+            ("detailed_stats", "TEXT"),
+        ]
+        for col_name, col_def in new_columns:
+            if not _column_exists(cursor, SPANS_TABLE, col_name):
+                cursor.execute(f"ALTER TABLE {SPANS_TABLE} ADD COLUMN {col_name} {col_def}")
+                logger.info(f"Added missing column {col_name} to {SPANS_TABLE}")
 
         # 4. Performance Notes Table (normalized from JSON)
         cursor.execute(f"""
@@ -505,13 +538,39 @@ def _insert_span_and_notes(
     analysis_results = span.get("analysis_results") or {}
     dtw_cost = analysis_results.get("dtw_cost", span.get("alignment_score", 0.0))
     
+    # Extract new statistics
+    num_right_notes = analysis_results.get("num_right_notes", 0)
+    percent_right_notes = analysis_results.get("percent_right_notes", 0.0)
+    num_wrong_notes = analysis_results.get("num_wrong_notes", 0)
+    num_extra_notes = analysis_results.get("num_extra_notes", 0)
+    num_missed_notes = analysis_results.get("num_missed_notes", 0)
+    notes_per_second = analysis_results.get("notes_per_second", 0.0)
+    avg_absolute_duration_error = analysis_results.get("avg_absolute_duration_error", 0.0)
+    avg_absolute_tempo_evenness = analysis_results.get("avg_absolute_tempo_evenness", 0.0)
+    avg_absolute_dynamic_jerkiness = analysis_results.get("avg_absolute_dynamic_jerkiness", 0.0)
+    togetherness_score = analysis_results.get("togetherness_score", 0.0)
+    average_onset_error = analysis_results.get("average_onset_error", 0.0)
+
+    # Prepare detailed stats for storage
+    detailed_stats_data = {
+        "timing_stats": analysis_results.get("timing_stats", {}),
+        "dynamics_stats": analysis_results.get("dynamics_stats", {}),
+        "evenness_stats": analysis_results.get("evenness_stats", {}),
+        "velocity_stats": analysis_results.get("velocity_stats", {}),
+        "duration_stats": analysis_results.get("duration_stats", {}),
+    }
+
     # Insert span
     cursor.execute(
         f"""
         INSERT INTO {SPANS_TABLE} 
         (session_id, reference_id, span_uuid, start_note_index, end_note_index, 
-         start_time, end_time, dtw_cost, ref_title)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         start_time, end_time, dtw_cost, ref_title,
+         num_right_notes, percent_right_notes, num_wrong_notes, num_extra_notes,
+         num_missed_notes, notes_per_second, avg_absolute_duration_error,
+         avg_absolute_tempo_evenness, avg_absolute_dynamic_jerkiness, togetherness_score, average_onset_error,
+         detailed_stats)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             session_id,
@@ -523,6 +582,18 @@ def _insert_span_and_notes(
             end_time,
             dtw_cost,
             ref_title,
+            num_right_notes,
+            percent_right_notes,
+            num_wrong_notes,
+            num_extra_notes,
+            num_missed_notes,
+            notes_per_second,
+            avg_absolute_duration_error,
+            avg_absolute_tempo_evenness,
+            avg_absolute_dynamic_jerkiness,
+            togetherness_score,
+            average_onset_error,
+            json.dumps(detailed_stats_data),
         ),
     )
     span_id = cursor.lastrowid
@@ -767,7 +838,11 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
     cursor.execute(
         f"""
         SELECT id, reference_id, span_uuid, start_note_index, end_note_index,
-               start_time, end_time, dtw_cost, ref_title
+               start_time, end_time, dtw_cost, ref_title,
+               num_right_notes, percent_right_notes, num_wrong_notes, num_extra_notes,
+               num_missed_notes, notes_per_second, avg_absolute_duration_error,
+               avg_absolute_tempo_evenness, avg_absolute_dynamic_jerkiness, togetherness_score, average_onset_error,
+               detailed_stats
         FROM {SPANS_TABLE}
         WHERE session_id = ?
         ORDER BY start_time
@@ -838,6 +913,14 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
         missed_count = sum(1 for n in notes if n.get("match_type") == "missed")
         additional_count = sum(1 for n in notes if n.get("match_type") == "additional")
         
+        # Parse detailed stats if present
+        detailed_stats = {}
+        if row_dict.get("detailed_stats"):
+            try:
+                detailed_stats = json.loads(row_dict["detailed_stats"])
+            except (json.JSONDecodeError, TypeError):
+                detailed_stats = {}
+
         # Build span dictionary with analysis_results structure for API compatibility
         span_dict = {
             "span_id": _safe_str(row_dict.get("span_uuid"), ""),
@@ -853,6 +936,22 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
                 "matched_count": matched_count,
                 "missed_count": missed_count,
                 "additional_count": additional_count,
+                "num_right_notes": _safe_int(row_dict.get("num_right_notes"), 0),
+                "percent_right_notes": _safe_float(row_dict.get("percent_right_notes"), 0.0),
+                "num_wrong_notes": _safe_int(row_dict.get("num_wrong_notes"), 0),
+                "num_extra_notes": _safe_int(row_dict.get("num_extra_notes"), 0),
+                "num_missed_notes": _safe_int(row_dict.get("num_missed_notes"), 0),
+                "notes_per_second": _safe_float(row_dict.get("notes_per_second"), 0.0),
+                "avg_absolute_duration_error": _safe_float(row_dict.get("avg_absolute_duration_error"), 0.0),
+                "avg_absolute_tempo_evenness": _safe_float(row_dict.get("avg_absolute_tempo_evenness"), 0.0),
+                "avg_absolute_dynamic_jerkiness": _safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
+                "togetherness_score": _safe_float(row_dict.get("togetherness_score"), 0.0),
+                "average_onset_error": _safe_float(row_dict.get("average_onset_error"), 0.0),
+                "timing_stats": detailed_stats.get("timing_stats", {}),
+                "dynamics_stats": detailed_stats.get("dynamics_stats", {}),
+                "evenness_stats": detailed_stats.get("evenness_stats", {}),
+                "velocity_stats": detailed_stats.get("velocity_stats", {}),
+                "duration_stats": detailed_stats.get("duration_stats", {}),
                 "notes": notes,
                 "reference_notes": [], 
             },

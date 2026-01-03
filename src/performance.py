@@ -101,6 +101,48 @@ class Performance:
         "insertion_penalty": 0.5,   # Extra Performance (Horizontal)
     }
 
+        # --- Statistics Attributes ---
+        # Overall stats (all performance notes)
+        self.num_right_notes: int = 0
+        self.percent_right_notes: float = 0.0
+        self.num_wrong_notes: int = 0
+        self.num_extra_notes: int = 0
+        self.num_missed_notes: int = 0
+        self.notes_per_second: float = 0.0
+        self.togetherness_score: float = 0.0
+
+        # Aligned stats (only aligned performance notes)
+        self.avg_absolute_duration_error: float = 0.0
+        self.avg_absolute_tempo_evenness: float = 0.0
+        self.avg_absolute_dynamic_jerkiness: float = 0.0
+        self.average_onset_error: float = 0.0
+
+        # Detailed stats objects
+        self.timing_stats: Dict[str, float] = {}
+        self.dynamics_stats: Dict[str, float] = {}
+        self.evenness_stats: Dict[str, float] = {}
+        self.velocity_stats: Dict[str, float] = {}
+        self.duration_stats: Dict[str, float] = {}
+
+
+    def _calculate_detailed_stats(self, values: List[float]) -> Dict[str, float]:
+        """Calculates mean, median, std, min, and max for a list of values."""
+        if not values:
+            return {
+                "mean": 0.0,
+                "median": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+            }
+        
+        return {
+            "mean": float(np.mean(values)),
+            "median": float(np.median(values)),
+            "std": float(np.std(values)),
+            "min": float(np.min(values)),
+            "max": float(np.max(values)),
+        }
 
     def _get_local_tempo_ratio(
         self,
@@ -445,6 +487,86 @@ class Performance:
                 perf_note.match_type = "additional"
                 perf_note.error_category = "additional"
                 perf_note.error_cost = self.weights["insertion_penalty"]
+
+        # Calculate statistics after processing results
+        self.calculate_statistics()
+
+    def calculate_statistics(self) -> None:
+        """Calculates overall and aligned performance statistics."""
+        # 1. Overall Statistics (All Performance Notes)
+        num_perf = len(self.performance_notes)
+        if num_perf == 0:
+            return
+
+        right_notes = [
+            n for n in self.performance_notes 
+            if n.match_type == "matched" and n.pitch_mismatch_error == 0
+        ]
+        wrong_notes = [
+            n for n in self.performance_notes 
+            if n.match_type == "matched" and n.pitch_mismatch_error > 0
+        ]
+        extra_notes = [
+            n for n in self.performance_notes 
+            if n.match_type == "additional"
+        ]
+        missed_notes = [
+            n for n in self.reference_notes 
+            if getattr(n, "match_type", None) == "missed"
+        ]
+
+        self.num_right_notes = len(right_notes)
+        self.percent_right_notes = (self.num_right_notes / (num_perf + len(missed_notes))) * 100.0 if num_perf > 0 else 0.0
+        self.num_wrong_notes = len(wrong_notes)
+        self.num_extra_notes = len(extra_notes)
+        self.num_missed_notes = len(missed_notes)
+
+        duration = self.performance_notes[-1].end_time - self.performance_notes[0].start_time
+        self.notes_per_second = num_perf / duration if duration > 0.05 else 0.0
+
+        # 2. Togetherness Score (All Aligned Notes in Clusters)
+        # Group by cluster_id
+        clusters = defaultdict(list)
+        for n in self.performance_notes:
+            if n.match_type == "matched" and n.cluster_id >= 0:
+                clusters[n.cluster_id].append(n.start_time)
+        
+        all_diffs = []
+        for start_times in clusters.values():
+            if len(start_times) > 1:
+                mean_start = np.mean(start_times)
+                for st in start_times:
+                    all_diffs.append(abs(st - mean_start))
+        
+        self.togetherness_score = float(np.mean(all_diffs)) if all_diffs else 0.0
+
+        # 3. Aligned Statistics (Only Aligned Performance Notes)
+        aligned_notes = [n for n in self.performance_notes if n.match_type == "matched"]
+        if aligned_notes:
+            self.avg_absolute_duration_error = float(np.mean([abs(n.duration_error) for n in aligned_notes]))
+            self.avg_absolute_tempo_evenness = float(np.mean([abs(n.tempo_evenness) for n in aligned_notes]))
+            self.avg_absolute_dynamic_jerkiness = float(np.mean([abs(n.dynamic_jerkiness) for n in aligned_notes]))
+            self.average_onset_error = float(np.mean([abs(n.signed_timing_error) for n in aligned_notes]))
+
+            # Detailed stats
+            self.timing_stats = self._calculate_detailed_stats([n.signed_timing_error for n in aligned_notes])
+            self.dynamics_stats = self._calculate_detailed_stats([n.dynamic_jerkiness for n in aligned_notes])
+            self.evenness_stats = self._calculate_detailed_stats([n.tempo_evenness for n in aligned_notes])
+            self.duration_stats = self._calculate_detailed_stats([n.duration_error for n in aligned_notes])
+        else:
+            self.avg_absolute_duration_error = 0.0
+            self.avg_absolute_tempo_evenness = 0.0
+            self.avg_absolute_dynamic_jerkiness = 0.0
+            self.average_onset_error = 0.0
+            
+            empty_stats = {"mean": 0.0, "median": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
+            self.timing_stats = empty_stats
+            self.dynamics_stats = empty_stats
+            self.evenness_stats = empty_stats
+            self.duration_stats = empty_stats
+
+        # Velocity stats (all performance notes)
+        self.velocity_stats = self._calculate_detailed_stats([n.velocity for n in self.performance_notes])
 
     def _assign_tempo_error_category(self, std_dev: float) -> str:
         cat = "0"

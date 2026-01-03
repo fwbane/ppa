@@ -150,7 +150,7 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
     <Plot
       data={traces}
       layout={{
-        height: 640,
+        autosize: true,
         margin: { l: 60, r: 20, t: 30, b: 60 },
         title: 'Performance Analysis',
         grid: { rows: 2, columns: 1, pattern: 'independent' },

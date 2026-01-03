@@ -16,45 +16,109 @@ import {
 import AudioPlayer from './AudioPlayer.jsx'
 import PianoRollPlot from './PianoRollPlot.jsx'
 
-const ANALYSIS_MODES = [
-  { value: 'timing', label: 'Timing' },
-  { value: 'duration', label: 'Duration' },
-  { value: 'dynamics', label: 'Dynamics' },
-  { value: 'evenness', label: 'Evenness' },
-  { value: 'overall', label: 'Overall' },
-]
-
-const Sparkline = ({ values, color = '#1976d2' }) => {
+const Sparkline = ({ values, color = '#1976d2', label = "" }) => {
   if (!values || values.length === 0) {
     return (
       <Typography variant="caption" color="text.secondary">
-        No data
+        No data for {label}
       </Typography>
     )
   }
 
-  const limited = values.slice(0, 30)
-  const maxVal = Math.max(...limited.map((v) => Math.abs(v))) || 1
+  const limited = values.slice(0, 60)
+  const maxAbs = Math.max(...limited.map((v) => Math.abs(v))) || 0.001
+  const minVal = Math.min(...limited)
+  const maxVal = Math.max(...limited)
 
   return (
-    <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 0.5, height: 40 }}>
-      {limited.map((v, idx) => {
-        const height = Math.max(4, (Math.abs(v) / maxVal) * 40)
-        return (
-          <Box
-            key={idx}
-            sx={{
-              width: 4,
-              height,
-              borderRadius: 1,
-              bgcolor: color,
-              opacity: 0.85,
-            }}
-          />
-        )
-      })}
+    <Box sx={{ width: '100%', mt: 1 }}>
+      <Box sx={{ 
+        display: 'flex', 
+        alignItems: 'center', 
+        height: 80, 
+        bgcolor: '#fcfcfc', 
+        px: 1,
+        borderRadius: 1, 
+        position: 'relative',
+        border: '1px solid #efefef',
+        overflow: 'hidden'
+      }}>
+        {/* Zero line */}
+        <Box sx={{ 
+          position: 'absolute', 
+          left: 0, 
+          right: 0, 
+          top: '50%', 
+          borderTop: '1px dashed #ddd', 
+          zIndex: 0 
+        }} />
+        
+        <Stack direction="row" spacing={0.2} alignItems="stretch" sx={{ height: '100%', width: '100%', zIndex: 1 }}>
+          {limited.map((v, idx) => {
+            const heightPct = (Math.abs(v) / maxAbs) * 100 
+            const isNegative = v < 0
+            
+            return (
+              <Box key={idx} sx={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}>
+                {/* Top half for positive */}
+                <Box sx={{ flex: 1, display: 'flex', alignItems: 'flex-end' }}>
+                  {!isNegative && (
+                    <Box
+                      sx={{
+                        width: '100%',
+                        height: `${heightPct}%`,
+                        bgcolor: color,
+                        opacity: 0.8,
+                        borderRadius: '2px 2px 0 0'
+                      }}
+                    />
+                  )}
+                </Box>
+                {/* Bottom half for negative */}
+                <Box sx={{ flex: 1, display: 'flex', alignItems: 'flex-start' }}>
+                  {isNegative && (
+                    <Box
+                      sx={{
+                        width: '100%',
+                        height: `${heightPct}%`,
+                        bgcolor: color,
+                        opacity: 0.8,
+                        borderRadius: '0 0 2px 2px'
+                      }}
+                    />
+                  )}
+                </Box>
+              </Box>
+            )
+          })}
+        </Stack>
+
+        {/* Labels overlay */}
+        <Box sx={{ position: 'absolute', top: 4, right: 8, pointerEvents: 'none' }}>
+          <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary', display: 'block', textAlign: 'right' }}>
+            Max: {maxVal.toFixed(3)}
+          </Typography>
+        </Box>
+        <Box sx={{ position: 'absolute', bottom: 4, right: 8, pointerEvents: 'none' }}>
+          <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary', display: 'block', textAlign: 'right' }}>
+            Min: {minVal.toFixed(3)}
+          </Typography>
+        </Box>
+      </Box>
     </Box>
   )
+}
+
+const calculateDetailedStats = (values) => {
+  if (!values || values.length === 0) return null
+  const n = values.length
+  const mean = values.reduce((a, b) => a + b, 0) / n
+  const sorted = [...values].sort((a, b) => a - b)
+  const median = n % 2 === 0 ? (sorted[n / 2 - 1] + sorted[n / 2]) / 2 : sorted[Math.floor(n / 2)]
+  const std = Math.sqrt(values.reduce((sq, val) => sq + Math.pow(val - mean, 2), 0) / n)
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  return { mean, median, std, min, max }
 }
 
 const formatMs = (val) => {
@@ -67,6 +131,33 @@ const formatScore = (val, decimals = 2) => {
   return Number(val).toFixed(decimals)
 }
 
+const formatStat = (val, isMs = false) => {
+  if (!Number.isFinite(Number(val))) return 'N/A'
+  if (isMs) return `${(Number(val) * 1000).toFixed(1)} ms`
+  return Number(val).toFixed(3)
+}
+
+const StatsTable = ({ stats, isMs = false, label = "" }) => {
+  if (!stats || Object.keys(stats).length === 0 || stats.mean === undefined) {
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 1, fontStyle: 'italic' }}>
+        Stats for {label} not available.
+      </Typography>
+    )
+  }
+  return (
+    <Box sx={{ mt: 1, mb: 2 }}>
+       <Stack direction="row" spacing={3} flexWrap="wrap" sx={{ bgcolor: '#fbfbfb', p: 1.5, borderRadius: 1, border: '1px solid #f0f0f0' }}>
+          <Box><Typography variant="caption" color="text.secondary" sx={{ display: 'block', textTransform: 'uppercase', fontSize: '0.65rem', fontWeight: 'bold' }}>Mean</Typography><Typography variant="body2" sx={{ fontWeight: 'medium' }}>{formatStat(stats.mean, isMs)}</Typography></Box>
+          <Box><Typography variant="caption" color="text.secondary" sx={{ display: 'block', textTransform: 'uppercase', fontSize: '0.65rem', fontWeight: 'bold' }}>Median</Typography><Typography variant="body2" sx={{ fontWeight: 'medium' }}>{formatStat(stats.median, isMs)}</Typography></Box>
+          <Box><Typography variant="caption" color="text.secondary" sx={{ display: 'block', textTransform: 'uppercase', fontSize: '0.65rem', fontWeight: 'bold' }}>Std Dev</Typography><Typography variant="body2" sx={{ fontWeight: 'medium' }}>{formatStat(stats.std, isMs)}</Typography></Box>
+          <Box><Typography variant="caption" color="text.secondary" sx={{ display: 'block', textTransform: 'uppercase', fontSize: '0.65rem', fontWeight: 'bold' }}>Min</Typography><Typography variant="body2" sx={{ fontWeight: 'medium' }}>{formatStat(stats.min, isMs)}</Typography></Box>
+          <Box><Typography variant="caption" color="text.secondary" sx={{ display: 'block', textTransform: 'uppercase', fontSize: '0.65rem', fontWeight: 'bold' }}>Max</Typography><Typography variant="body2" sx={{ fontWeight: 'medium' }}>{formatStat(stats.max, isMs)}</Typography></Box>
+       </Stack>
+    </Box>
+  )
+}
+
 const PerformanceDetailPage = () => {
   const { sessionId, performanceId } = useParams()
   const navigate = useNavigate()
@@ -76,13 +167,16 @@ const PerformanceDetailPage = () => {
   const [performanceData, setPerformanceData] = React.useState(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState(null)
-  const [analysisMode, setAnalysisMode] = React.useState('overall')
-  const [currentTime, setCurrentTime] = React.useState(0)
-  const [audioUrl, setAudioUrl] = React.useState(null)
   const [vizType, setVizType] = React.useState('timing')
   const [vizData, setVizData] = React.useState(null)
   const [vizLoading, setVizLoading] = React.useState(false)
   const [vizError, setVizError] = React.useState(null)
+  const [currentTime, setCurrentTime] = React.useState(0)
+  const [audioUrl, setAudioUrl] = React.useState(null)
+
+  // Link analysisMode to vizType
+  const analysisMode = vizType
+  const setAnalysisMode = setVizType
 
   // Fetch session and performance data
   React.useEffect(() => {
@@ -201,10 +295,41 @@ const PerformanceDetailPage = () => {
   const performanceTitle = performanceData.ref_title || `Reference ${performanceData.ref_id}`
   const sessionFilename = sessionData?.filename || 'Unknown'
   const analysisResults = performanceData.analysis_results || {}
-  const timingAnalysis = analysisResults.timing || {}
-  const dynamicsAnalysis = analysisResults.dynamics || {}
-  const timingOffsets = (timingAnalysis.series || []).map((s) => s.offset_ms)
-  const dynamicsCurvature = (dynamicsAnalysis.series || []).map((s) => s.abs_second_derivative)
+  const timingOffsets = (analysisResults.notes || [])
+    .filter(n => n.match_type === 'matched')
+    .map((s) => s.signed_timing_error)
+  const dynamicsCurvature = (analysisResults.notes || [])
+    .filter(n => n.match_type === 'matched')
+    .map((s) => s.dynamic_jerkiness)
+  const evennessOffsets = (analysisResults.notes || [])
+    .filter(n => n.match_type === 'matched')
+    .map((s) => s.tempo_evenness)
+  const velocityValues = (analysisResults.notes || [])
+    .map((s) => s.velocity)
+  const durationErrors = (analysisResults.notes || [])
+    .filter(n => n.match_type === 'matched')
+    .map((s) => s.duration_error)
+
+  // Use pre-calculated stats if available, otherwise compute from raw series
+  const timingStats = analysisResults.timing_stats?.mean !== undefined 
+    ? analysisResults.timing_stats 
+    : React.useMemo(() => calculateDetailedStats(timingOffsets), [timingOffsets])
+  
+  const dynamicsStats = analysisResults.dynamics_stats?.mean !== undefined 
+    ? analysisResults.dynamics_stats 
+    : React.useMemo(() => calculateDetailedStats(dynamicsCurvature), [dynamicsCurvature])
+  
+  const evennessStats = analysisResults.evenness_stats?.mean !== undefined 
+    ? analysisResults.evenness_stats 
+    : React.useMemo(() => calculateDetailedStats(evennessOffsets), [evennessOffsets])
+  
+  const velocityStats = analysisResults.velocity_stats?.mean !== undefined 
+    ? analysisResults.velocity_stats 
+    : React.useMemo(() => calculateDetailedStats(velocityValues), [velocityValues])
+  
+  const durationStats = analysisResults.duration_stats?.mean !== undefined 
+    ? analysisResults.duration_stats 
+    : React.useMemo(() => calculateDetailedStats(durationErrors), [durationErrors])
 
   const renderAnalysisDetail = () => {
     if (!analysisResults || Object.keys(analysisResults).length === 0) {
@@ -215,58 +340,66 @@ const PerformanceDetailPage = () => {
       )
     }
 
-    const timingSummary = timingAnalysis.summary || {}
+    const numPerfNotes = performanceData.analysis_results?.notes?.length || 1
 
     switch (analysisMode) {
-      case 'timing':
+      case 'pitch':
         return (
           <Stack spacing={1}>
-            <Typography variant="body2">Mean abs offset: {formatMs(timingSummary.mean_abs_ms)}</Typography>
-            <Typography variant="body2">Median abs offset: {formatMs(timingSummary.median_abs_ms)}</Typography>
-            <Typography variant="body2">Max abs offset: {formatMs(timingSummary.max_abs_ms)}</Typography>
-            <Typography variant="body2">
-              Early / On-time / Late: {timingSummary.early_count || 0} / {timingSummary.on_time_count || 0} /{' '}
-              {timingSummary.late_count || 0}
-            </Typography>
-            <Sparkline values={timingOffsets} color="#1976d2" />
+            <Typography variant="body2">Wrong notes: {analysisResults.num_wrong_notes || 0}</Typography>
+            <Typography variant="body2">Missed notes: {analysisResults.num_missed_notes || 0}</Typography>
+            <Typography variant="body2">Additional notes: {analysisResults.num_extra_notes || 0}</Typography>
           </Stack>
+        )
+      case 'timing':
+        return (
+          <Box>
+            <StatsTable stats={timingStats} isMs={true} label="Timing Error" />
+            <Sparkline values={timingOffsets} color="#1976d2" label="Timing Offset (s)" />
+          </Box>
         )
       case 'dynamics':
         return (
-          <Stack spacing={1}>
-            <Typography variant="body2">Jerkiness: {formatScore(dynamicsAnalysis?.jerkiness_score)}</Typography>
-            <Typography variant="body2">
-              Normalized:{' '}
-              {formatScore(
-                dynamicsAnalysis?.normalized_jerkiness !== null && dynamicsAnalysis?.normalized_jerkiness !== undefined
-                  ? dynamicsAnalysis.normalized_jerkiness * 100
-                  : null,
-                1,
-              )}
-              %
-            </Typography>
-            <Sparkline values={dynamicsCurvature} color="#9c27b0" />
-          </Stack>
+          <Box>
+            <StatsTable stats={dynamicsStats} label="Dynamic Jerkiness" />
+            <Sparkline values={dynamicsCurvature} color="#9c27b0" label="Velocity Jerkiness" />
+          </Box>
         )
       case 'evenness':
         return (
-          <Typography variant="body2" color="text.secondary">
-            Evenness analysis placeholder — coming soon.
-          </Typography>
+          <Box>
+            <StatsTable stats={evennessStats} label="Tempo Evenness" />
+            <Sparkline values={evennessOffsets} color="#4caf50" label="Tempo Ratio Dev" />
+          </Box>
+        )
+      case 'velocity':
+        return (
+          <Box>
+            <StatsTable stats={velocityStats} label="Note Velocity" />
+            <Sparkline values={velocityValues} color="#ff9800" label="MIDI Velocity" />
+          </Box>
         )
       case 'duration':
         return (
+          <Box>
+            <StatsTable stats={durationStats} isMs={true} label="Duration Error" />
+            <Sparkline values={durationErrors} color="#f44336" label="Duration Error (s)" />
+          </Box>
+        )
+      case 'cluster':
+        return (
           <Typography variant="body2" color="text.secondary">
-            Duration-specific analysis not implemented yet; showing timing overview above.
+            No extra cluster tracking data for now.
           </Typography>
         )
       default:
         return (
           <Stack spacing={1}>
-            <Typography variant="body2">DTW Cost: {formatScore(analysisResults.dtw_cost)}</Typography>
-            <Typography variant="body2">Matched: {analysisResults.matched_count || 0}</Typography>
-            <Typography variant="body2">Missed: {analysisResults.missed_count || 0}</Typography>
-            <Typography variant="body2">Additional: {analysisResults.additional_count || 0}</Typography>
+            <Typography variant="body2">
+              DTW Cost (normalized): {formatScore(analysisResults.dtw_cost / numPerfNotes)}
+            </Typography>
+            <Typography variant="body2">Right notes: {analysisResults.num_right_notes || 0}</Typography>
+            <Typography variant="body2">Togetherness: {formatScore(analysisResults.togetherness_score, 4)}</Typography>
           </Stack>
         )
     }
@@ -333,11 +466,13 @@ const PerformanceDetailPage = () => {
             </Typography>
           </Box>
         ) : vizData ? (
-          <PianoRollPlot
-            referenceNotes={vizData.reference_notes || []}
-            performanceNotes={vizData.performance_notes || []}
-            currentTime={currentTime}
-          />
+          <Box sx={{ width: '100%', height: 640 }}>
+            <PianoRollPlot
+              referenceNotes={vizData.reference_notes || []}
+              performanceNotes={vizData.performance_notes || []}
+              currentTime={currentTime}
+            />
+          </Box>
         ) : (
           <Typography variant="body2" color="text.secondary">
             No visualization available yet.
@@ -347,66 +482,57 @@ const PerformanceDetailPage = () => {
 
       <Paper elevation={3} sx={{ p: 3 }}>
         <Stack spacing={2}>
-          <FormControl fullWidth>
-            <InputLabel>Analysis Mode</InputLabel>
-            <Select
-              value={analysisMode}
-              label="Analysis Mode"
-              onChange={(e) => setAnalysisMode(e.target.value)}
-            >
-              {ANALYSIS_MODES.map((mode) => (
-                <MenuItem key={mode.value} value={mode.value}>
-                  {mode.label}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-
           <Stack direction="row" spacing={2} flexWrap="wrap">
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
-                DTW Cost
+                Accuracy
               </Typography>
-              <Typography variant="h6">{formatScore(analysisResults?.dtw_cost)}</Typography>
+              <Typography variant="h6">{formatScore(analysisResults?.percent_right_notes, 1)}%</Typography>
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
-                Timing (mean abs)
+                Timing error
               </Typography>
-              <Typography variant="h6">{formatMs(timingAnalysis?.summary?.mean_abs_ms)}</Typography>
+              <Typography variant="h6">{formatMs(analysisResults?.average_onset_error * 1000)}</Typography>
               <Sparkline values={timingOffsets} color="#1976d2" />
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
-                Dynamics (jerkiness)
-              </Typography>
-              <Typography variant="h6">
-                {formatScore(
-                  dynamicsAnalysis?.normalized_jerkiness !== null && dynamicsAnalysis?.normalized_jerkiness !== undefined
-                    ? dynamicsAnalysis.normalized_jerkiness * 100
-                    : null,
-                  1,
-                )}
-                %
-              </Typography>
-              <Sparkline values={dynamicsCurvature} color="#9c27b0" />
-            </Paper>
-
-            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px', opacity: 0.6 }}>
-              <Typography variant="subtitle2" color="text.secondary">
                 Evenness
               </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Coming soon (placeholder)
+              <Typography variant="h6">{formatScore(analysisResults?.avg_absolute_tempo_evenness, 3)}</Typography>
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
+              <Typography variant="subtitle2" color="text.secondary">
+                Speed
               </Typography>
+              <Typography variant="h6">{formatScore(analysisResults?.notes_per_second, 1)} nps</Typography>
             </Paper>
           </Stack>
 
-          <Box>
-            <Typography variant="subtitle1" gutterBottom>
-              {ANALYSIS_MODES.find((m) => m.value === analysisMode)?.label || 'Analysis'} Details
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="h6" gutterBottom>
+              Overall Details
+            </Typography>
+            <Stack spacing={0.5}>
+              <Typography variant="body2">
+                DTW Cost (normalized): {formatScore(analysisResults?.dtw_cost / (performanceData.analysis_results?.notes?.length || 1))}
+              </Typography>
+              <Typography variant="body2">
+                Right notes: {analysisResults?.num_right_notes || 0}
+              </Typography>
+              <Typography variant="body2">
+                Togetherness: {formatScore(analysisResults?.togetherness_score, 4)}
+              </Typography>
+            </Stack>
+          </Box>
+
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="h6" gutterBottom>
+              {vizType.charAt(0).toUpperCase() + vizType.slice(1)} Details
             </Typography>
             {renderAnalysisDetail()}
           </Box>
@@ -430,32 +556,6 @@ const PerformanceDetailPage = () => {
           </Typography>
         )}
       </Paper>
-
-      {/* Performance Statistics */}
-      {performanceData.analysis_results && (
-        <Paper elevation={3} sx={{ p: 3 }}>
-          <Typography variant="h6" gutterBottom>
-            Performance Statistics
-          </Typography>
-          <Stack spacing={1}>
-            <Typography variant="body2">
-              <strong>DTW Cost:</strong> {performanceData.analysis_results.dtw_cost?.toFixed(2) || 'N/A'}
-            </Typography>
-            <Typography variant="body2">
-              <strong>Matched Notes:</strong> {performanceData.analysis_results.matched_count || 0}
-            </Typography>
-            <Typography variant="body2">
-              <strong>Missed Notes:</strong> {performanceData.analysis_results.missed_count || 0}
-            </Typography>
-            <Typography variant="body2">
-              <strong>Additional Notes:</strong> {performanceData.analysis_results.additional_count || 0}
-            </Typography>
-            <Typography variant="body2">
-              <strong>Time Range:</strong> {performanceData.start_time?.toFixed(2) || 0}s - {performanceData.end_time?.toFixed(2) || 0}s
-            </Typography>
-          </Stack>
-        </Paper>
-      )}
     </Box>
   )
 }
