@@ -259,6 +259,77 @@ const PerformanceDetailPage = () => {
     setCurrentTime(time)
   }, [])
 
+  // Derived analysis data (must run every render to keep Hook order stable)
+  const analysisResults = performanceData?.analysis_results || {}
+  const notes = analysisResults.notes || []
+  const matchedNotes = React.useMemo(
+    () => notes.filter((n) => n.match_type === 'matched'),
+    [notes],
+  )
+
+  const performanceTitle = performanceData?.ref_title || `Reference ${performanceData?.ref_id}`
+  const sessionFilename = sessionData?.filename || 'Unknown'
+  const timingOffsets = matchedNotes.map((s) => s.signed_timing_error)
+  const dynamicsCurvature = matchedNotes.map((s) => s.dynamic_jerkiness)
+  const clusterOffsets = React.useMemo(() => {
+    const clusters = new Map()
+
+    matchedNotes.forEach((note) => {
+      const cid = Number(note.cluster_id)
+      if (!Number.isFinite(cid) || cid < 0) return
+      if (!clusters.has(cid)) clusters.set(cid, [])
+      clusters.get(cid).push(note)
+    })
+
+    const diffs = []
+    clusters.forEach((group) => {
+      // Only consider real clusters (2+ notes)
+      if (!group || group.length < 2) return
+      const centroid =
+        group.reduce((sum, n) => sum + Number(n.start_time || 0), 0) /
+        group.length
+
+      group.forEach((n) => {
+        const start = Number(n.start_time)
+        if (!Number.isFinite(start) || !Number.isFinite(centroid)) return
+        diffs.push(start - centroid)
+      })
+    })
+
+    return diffs
+  }, [matchedNotes])
+  const evennessOffsets = matchedNotes.map((s) => s.tempo_evenness)
+  const velocityValues = (analysisResults.notes || [])
+    .map((s) => s.velocity)
+  const durationErrors = matchedNotes.map((s) => s.duration_error)
+
+  // Use pre-calculated stats if available, otherwise compute from raw series
+  const calculatedTimingStats = React.useMemo(() => calculateDetailedStats(timingOffsets), [timingOffsets])
+  const timingStats = analysisResults.timing_stats?.mean !== undefined 
+    ? analysisResults.timing_stats 
+    : calculatedTimingStats
+  
+  const calculatedDynamicsStats = React.useMemo(() => calculateDetailedStats(dynamicsCurvature), [dynamicsCurvature])
+  const dynamicsStats = analysisResults.dynamics_stats?.mean !== undefined 
+    ? analysisResults.dynamics_stats 
+    : calculatedDynamicsStats
+  const clusterStats = React.useMemo(() => calculateDetailedStats(clusterOffsets), [clusterOffsets])
+  
+  const calculatedEvennessStats = React.useMemo(() => calculateDetailedStats(evennessOffsets), [evennessOffsets])
+  const evennessStats = analysisResults.evenness_stats?.mean !== undefined 
+    ? analysisResults.evenness_stats 
+    : calculatedEvennessStats
+  
+  const calculatedVelocityStats = React.useMemo(() => calculateDetailedStats(velocityValues), [velocityValues])
+  const velocityStats = analysisResults.velocity_stats?.mean !== undefined 
+    ? analysisResults.velocity_stats 
+    : calculatedVelocityStats
+  
+  const calculatedDurationStats = React.useMemo(() => calculateDetailedStats(durationErrors), [durationErrors])
+  const durationStats = analysisResults.duration_stats?.mean !== undefined 
+    ? analysisResults.duration_stats 
+    : calculatedDurationStats
+
   if (isLoading) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '50vh' }}>
@@ -291,45 +362,6 @@ const PerformanceDetailPage = () => {
       </Box>
     )
   }
-
-  const performanceTitle = performanceData.ref_title || `Reference ${performanceData.ref_id}`
-  const sessionFilename = sessionData?.filename || 'Unknown'
-  const analysisResults = performanceData.analysis_results || {}
-  const timingOffsets = (analysisResults.notes || [])
-    .filter(n => n.match_type === 'matched')
-    .map((s) => s.signed_timing_error)
-  const dynamicsCurvature = (analysisResults.notes || [])
-    .filter(n => n.match_type === 'matched')
-    .map((s) => s.dynamic_jerkiness)
-  const evennessOffsets = (analysisResults.notes || [])
-    .filter(n => n.match_type === 'matched')
-    .map((s) => s.tempo_evenness)
-  const velocityValues = (analysisResults.notes || [])
-    .map((s) => s.velocity)
-  const durationErrors = (analysisResults.notes || [])
-    .filter(n => n.match_type === 'matched')
-    .map((s) => s.duration_error)
-
-  // Use pre-calculated stats if available, otherwise compute from raw series
-  const timingStats = analysisResults.timing_stats?.mean !== undefined 
-    ? analysisResults.timing_stats 
-    : React.useMemo(() => calculateDetailedStats(timingOffsets), [timingOffsets])
-  
-  const dynamicsStats = analysisResults.dynamics_stats?.mean !== undefined 
-    ? analysisResults.dynamics_stats 
-    : React.useMemo(() => calculateDetailedStats(dynamicsCurvature), [dynamicsCurvature])
-  
-  const evennessStats = analysisResults.evenness_stats?.mean !== undefined 
-    ? analysisResults.evenness_stats 
-    : React.useMemo(() => calculateDetailedStats(evennessOffsets), [evennessOffsets])
-  
-  const velocityStats = analysisResults.velocity_stats?.mean !== undefined 
-    ? analysisResults.velocity_stats 
-    : React.useMemo(() => calculateDetailedStats(velocityValues), [velocityValues])
-  
-  const durationStats = analysisResults.duration_stats?.mean !== undefined 
-    ? analysisResults.duration_stats 
-    : React.useMemo(() => calculateDetailedStats(durationErrors), [durationErrors])
 
   const renderAnalysisDetail = () => {
     if (!analysisResults || Object.keys(analysisResults).length === 0) {
@@ -388,9 +420,10 @@ const PerformanceDetailPage = () => {
         )
       case 'cluster':
         return (
-          <Typography variant="body2" color="text.secondary">
-            No extra cluster tracking data for now.
-          </Typography>
+          <Box>
+            <StatsTable stats={clusterStats} isMs={true} label="Cluster Onset Offset" />
+            <Sparkline values={clusterOffsets} color="#3f51b5" label="Onset offset from cluster mean (s)" />
+          </Box>
         )
       default:
         return (
