@@ -495,7 +495,6 @@ const PerformanceDetailPage = () => {
                 Timing error
               </Typography>
               <Typography variant="h6">{formatMs(analysisResults?.average_onset_error * 1000)}</Typography>
-              <Sparkline values={timingOffsets} color="#1976d2" />
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
