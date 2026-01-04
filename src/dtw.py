@@ -221,26 +221,36 @@ def calculate_note_dtw(
     # For subsequence DTW, only trace back until all reference notes are matched (i > 0)
     # We don't need to trace back through insertions at the start (when i=0 but j>0)
     while i > 0:
-        # KEY CHANGE: Translate sorted indices back to original indices immediately
-        # i-1 is the sorted index for ref, j-1 is the sorted index for perf
-        # We handle boundary checks (i-1 >= 0) implicitly by the loop logic
+        # Standard greedy step selection (using matrix indices i, j)
+        costs = []
+        if i > 0 and j > 0: costs.append((C[i-1, j-1], (i-1, j-1)))  # Match/substitution
+        if i > 0:           costs.append((C[i-1, j], (i-1, j)))      # Deletion (miss ref note)
+        if j > 0:           costs.append((C[i, j-1], (i, j-1)))      # Insertion (extra perf note)
+
+        if not costs: break
+        _, (next_i, next_j) = min(costs, key=lambda x: x[0])
         
+        # Determine move type and encode in path
+        # Translate sorted indices back to original indices
         orig_ref_idx = ref_map[i - 1] if i > 0 else -1
-        orig_perf_idx = perf_map[j - 1] if j > 0 else -1
+        
+        if next_i == i - 1 and next_j == j:
+            # Deletion: ref note was missed (no matching perf note)
+            orig_perf_idx = -1
+        elif next_i == i and next_j == j - 1:
+            # Insertion: extra perf note (no matching ref note)
+            orig_ref_idx = -1
+            orig_perf_idx = perf_map[j - 1] if j > 0 else -1
+        else:
+            # Match/substitution
+            orig_perf_idx = perf_map[j - 1] if j > 0 else -1
         
         path.append((orig_ref_idx, orig_perf_idx))
         
         if orig_perf_idx != -1:
             perf_indices_in_path.append(orig_perf_idx)
-
-        # Standard greedy step selection (using matrix indices i, j)
-        costs = []
-        if i > 0 and j > 0: costs.append((C[i-1, j-1], (i-1, j-1)))
-        if i > 0:           costs.append((C[i-1, j], (i-1, j)))
-        if j > 0:           costs.append((C[i, j-1], (i, j-1)))
-
-        if not costs: break
-        _, (i, j) = min(costs, key=lambda x: x[0])
+        
+        i, j = next_i, next_j
         
     path.reverse()
     # TODO: if adjusting final_score, we can probably look up the first matched indices from the path here to deduct insertion costs

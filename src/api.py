@@ -1143,12 +1143,39 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
 
 
 @app.get("/api/v1/references")
-async def get_references():
+async def get_references(include_stats: bool = Query(default=False)):
     """
     Get all references from the reference library.
+    
+    Args:
+        include_stats: If True, includes aggregated practice statistics for each reference
     """
     try:
         references = get_all_references(DB_PATH)
+        
+        if include_stats:
+            # Fetch statistics for each reference and merge with reference data
+            for ref in references:
+                ref_id = ref.get("id")
+                if ref_id is not None:
+                    stats = get_reference_statistics(ref_id, DB_PATH)
+                    if stats:
+                        # Add stats fields to reference object
+                        ref["avg_accuracy"] = stats.get("avg_accuracy", None)
+                        ref["avg_notes_per_second"] = stats.get("avg_notes_per_second", None)
+                        ref["avg_normalized_dtw_cost"] = stats.get("avg_normalized_dtw_cost", None)
+                        ref["avg_timing_error"] = stats.get("avg_onset_error", None)  # Use onset_error as timing error
+                        ref["avg_togetherness_score"] = stats.get("avg_togetherness_score", None)
+                        ref["total_practice_count"] = stats.get("total_spans", 0)
+                    else:
+                        # No practice data yet
+                        ref["avg_accuracy"] = None
+                        ref["avg_notes_per_second"] = None
+                        ref["avg_normalized_dtw_cost"] = None
+                        ref["avg_timing_error"] = None
+                        ref["avg_togetherness_score"] = None
+                        ref["total_practice_count"] = 0
+        
         return references
     except Exception as e:
         logger.error(f"Error retrieving references: {e}")

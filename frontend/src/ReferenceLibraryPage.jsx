@@ -23,7 +23,7 @@ import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useQuery } from '@tanstack/react-query'
 
 const fetchRawReferences = async () => {
-  const response = await fetch('/api/v1/references')
+  const response = await fetch('/api/v1/references?include_stats=true')
 
   if (!response.ok) {
     throw new Error(`Failed to fetch references: ${response.statusText}`)
@@ -340,6 +340,84 @@ const ReferenceLibraryPage = () => {
         },
       },
       {
+        field: 'avg_accuracy',
+        headerName: 'Accuracy (%)',
+        flex: 1,
+        sortable: true,
+        editable: false,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return `${value.toFixed(1)}%`
+        },
+      },
+      {
+        field: 'avg_notes_per_second',
+        headerName: 'Notes/s',
+        flex: 0.8,
+        sortable: true,
+        editable: false,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return value.toFixed(2)
+        },
+      },
+      {
+        field: 'avg_normalized_dtw_cost',
+        headerName: 'Norm. Cost',
+        flex: 1,
+        sortable: true,
+        editable: false,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return value.toFixed(4)
+        },
+      },
+      {
+        field: 'avg_timing_error',
+        headerName: 'Timing Err (ms)',
+        flex: 1.2,
+        sortable: true,
+        editable: false,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return (Number(value) * 1000).toFixed(1)
+        },
+      },
+      {
+        field: 'avg_togetherness_score',
+        headerName: 'Togetherness',
+        flex: 1,
+        sortable: true,
+        editable: false,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return value.toFixed(3)
+        },
+      },
+      {
+        field: 'total_practice_count',
+        headerName: 'Times Performed',
+        flex: 1,
+        sortable: true,
+        editable: false,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null || value === 0) return '0'
+          return value.toString()
+        },
+      },
+      {
         field: 'filename',
         headerName: 'Filename',
         flex: 2,
@@ -383,6 +461,12 @@ const ReferenceLibraryPage = () => {
       composer: ref.composer || '',
       performer: ref.performer || '',
       filename: ref.filename || '',
+      avg_accuracy: ref.avg_accuracy,
+      avg_notes_per_second: ref.avg_notes_per_second,
+      avg_normalized_dtw_cost: ref.avg_normalized_dtw_cost,
+      avg_timing_error: ref.avg_timing_error,
+      avg_togetherness_score: ref.avg_togetherness_score,
+      total_practice_count: ref.total_practice_count || 0,
     }))
   }, [references])
 

@@ -1365,6 +1365,11 @@ def get_reference_statistics(
             "avg_timing_error": float,
             "avg_duration_error": float,
             "avg_dtw_cost": float,
+            "avg_accuracy": float,
+            "avg_notes_per_second": float,
+            "avg_normalized_dtw_cost": float,
+            "avg_onset_error": float,
+            "avg_togetherness_score": float,
             "problematic_notes": [{"ref_note_index": int, "avg_error": float}, ...]
         }
     """
@@ -1382,7 +1387,12 @@ def get_reference_statistics(
                 COUNT(pn.id) as total_notes,
                 AVG(pn.signed_timing_error) as avg_timing_error,
                 AVG(pn.duration_error) as avg_duration_error,
-                AVG(ps.dtw_cost) as avg_dtw_cost
+                AVG(ps.dtw_cost) as avg_dtw_cost,
+                AVG(ps.percent_right_notes) as avg_accuracy,
+                AVG(ps.notes_per_second) as avg_notes_per_second,
+                AVG(ps.normalized_dtw_cost) as avg_normalized_dtw_cost,
+                AVG(ps.average_onset_error) as avg_onset_error,
+                AVG(ps.togetherness_score) as avg_togetherness_score
             FROM {SPANS_TABLE} ps
             LEFT JOIN {NOTES_TABLE} pn ON pn.span_id = ps.id
             WHERE ps.reference_id = ?
@@ -1425,6 +1435,11 @@ def get_reference_statistics(
             "avg_timing_error": row[3] if row[3] is not None else 0.0,
             "avg_duration_error": row[4] if row[4] is not None else 0.0,
             "avg_dtw_cost": row[5] if row[5] is not None else 0.0,
+            "avg_accuracy": row[6] if row[6] is not None else 0.0,
+            "avg_notes_per_second": row[7] if row[7] is not None else 0.0,
+            "avg_normalized_dtw_cost": row[8] if row[8] is not None else 0.0,
+            "avg_onset_error": row[9] if row[9] is not None else 0.0,
+            "avg_togetherness_score": row[10] if row[10] is not None else 0.0,
             "problematic_notes": problematic_notes,
         }
 
