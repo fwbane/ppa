@@ -36,8 +36,6 @@ class NoteViewModel(BaseModel):
     hover_text: str
     ref_start_time: Optional[float] = None
     ref_end_time: Optional[float] = None
-    cluster_id: Optional[int] = -1
-    ref_note_index: Optional[int] = -1
 
 
 class VisualizationResponse(BaseModel):

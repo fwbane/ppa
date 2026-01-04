@@ -4,21 +4,28 @@ import Plot from 'react-plotly.js'
 /**
  * Dumb renderer: consumes backend-provided colors/text without computing logic.
  * Displays reference (top) and performance (bottom) in separate subplots with independent time ranges.
+ * Can also render a single reference-only view when mode="single".
  */
 const COLOR_MAP = {
- "---": '#1919CD',
+  "---": '#1919CD',
   "--": '#2D2DA5',
   "-": '#41417D',
   "0": '#555555',
-  "+": "#7D4141",
-  "++": "#A52D2D",
-  "+++": '#CD1919',      
+  "+": '#7D4141',
+  "++": '#A52D2D',
+  "+++": '#CD1919',
   missed: '#9e9e9e',
   additional: '#ffa726',
 }
 
-
-const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime = null, vizType = 'timing' }) => {
+const PianoRollPlot = ({
+  referenceNotes = [],
+  performanceNotes = [],
+  currentTime = null,
+  vizType = 'timing',
+  mode = 'dual', // 'dual' (reference + performance) or 'single' (reference only)
+}) => {
+  const isDual = mode !== 'single'
   const [refXRange, setRefXRange] = React.useState(null)
   const [perfXRange, setPerfXRange] = React.useState(null)
 
@@ -50,74 +57,100 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
   }, [])
 
   const refRange = React.useMemo(() => rangeForNotes(referenceNotes), [rangeForNotes, referenceNotes])
-  const perfRange = React.useMemo(() => rangeForNotes(performanceNotes), [rangeForNotes, performanceNotes])
+  const perfRange = React.useMemo(
+    () => (isDual ? rangeForNotes(performanceNotes) : null),
+    [isDual, rangeForNotes, performanceNotes],
+  )
 
   // Initialize ranges when data first arrives for this performance
   React.useEffect(() => {
     if (refXRange === null && perfXRange === null) {
       setRefXRange([refRange.xMin, refRange.xMax])
-      setPerfXRange([perfRange.xMin, perfRange.xMax])
+      if (isDual && perfRange) {
+        setPerfXRange([perfRange.xMin, perfRange.xMax])
+      }
     }
-  }, [refRange.xMin, refRange.xMax, perfRange.xMin, perfRange.xMax, refXRange, perfXRange])
+  }, [isDual, refRange.xMin, refRange.xMax, perfRange?.xMin, perfRange?.xMax, refXRange, perfXRange])
 
-  const calculateRefRangeFromPerf = React.useCallback((pMin, pMax) => {
-    const visiblePerfNotes = performanceNotes.filter((n) =>
-      (n.start_time >= pMin && n.start_time <= pMax) ||
-      (n.end_time >= pMin && n.end_time <= pMax) ||
-      (n.start_time <= pMin && n.end_time >= pMax)
-    )
-
-    const refTimes = visiblePerfNotes
-      .filter((n) => n.ref_start_time !== null && n.ref_start_time !== undefined)
-      .flatMap((n) => [n.ref_start_time, n.ref_end_time])
-
-    if (refTimes.length > 0) {
-      const min = Math.min(...refTimes)
-      const max = Math.max(...refTimes)
-      const margin = (max - min) * 0.05
-      return [min - margin, max + margin]
-    }
-    return null
-  }, [performanceNotes])
-
-  const calculatePerfRangeFromRef = React.useCallback((rMin, rMax) => {
-    const visiblePerfNotes = performanceNotes.filter((n) =>
-      n.ref_start_time !== null && n.ref_start_time !== undefined && (
-        (n.ref_start_time >= rMin && n.ref_start_time <= rMax) ||
-        (n.ref_end_time >= rMin && n.ref_end_time <= rMax) ||
-        (n.ref_start_time <= rMin && n.ref_end_time >= rMax)
+  const calculateRefRangeFromPerf = React.useCallback(
+    (pMin, pMax) => {
+      const visiblePerfNotes = performanceNotes.filter(
+        (n) =>
+          (n.start_time >= pMin && n.start_time <= pMax) ||
+          (n.end_time >= pMin && n.end_time <= pMax) ||
+          (n.start_time <= pMin && n.end_time >= pMax),
       )
-    )
 
-    const perfTimes = visiblePerfNotes.flatMap((n) => [n.start_time, n.end_time])
+      const refTimes = visiblePerfNotes
+        .filter((n) => n.ref_start_time !== null && n.ref_start_time !== undefined)
+        .flatMap((n) => [n.ref_start_time, n.ref_end_time])
 
-    if (perfTimes.length > 0) {
-      const min = Math.min(...perfTimes)
-      const max = Math.max(...perfTimes)
-      const margin = (max - min) * 0.05
-      return [min - margin, max + margin]
-    }
-    return null
-  }, [performanceNotes])
-
-  const handleRelayout = React.useCallback((event) => {
-    if (event['xaxis.range[0]'] !== undefined) {
-      setRefXRange([event['xaxis.range[0]'], event['xaxis.range[1]']])
-      const newPerfRange = calculatePerfRangeFromRef(event['xaxis.range[0]'], event['xaxis.range[1]'])
-      if (newPerfRange) {
-        setPerfXRange(newPerfRange)
+      if (refTimes.length > 0) {
+        const min = Math.min(...refTimes)
+        const max = Math.max(...refTimes)
+        const margin = (max - min) * 0.05
+        return [min - margin, max + margin]
       }
-    } else if (event['xaxis2.range[0]'] !== undefined) {
-      setPerfXRange([event['xaxis2.range[0]'], event['xaxis2.range[1]']])
-      const newRefRange = calculateRefRangeFromPerf(event['xaxis2.range[0]'], event['xaxis2.range[1]'])
-      if (newRefRange) {
-        setRefXRange(newRefRange)
+      return null
+    },
+    [performanceNotes],
+  )
+
+  const calculatePerfRangeFromRef = React.useCallback(
+    (rMin, rMax) => {
+      const visiblePerfNotes = performanceNotes.filter(
+        (n) =>
+          n.ref_start_time !== null &&
+          n.ref_start_time !== undefined &&
+          ((n.ref_start_time >= rMin && n.ref_start_time <= rMax) ||
+            (n.ref_end_time >= rMin && n.ref_end_time <= rMax) ||
+            (n.ref_start_time <= rMin && n.ref_end_time >= rMax)),
+      )
+
+      const perfTimes = visiblePerfNotes.flatMap((n) => [n.start_time, n.end_time])
+
+      if (perfTimes.length > 0) {
+        const min = Math.min(...perfTimes)
+        const max = Math.max(...perfTimes)
+        const margin = (max - min) * 0.05
+        return [min - margin, max + margin]
       }
-    } else if (event['xaxis.autorange'] || event['xaxis2.autorange']) {
-      setRefXRange([refRange.xMin, refRange.xMax])
-      setPerfXRange([perfRange.xMin, perfRange.xMax])
-    }
-  }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange])
+      return null
+    },
+    [performanceNotes],
+  )
+
+  const handleRelayout = React.useCallback(
+    (event) => {
+      if (event['xaxis.range[0]'] !== undefined) {
+        setRefXRange([event['xaxis.range[0]'], event['xaxis.range[1]']])
+        if (isDual) {
+          const newPerfRange = calculatePerfRangeFromRef(
+            event['xaxis.range[0]'],
+            event['xaxis.range[1]'],
+          )
+          if (newPerfRange) {
+            setPerfXRange(newPerfRange)
+          }
+        }
+      } else if (isDual && event['xaxis2.range[0]'] !== undefined) {
+        setPerfXRange([event['xaxis2.range[0]'], event['xaxis2.range[1]']])
+        const newRefRange = calculateRefRangeFromPerf(
+          event['xaxis2.range[0]'],
+          event['xaxis2.range[1]'],
+        )
+        if (newRefRange) {
+          setRefXRange(newRefRange)
+        }
+      } else if (event['xaxis.autorange'] || (isDual && event['xaxis2.autorange'])) {
+        setRefXRange([refRange.xMin, refRange.xMax])
+        if (isDual && perfRange) {
+          setPerfXRange([perfRange.xMin, perfRange.xMax])
+        }
+      }
+    },
+    [calculatePerfRangeFromRef, calculateRefRangeFromPerf, isDual, refRange, perfRange],
+  )
 
   const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
     if (!notes || notes.length === 0) {
@@ -176,14 +209,14 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
 
   const traces = React.useMemo(() => {
     const refTrace = traceFromNotes(referenceNotes, 'Reference', 'x', 'y')
-    const perfTrace = traceFromNotes(performanceNotes, 'Performance', 'x2', 'y2')
-    return [refTrace, perfTrace].filter(Boolean)
-  }, [performanceNotes, referenceNotes, traceFromNotes])
+    const perfTrace = isDual ? traceFromNotes(performanceNotes, 'Performance', 'x2', 'y2') : null
+    return (isDual ? [refTrace, perfTrace] : [refTrace]).filter(Boolean)
+  }, [isDual, performanceNotes, referenceNotes, traceFromNotes])
 
   const shapes = React.useMemo(() => {
     const keyBackgrounds = [
       ...buildKeyShapes(refRange, 'x', 'y'),
-      ...buildKeyShapes(perfRange, 'x2', 'y2'),
+      ...(isDual && perfRange ? buildKeyShapes(perfRange, 'x2', 'y2') : []),
     ]
     if (!Number.isFinite(currentTime)) {
       return keyBackgrounds
@@ -200,37 +233,47 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
         yref: 'y',
         line: { color: '#ff4136', width: 2, dash: 'dash' },
       },
-      {
-        type: 'line',
-        x0: currentTime,
-        x1: currentTime,
-        y0: perfRange.yMin,
-        y1: perfRange.yMax,
-        xref: 'x2',
-        yref: 'y2',
-        line: { color: '#ff4136', width: 2, dash: 'dash' },
-      },
+      ...(isDual && perfRange
+        ? [
+            {
+              type: 'line',
+              x0: currentTime,
+              x1: currentTime,
+              y0: perfRange.yMin,
+              y1: perfRange.yMax,
+              xref: 'x2',
+              yref: 'y2',
+              line: { color: '#ff4136', width: 2, dash: 'dash' },
+            },
+          ]
+        : []),
     ]
-  }, [buildKeyShapes, currentTime, perfRange, refRange])
+  }, [buildKeyShapes, currentTime, isDual, perfRange, refRange])
 
-  const buildTicks = React.useCallback((range) => {
-    const start = Math.max(0, Math.floor(range.yMin))
-    const end = Math.min(127, Math.ceil(range.yMax))
-    const vals = []
-    const texts = []
-    for (let p = start; p <= end; p += 1) {
-      const noteClass = ((p % 12) + 12) % 12
-      // Show only C and G to reduce clutter
-      if (noteClass === 0 || noteClass === 7) {
-        vals.push(p + 0.5)
-        texts.push(midiToNoteName(p))
+  const buildTicks = React.useCallback(
+    (range) => {
+      const start = Math.max(0, Math.floor(range.yMin))
+      const end = Math.min(127, Math.ceil(range.yMax))
+      const vals = []
+      const texts = []
+      for (let p = start; p <= end; p += 1) {
+        const noteClass = ((p % 12) + 12) % 12
+        // Show only C and G to reduce clutter
+        if (noteClass === 0 || noteClass === 7) {
+          vals.push(p + 0.5)
+          texts.push(midiToNoteName(p))
+        }
       }
-    }
-    return { vals, texts }
-  }, [midiToNoteName])
+      return { vals, texts }
+    },
+    [midiToNoteName],
+  )
 
   const refTicks = React.useMemo(() => buildTicks(refRange), [buildTicks, refRange])
-  const perfTicks = React.useMemo(() => buildTicks(perfRange), [buildTicks, perfRange])
+  const perfTicks = React.useMemo(
+    () => (isDual && perfRange ? buildTicks(perfRange) : { vals: [], texts: [] }),
+    [buildTicks, isDual, perfRange],
+  )
 
   const legendTraces = React.useMemo(() => {
     const base = [
@@ -275,7 +318,7 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
       ],
     }[vizType] || []
 
-    return [...modeItems, ...base].map(item => ({
+    return [...modeItems, ...base].map((item) => ({
       x: [null],
       y: [null],
       type: 'bar',
@@ -293,7 +336,7 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
         autosize: true,
         margin: { l: 60, r: 20, t: 30, b: 60 },
         title: 'Performance Analysis',
-        grid: { rows: 2, columns: 1, pattern: 'independent' },
+        ...(isDual ? { grid: { rows: 2, columns: 1, pattern: 'independent' } } : {}),
         xaxis: { title: 'Time (s)', range: refXRange || [refRange.xMin, refRange.xMax] },
         yaxis: {
           title: 'Note',
@@ -302,34 +345,50 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
           tickvals: refTicks.vals,
           ticktext: refTicks.texts,
         },
-        xaxis2: { title: 'Time (s)', range: perfXRange || [perfRange.xMin, perfRange.xMax] },
-        yaxis2: {
-          title: 'Note',
-          range: [perfRange.yMin, perfRange.yMax],
-          tickmode: 'array',
-          tickvals: perfTicks.vals,
-          ticktext: perfTicks.texts,
-        },
-        annotations: [
-          {
-            text: 'Reference',
-            xref: 'paper',
-            yref: 'paper',
-            x: 0,
-            y: 1.05,
-            showarrow: false,
-            font: { size: 14, fontWeight: 'bold' },
-          },
-          {
-            text: 'Performance',
-            xref: 'paper',
-            yref: 'paper',
-            x: 0,
-            y: 0.45,
-            showarrow: false,
-            font: { size: 14, fontWeight: 'bold' },
-          },
-        ],
+        ...(isDual
+          ? {
+              xaxis2: { title: 'Time (s)', range: perfXRange || [perfRange.xMin, perfRange.xMax] },
+              yaxis2: {
+                title: 'Note',
+                range: [perfRange.yMin, perfRange.yMax],
+                tickmode: 'array',
+                tickvals: perfTicks.vals,
+                ticktext: perfTicks.texts,
+              },
+            }
+          : {}),
+        annotations: isDual
+          ? [
+              {
+                text: 'Reference',
+                xref: 'paper',
+                yref: 'paper',
+                x: 0,
+                y: 1.05,
+                showarrow: false,
+                font: { size: 14, fontWeight: 'bold' },
+              },
+              {
+                text: 'Performance',
+                xref: 'paper',
+                yref: 'paper',
+                x: 0,
+                y: 0.45,
+                showarrow: false,
+                font: { size: 14, fontWeight: 'bold' },
+              },
+            ]
+          : [
+              {
+                text: 'Reference',
+                xref: 'paper',
+                yref: 'paper',
+                x: 0,
+                y: 1.05,
+                showarrow: false,
+                font: { size: 14, fontWeight: 'bold' },
+              },
+            ],
         hovermode: 'closest',
         legend: { orientation: 'h', y: -0.2 },
         paper_bgcolor: '#ffffff',
@@ -344,4 +403,3 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
 }
 
 export default PianoRollPlot
-

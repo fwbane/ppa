@@ -31,6 +31,7 @@ from .db_manager import (
     get_session_by_filename,
     get_note_statistics,
     get_reference_statistics,
+    get_aggregate_note_statistics,
     init_db,
     update_reference,
     update_session_spans,
@@ -46,6 +47,7 @@ from .visualization import (
     _build_evenness_viz,
     _build_velocity_viz,
     _build_cluster_viz,
+    _note_to_view_model,
     VisualizationType, 
     VisualizationResponse, 
     COLORS
@@ -709,6 +711,231 @@ def _build_visualization_response(span: dict, visualization_type: VisualizationT
     return strategy(span)
 
 
+def _normalized_value_to_category(value: Optional[float]) -> str:
+    """
+    Map a normalized score in [-1, 1] to a discrete category used by the
+    front-end color map. Thresholds tuned for symmetric scaling.
+    """
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return "0"
+
+    if val < -0.7:
+        return "---"
+    if val < -0.4:
+        return "--"
+    if val < -0.15:
+        return "-"
+    if val < 0.15:
+        return "0"
+    if val < 0.4:
+        return "+"
+    if val < 0.7:
+        return "++"
+    return "+++"
+
+
+def _raw_value_to_category_tempo(value: Optional[float]) -> str:
+    """Categorize tempo evenness (std dev) using the same logic as Performance class."""
+    try:
+        std_dev = float(value)
+    except (TypeError, ValueError):
+        return "0"
+    
+    if std_dev < 0.0:
+        val = abs(std_dev)
+        if val >= 0.40:
+            return "---"
+        elif val >= 0.25:
+            return "--"
+        elif val >= 0.10:
+            return "-"
+    else:
+        if std_dev >= 0.40:
+            return "+++"
+        elif std_dev >= 0.25:
+            return "++"
+        elif std_dev >= 0.10:
+            return "+"
+    return "0"
+
+
+def _raw_value_to_category_dynamics(value: Optional[float]) -> str:
+    """Categorize dynamic jerkiness using the same logic as Performance class."""
+    try:
+        dyn_jerk = float(value)
+    except (TypeError, ValueError):
+        return "0"
+    
+    if dyn_jerk < 0:
+        val = abs(dyn_jerk)
+        if val > 25:
+            return "---"
+        elif val >= 15:
+            return "--"
+        elif val >= 5:
+            return "-"
+    else:
+        if dyn_jerk > 25:
+            return "+++"
+        elif dyn_jerk >= 15:
+            return "++"
+        elif dyn_jerk >= 5:
+            return "+"
+    return "0"
+
+
+def _raw_value_to_category_pitch(value: Optional[float]) -> str:
+    """Categorize pitch mismatch using the same logic as Performance class."""
+    try:
+        pitch_err = float(value)
+    except (TypeError, ValueError):
+        return "0"
+    
+    abs_err = abs(pitch_err)
+    
+    if pitch_err < 0:
+        if abs_err >= 3:
+            return "---"
+        elif abs_err >= 2:
+            return "--"
+        elif abs_err >= 1:
+            return "-"
+    else:
+        if abs_err >= 3:
+            return "+++"
+        elif abs_err >= 2:
+            return "++"
+        elif abs_err >= 1:
+            return "+"
+    return "0"
+
+
+def _build_reference_visualization(reference_id: int, visualization_type: VisualizationType) -> VisualizationResponse:
+    """
+    Build a backend-owned visualization for a reference piece aggregated across
+    all performances. Uses min-max normalized per-performance metrics averaged
+    per reference note.
+    """
+    ref = get_reference_by_id(reference_id, DB_PATH)
+    if not ref:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Reference {reference_id} not found",
+        )
+
+    try:
+        from .load_midi import load_midi_notes
+
+        reference_notes = load_midi_notes(ref["filename"])
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.error("Failed to load reference MIDI for visualization: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to load reference MIDI for visualization",
+        ) from exc
+
+    # Fetch aggregated stats
+    aggregates = get_aggregate_note_statistics(reference_id, DB_PATH) or []
+    stats_by_index = {row.get("ref_note_index"): row for row in aggregates if row.get("ref_note_index") is not None}
+
+    # Metric key and categorization strategy per visualization flavor
+    # - Timing & Duration: Use dominant category from majority vote
+    # - Velocity: Use min-max normalization to (-1, 1)
+    # - Dynamics, Evenness: Use dominant category from majority vote  
+    # - Pitch: Use raw average with categorization
+    # - Cluster: Use raw average (already normalized per-span offset)
+    
+    category_based_visualizations = {
+        VisualizationType.TIMING: "dominant_timing_category",
+        VisualizationType.DURATION: "dominant_duration_category",
+        VisualizationType.DYNAMICS: "dominant_jerkiness_category",
+        VisualizationType.EVENNESS: "dominant_evenness_category",
+    }
+    
+    if visualization_type == VisualizationType.VELOCITY:
+        metric_key = "avg_velocity"
+        categorize_fn = _normalized_value_to_category
+        use_category = False
+    elif visualization_type == VisualizationType.PITCH:
+        metric_key = "avg_pitch"
+        categorize_fn = _raw_value_to_category_pitch
+        use_category = False
+    elif visualization_type == VisualizationType.CLUSTER:
+        metric_key = "avg_cluster_offset"
+        categorize_fn = _normalized_value_to_category
+        use_category = False
+    elif visualization_type in category_based_visualizations:
+        metric_key = category_based_visualizations[visualization_type]
+        categorize_fn = None  # Not used, category comes directly from data
+        use_category = True
+    else:
+        # Fallback
+        metric_key = "avg_timing"
+        categorize_fn = _normalized_value_to_category
+        use_category = False
+
+    # If we have no aggregate data yet, return neutral reference notes so the
+    # frontend still shows the roll.
+    if not stats_by_index:
+        from .visualization import _build_reference_views
+
+        neutral_views = _build_reference_views(reference_notes)
+        return VisualizationResponse(
+            visualization_type=visualization_type,
+            reference_notes=neutral_views,
+            performance_notes=[],
+        )
+
+    reference_views = []
+    for idx, note in enumerate(reference_notes):
+        stats = stats_by_index.get(idx, {})
+        times_played = stats.get("times_played", 0)
+        
+        if use_category:
+            # Use dominant category directly from majority vote
+            category = stats.get(metric_key, "0") or "0"
+            color = COLORS.get(category, "#555555")
+            if times_played == 0:
+                hover_text = "No practice data yet"
+            else:
+                hover_text = f"Dominant category: {category}"
+        else:
+            # Use calculated value with categorization function
+            raw_val = stats.get(metric_key)
+            category = categorize_fn(raw_val) if raw_val is not None else "0"
+            color = COLORS.get(category, "#555555")
+            
+            if raw_val is None:
+                hover_text = "No practice data yet"
+            else:
+                if visualization_type == VisualizationType.VELOCITY:
+                    hover_text = f"{visualization_type.value.title()} avg (normalized): {raw_val:.2f}"
+                else:
+                    hover_text = f"{visualization_type.value.title()} avg: {raw_val:.3f}"
+
+        if times_played:
+            hover_text += f"<br>Times played: {times_played}"
+
+        reference_views.append(
+            _note_to_view_model(
+                note,
+                color=color,
+                opacity=1.0,
+                hover_text=hover_text,
+                ref_start_time=float(getattr(note, "start_time", 0.0)),
+                ref_end_time=float(getattr(note, "end_time", 0.0)),
+            )
+        )
+
+    return VisualizationResponse(
+        visualization_type=visualization_type,
+        reference_notes=reference_views,
+        performance_notes=[],
+    )
+
+
 @app.get(
     "/api/sessions/{session_id}/performances/{performance_id}/visualization",
     response_model=VisualizationResponse,
@@ -981,6 +1208,33 @@ async def get_reference(reference_id: int):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error retrieving reference: {str(e)}",
         )
+
+
+@app.get(
+    "/api/v1/references/{reference_id}/visualization",
+    response_model=VisualizationResponse,
+)
+async def get_reference_visualization(
+    reference_id: int,
+    viz_type: VisualizationType = Query(default=VisualizationType.TIMING, alias="type"),
+):
+    """
+    Build a visualization for a reference aggregated across all performances.
+    """
+    try:
+        return _build_reference_visualization(reference_id, viz_type)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(
+            "Error building reference visualization for %s: %s",
+            reference_id,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to build reference visualization",
+        ) from exc
 
 
 @app.get("/api/v1/references/{reference_id}/history")

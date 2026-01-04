@@ -2,6 +2,7 @@ import os
 import json
 import sqlite3
 import uuid
+from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
 from src.common import get_logger
@@ -1430,6 +1431,275 @@ def get_reference_statistics(
     except sqlite3.Error as e:
         logger.error(f"Error getting reference statistics: {e}")
         return None
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_aggregate_note_statistics(
+    reference_id: int,
+    db_path: str = DB_PATH,
+) -> List[Dict[str, Any]]:
+    """
+    Get aggregate statistics for all notes in a reference across all performances.
+    
+    This computes average values for each reference note index, normalized per performance.
+    
+    Args:
+        reference_id: The reference MIDI ID
+        db_path: Path to database file
+        
+    Returns:
+        List of dictionaries with aggregate statistics for each note index.
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Fetch all matched notes for this reference, grouped by span
+        cursor.execute(
+            f"""
+            SELECT 
+                pn.span_id,
+                pn.ref_note_index,
+                pn.signed_timing_error,
+                pn.duration_error,
+                pn.dynamic_jerkiness,
+                pn.tempo_evenness,
+                pn.velocity,
+                pn.pitch_mismatch_error,
+                pn.cluster_id,
+                pn.start_time,
+                pn.timing_error_category,
+                pn.duration_error_category,
+                pn.dynamic_jerkiness_category,
+                pn.tempo_evenness_category
+            FROM {NOTES_TABLE} pn
+            JOIN {SPANS_TABLE} ps ON pn.span_id = ps.id
+            WHERE ps.reference_id = ? AND pn.ref_note_index >= 0 AND pn.match_type = 'matched'
+            """,
+            (reference_id,),
+        )
+        rows = cursor.fetchall()
+        
+        if not rows:
+            return []
+            
+        # Group by span to normalize per performance
+        spans_data: Dict[int, List[Dict[str, Any]]] = {}
+        for row in rows:
+            (
+                span_id,
+                ref_idx,
+                timing,
+                duration,
+                jerkiness,
+                evenness,
+                velocity,
+                pitch_mismatch,
+                cluster_id,
+                start_time,
+                timing_category,
+                duration_category,
+                jerkiness_category,
+                evenness_category,
+            ) = row
+            if span_id not in spans_data:
+                spans_data[span_id] = []
+            spans_data[span_id].append(
+                {
+                    "ref_idx": ref_idx,
+                    "timing": timing,
+                    "duration": duration,
+                    "jerkiness": jerkiness,
+                    "evenness": evenness,
+                    "velocity": velocity,
+                    "pitch": pitch_mismatch,
+                    "cluster_id": cluster_id,
+                    "start_time": start_time,
+                    "timing_category": timing_category,
+                    "duration_category": duration_category,
+                    "jerkiness_category": jerkiness_category,
+                    "evenness_category": evenness_category,
+                }
+            )
+
+        # Compute cluster offsets per span (difference from centroid)
+        for notes in spans_data.values():
+            cluster_groups: Dict[int, List[Dict[str, Any]]] = {}
+            for n in notes:
+                cid = n.get("cluster_id")
+                if cid is None or cid < 0:
+                    continue
+                cluster_groups.setdefault(cid, []).append(n)
+
+            for group in cluster_groups.values():
+                if not group:
+                    continue
+                centroid = sum((g.get("start_time") or 0.0) for g in group) / len(group)
+                for g in group:
+                    g["cluster_offset"] = (g.get("start_time") or 0.0) - centroid
+
+        # Only velocity uses min-max scaling to (-1, 1)
+        # Other metrics use category-based aggregation or raw averages
+        scaled_metrics = ["velocity"]
+        # Raw value metrics
+        raw_metrics = ["timing", "duration", "jerkiness", "evenness", "pitch", "cluster_offset"]
+        # Category metrics (for majority voting)
+        category_metrics = {
+            "timing": "timing_category",
+            "duration": "duration_category",
+            "jerkiness": "jerkiness_category",
+            "evenness": "evenness_category",
+        }
+        
+        note_aggregates: Dict[int, Dict[str, Any]] = {}
+        note_counts: defaultdict[int, int] = defaultdict(int)
+        
+        for notes in spans_data.values():
+            for n in notes:
+                note_counts[n["ref_idx"]] += 1
+
+            # Process scaled metrics with min-max normalization to (-1, 1)
+            for metric in scaled_metrics:
+                vals = [n.get(metric) for n in notes if n.get(metric) is not None]
+                if not vals:
+                    continue
+                min_v = min(vals)
+                max_v = max(vals)
+                range_v = max_v - min_v
+                
+                for n in notes:
+                    val = n.get(metric)
+                    if val is None:
+                        continue
+                    # Normalize to (-1, 1) range
+                    if range_v > 0:
+                        norm_val = 2 * ((val - min_v) / range_v) - 1
+                    else:
+                        norm_val = 0.0
+                    
+                    ref_idx = n["ref_idx"]
+                    if ref_idx not in note_aggregates:
+                        note_aggregates[ref_idx] = {
+                            "velocity": {"sum": 0.0, "count": 0},
+                            "timing": {"sum": 0.0, "count": 0},
+                            "duration": {"sum": 0.0, "count": 0},
+                            "jerkiness": {"sum": 0.0, "count": 0},
+                            "evenness": {"sum": 0.0, "count": 0},
+                            "pitch": {"sum": 0.0, "count": 0},
+                            "cluster_offset": {"sum": 0.0, "count": 0},
+                            "timing_categories": [],
+                            "duration_categories": [],
+                            "jerkiness_categories": [],
+                            "evenness_categories": [],
+                        }
+                    
+                    note_aggregates[ref_idx][metric]["sum"] += norm_val
+                    note_aggregates[ref_idx][metric]["count"] += 1
+            
+            # Process raw metrics without normalization
+            for metric in raw_metrics:
+                if metric == "cluster_offset":
+                    continue  # Handled separately below
+                
+                vals = [n.get(metric) for n in notes if n.get(metric) is not None]
+                if not vals:
+                    continue
+                
+                for n in notes:
+                    val = n.get(metric)
+                    if val is None:
+                        continue
+                    
+                    ref_idx = n["ref_idx"]
+                    if ref_idx not in note_aggregates:
+                        note_aggregates[ref_idx] = {
+                            "velocity": {"sum": 0.0, "count": 0},
+                            "timing": {"sum": 0.0, "count": 0},
+                            "duration": {"sum": 0.0, "count": 0},
+                            "jerkiness": {"sum": 0.0, "count": 0},
+                            "evenness": {"sum": 0.0, "count": 0},
+                            "pitch": {"sum": 0.0, "count": 0},
+                            "cluster_offset": {"sum": 0.0, "count": 0},
+                            "timing_categories": [],
+                            "duration_categories": [],
+                            "jerkiness_categories": [],
+                            "evenness_categories": [],
+                        }
+                    
+                    note_aggregates[ref_idx][metric]["sum"] += val
+                    note_aggregates[ref_idx][metric]["count"] += 1
+                    
+                    # Collect categories for majority voting
+                    if metric in category_metrics:
+                        cat_key = category_metrics[metric]
+                        category = n.get(cat_key, "0")
+                        note_aggregates[ref_idx][f"{metric}_categories"].append(category)
+                    
+                    # Collect categories for majority voting
+                    if metric in category_metrics:
+                        cat_key = category_metrics[metric]
+                        category = n.get(cat_key, "0")
+                        note_aggregates[ref_idx][f"{metric}_categories"].append(category)
+            
+            # Process cluster offsets (similar to scaled but computed per span)
+            for n in notes:
+                cluster_offset_val = n.get("cluster_offset")
+                if cluster_offset_val is None:
+                    continue
+                    
+                ref_idx = n["ref_idx"]
+                if ref_idx not in note_aggregates:
+                    note_aggregates[ref_idx] = {
+                        "velocity": {"sum": 0.0, "count": 0},
+                        "timing": {"sum": 0.0, "count": 0},
+                        "duration": {"sum": 0.0, "count": 0},
+                        "jerkiness": {"sum": 0.0, "count": 0},
+                        "evenness": {"sum": 0.0, "count": 0},
+                        "pitch": {"sum": 0.0, "count": 0},
+                        "cluster_offset": {"sum": 0.0, "count": 0},
+                        "timing_categories": [],
+                        "duration_categories": [],
+                        "jerkiness_categories": [],
+                        "evenness_categories": [],
+                    }
+                
+                note_aggregates[ref_idx]["cluster_offset"]["sum"] += cluster_offset_val
+                note_aggregates[ref_idx]["cluster_offset"]["count"] += 1
+                    
+        # Final result list with majority vote for categories
+        result: List[Dict[str, Any]] = []
+        for ref_idx, stats in note_aggregates.items():
+            aggregated: Dict[str, Any] = {
+                "ref_note_index": ref_idx,
+                "times_played": note_counts.get(ref_idx, 0),
+            }
+            
+            # Add averaged metrics
+            for metric in ["velocity", "timing", "duration", "jerkiness", "evenness", "pitch", "cluster_offset"]:
+                if stats[metric]["count"] > 0:
+                    aggregated[f"avg_{metric}"] = stats[metric]["sum"] / stats[metric]["count"]
+            
+            # Add majority vote categories
+            for cat_metric in ["timing", "duration", "jerkiness", "evenness"]:
+                categories = stats.get(f"{cat_metric}_categories", [])
+                if categories:
+                    # Find most common category (majority vote)
+                    from collections import Counter
+                    category_counts = Counter(categories)
+                    most_common_category = category_counts.most_common(1)[0][0]
+                    aggregated[f"dominant_{cat_metric}_category"] = most_common_category
+                    
+            result.append(aggregated)
+
+        result.sort(key=lambda x: x.get("ref_note_index", 0))
+        return result
+
+    except sqlite3.Error as e:
+        logger.error(f"Error getting aggregate note statistics: {e}")
+        return []
     finally:
         if conn:
             conn.close()
