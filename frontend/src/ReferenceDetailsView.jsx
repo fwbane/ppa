@@ -76,12 +76,86 @@ const ReferenceDetailsView = () => {
 
   const historyRows = React.useMemo(
     () =>
-      historicalData.map((entry) => ({
-        id: entry.span_id || `${entry.session_id}-${entry.span_index}`,
-        ...entry,
-      })),
+      historicalData.map((entry) => {
+        const results = entry.analysis_results || {}
+        return {
+          id: entry.span_id || `${entry.session_id}-${entry.span_index}`,
+          ...entry,
+          numNotes: results.num_notes || 0,
+          accuracy: results.percent_right_notes || 0,
+          notesPerSecond: results.notes_per_second || 0,
+          normalizedDtwCost: results.normalized_dtw_cost || 0,
+          meanTimingError: results.average_onset_error || 0,
+          togethernessScore: results.togetherness_score || 0,
+          dynamicJerkiness: results.avg_absolute_dynamic_jerkiness || 0,
+          tempoEvenness: results.avg_absolute_tempo_evenness || 0,
+        }
+      }),
     [historicalData],
   )
+
+  // Configuration for historical chart based on visualization type
+  const chartConfig = React.useMemo(() => {
+    const configs = {
+      pitch: {
+        dataKey: 'accuracy',
+        label: 'Accuracy (%)',
+        name: 'Accuracy',
+        formatter: (value) => `${Number(value).toFixed(1)}%`,
+        yMin: 0,
+        yMax: 100,
+      },
+      timing: {
+        dataKey: 'meanTimingError',
+        label: 'Timing Error (ms)',
+        name: 'Timing Error',
+        formatter: (value) => `${(Number(value) * 1000).toFixed(1)}ms`,
+        yMin: null,
+        yMax: null,
+      },
+      dynamics: {
+        dataKey: 'dynamicJerkiness',
+        label: 'Dynamic Jerkiness',
+        name: 'Dynamic Jerkiness',
+        formatter: (value) => Number(value).toFixed(3),
+        yMin: null,
+        yMax: null,
+      },
+      evenness: {
+        dataKey: 'notesPerSecond',
+        label: 'Notes per Second',
+        name: 'Notes/s',
+        formatter: (value) => Number(value).toFixed(2),
+        yMin: null,
+        yMax: null,
+      },
+      velocity: {
+        dataKey: 'normalizedDtwCost',
+        label: 'Normalized DTW Cost',
+        name: 'Norm. Cost',
+        formatter: (value) => Number(value).toFixed(4),
+        yMin: null,
+        yMax: null,
+      },
+      cluster: {
+        dataKey: 'togethernessScore',
+        label: 'Togetherness Score',
+        name: 'Togetherness',
+        formatter: (value) => Number(value).toFixed(3),
+        yMin: null,
+        yMax: null,
+      },
+      duration: {
+        dataKey: 'normalizedDtwCost',
+        label: 'Normalized DTW Cost',
+        name: 'Norm. Cost',
+        formatter: (value) => Number(value).toFixed(4),
+        yMin: null,
+        yMax: null,
+      },
+    }
+    return configs[vizType] || configs.timing
+  }, [vizType])
 
   React.useEffect(() => {
     if (!referenceId) return
@@ -127,19 +201,74 @@ const ReferenceDetailsView = () => {
       {
         field: 'date',
         headerName: 'Date',
-        flex: 1,
+        flex: 1.2,
       },
       {
-        field: 'alignment_score',
-        headerName: 'Alignment Score',
-        flex: 1,
-        valueFormatter: (params) => formatNumber(params?.value, 1),
+        field: 'numNotes',
+        headerName: 'Notes',
+        flex: 0.6,
+        type: 'number',
+        sortable: true,
       },
       {
-        field: 'dtw_cost',
-        headerName: 'DTW Cost',
+        field: 'accuracy',
+        headerName: 'Accuracy (%)',
+        flex: 0.9,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return `${value.toFixed(1)}%`
+        },
+      },
+      {
+        field: 'notesPerSecond',
+        headerName: 'Notes/s',
+        flex: 0.7,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(2)
+        },
+      },
+      {
+        field: 'normalizedDtwCost',
+        headerName: 'Norm. Cost',
+        flex: 0.9,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(4)
+        },
+      },
+      {
+        field: 'meanTimingError',
+        headerName: 'Timing Err (ms)',
         flex: 1,
-        valueFormatter: (params) => formatNumber(params?.value, 2),
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return (Number(value) * 1000).toFixed(1)
+        },
+      },
+      {
+        field: 'togethernessScore',
+        headerName: 'Togetherness',
+        flex: 0.9,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return ''
+          return value.toFixed(3)
+        },
       },
       {
         field: 'actions',
@@ -308,11 +437,17 @@ const ReferenceDetailsView = () => {
           Historical Practice Performance
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Alignment scores over time for this reference piece
+          {chartConfig.label} over time for this reference piece
         </Typography>
         {historicalData.length > 0 ? (
           <HistoricalLineChart
-            data={historicalData}
+            data={historyRows}
+            dataKey={chartConfig.dataKey}
+            yAxisLabel={chartConfig.label}
+            lineName={chartConfig.name}
+            valueFormatter={chartConfig.formatter}
+            yDomainMin={chartConfig.yMin}
+            yDomainMax={chartConfig.yMax}
             color="#1976d2"
             height={300}
           />

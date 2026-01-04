@@ -199,6 +199,7 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
     ref_by_index = {idx: note for idx, note in enumerate(reference_notes or [])}
     perf_views: List[NoteViewModel] = []
 
+    prev_velocity = 0
     for note in performance_notes:
         match_type = str(note.match_type or "matched")
         ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
@@ -206,7 +207,12 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
         ref_velocity = getattr(ref_note, "velocity", None)
         perf_velocity = int(note.velocity or 0)
 
-        delta = perf_velocity - int(ref_velocity or perf_velocity)
+        if prev_velocity == 0:
+            delta = 0
+            prev_velocity = perf_velocity
+        else:
+            delta = perf_velocity - prev_velocity
+
         if match_type == "additional":
             color = "#ffa726"
             opacity = 0.9

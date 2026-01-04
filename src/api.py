@@ -46,7 +46,7 @@ from .visualization import (
     _build_pitch_viz, 
     _build_evenness_viz,
     _build_velocity_viz,
-    _build_cluster_viz,
+    _build_cluster_viz, 
     _note_to_view_model,
     VisualizationType, 
     VisualizationResponse, 
@@ -1292,7 +1292,8 @@ async def get_reference_history(reference_id: int):
             # Find spans matching this reference
             for span_index, span in enumerate(session_detail["spans"]):
                 if span.get("ref_id") == reference_id:
-                    dtw_cost = span.get("analysis_results", {}).get("dtw_cost", 0)
+                    analysis_results = span.get("analysis_results", {})
+                    dtw_cost = analysis_results.get("dtw_cost", 0)
                     
                     alignment_score = dtw_cost
                     
@@ -1312,6 +1313,7 @@ async def get_reference_history(reference_id: int):
                         "date": date,
                         "alignment_score": round(alignment_score, 1),
                         "session_id": session_id,
+                        "analysis_results": analysis_results,  # Include full analysis results
                     })
         
         # Sort by date (oldest first)

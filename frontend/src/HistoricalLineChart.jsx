@@ -23,12 +23,24 @@ import {
  * - dataKey?: string - Key for the data series (default: 'alignment_score')
  * - color?: string - Color of the line (default: '#1976d2')
  * - height?: number - Chart height in pixels (default: 300)
+ * - yAxisLabel?: string - Label for the Y axis (default: 'Alignment Score')
+ * - lineName?: string - Name for the line in legend and tooltip (default: 'Alignment Score')
+ * - valueFormatter?: function - Custom formatter for values in tooltip (default: toFixed(1))
+ * - yDomainMin?: number - Minimum Y domain value (default: auto-calculated)
+ * - yDomainMax?: number - Maximum Y domain value (default: auto-calculated)
+ * - yPaddingFraction?: number - Fractional padding added above/below min/max (default: 0.15)
  */
 const HistoricalLineChart = ({
   data = [],
   dataKey = 'alignment_score',
   color = '#1976d2',
   height = 300,
+  yAxisLabel = 'Alignment Score',
+  lineName = 'Alignment Score',
+  valueFormatter = null,
+  yDomainMin = null,
+  yDomainMax = null,
+  yPaddingFraction = 0.15,
 }) => {
   // Format date for display
   const formatDate = React.useCallback((dateValue) => {
@@ -49,12 +61,18 @@ const HistoricalLineChart = ({
     })
   }, [])
 
+  // Default value formatter
+  const defaultFormatter = React.useCallback((value) => {
+    return Number(value).toFixed(1)
+  }, [])
+
+  const formatValue = valueFormatter || defaultFormatter
+
   // Custom tooltip component
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length > 0) {
       const data = payload[0].payload
-      const score = Number.isFinite(data[dataKey]) ? data[dataKey] : payload[0].value
-      const dateLabel = data.formattedDate || formatDate(data.timestamp ?? label)
+      const value = Number.isFinite(data[dataKey]) ? data[dataKey] : payload[0].value
 
       return (
         <div
@@ -70,7 +88,7 @@ const HistoricalLineChart = ({
             {formatDate(label)}
           </p>
           <p style={{ margin: 0, color: color }}>
-            {`Alignment Score: ${Number(score).toFixed(1)}`}
+            {`${lineName}: ${formatValue(value)}`}
           </p>
         </div>
       )
@@ -104,22 +122,41 @@ const HistoricalLineChart = ({
 
   const yDomain = React.useMemo(() => {
     if (!chartData.length) {
-      return [0, 100]
+      return yDomainMin !== null && yDomainMax !== null
+        ? [yDomainMin, yDomainMax]
+        : [0, 100]
     }
     const values = chartData
       .map((item) => Number(item[dataKey]))
       .filter((score) => Number.isFinite(score))
     if (!values.length) {
-      return [0, 100]
+      return yDomainMin !== null && yDomainMax !== null
+        ? [yDomainMin, yDomainMax]
+        : [0, 100]
     }
     const minScore = Math.min(...values)
     const maxScore = Math.max(...values)
     const range = maxScore - minScore
-    const padding = range > 0 ? range * 0.1 : 1
-    const lower = Math.max(0, minScore - padding)
-    const upper = Math.min(100, maxScore + padding)
-    return [lower, upper]
-  }, [chartData, dataKey])
+    const frac = Number.isFinite(yPaddingFraction) ? Math.max(0, yPaddingFraction) : 0.15
+
+    // For flat/near-flat series, pad relative to magnitude (not a fixed "1"),
+    // otherwise tiny-valued metrics (e.g. timing error ~0.02s) get a huge-looking axis.
+    let padding = range > 0 ? range * frac : Math.abs(minScore) * frac
+
+    // If values are exactly 0 (or extremely close), provide a small absolute pad.
+    if (!Number.isFinite(padding) || padding === 0) {
+      padding = 0.001
+    }
+
+    const lowerRaw = yDomainMin !== null ? yDomainMin : minScore - padding
+    const upperRaw = yDomainMax !== null ? yDomainMax : maxScore + padding
+
+    const lower = Number.isFinite(lowerRaw) ? lowerRaw : 0
+    const upper = Number.isFinite(upperRaw) ? upperRaw : 1
+
+    // Ensure valid ordering even if caller provides inverted bounds.
+    return lower <= upper ? [lower, upper] : [upper, lower]
+  }, [chartData, dataKey, yDomainMin, yDomainMax, yPaddingFraction])
 
   return (
     <ResponsiveContainer width="100%" height={height}>
@@ -140,12 +177,13 @@ const HistoricalLineChart = ({
         <YAxis
           domain={yDomain}
           label={{
-            value: 'Alignment Score',
+            value: yAxisLabel,
             angle: -90,
             position: 'insideLeft',
             style: { textAnchor: 'middle' },
           }}
           tick={{ fontSize: 12 }}
+          tickFormatter={(v) => formatValue(Number(v))}
         />
         <Tooltip content={<CustomTooltip />} />
         <Legend />
@@ -156,7 +194,7 @@ const HistoricalLineChart = ({
           strokeWidth={2}
           dot={{ r: 4 }}
           activeDot={{ r: 6 }}
-          name="Alignment Score"
+          name={lineName}
         />
       </LineChart>
     </ResponsiveContainer>
