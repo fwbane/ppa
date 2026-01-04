@@ -5,7 +5,20 @@ import Plot from 'react-plotly.js'
  * Dumb renderer: consumes backend-provided colors/text without computing logic.
  * Displays reference (top) and performance (bottom) in separate subplots with independent time ranges.
  */
-const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime = null }) => {
+const COLOR_MAP = {
+ "---": '#1919CD',
+  "--": '#2D2DA5',
+  "-": '#41417D',
+  "0": '#555555',
+  "+": "#7D4141",
+  "++": "#A52D2D",
+  "+++": '#CD1919',      
+  missed: '#9e9e9e',
+  additional: '#ffa726',
+}
+
+
+const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime = null, vizType = 'timing' }) => {
   const midiToNoteName = React.useCallback((midi) => {
     if (typeof midi !== 'number' || Number.isNaN(midi)) return ''
     const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
@@ -13,6 +26,7 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
     const octave = Math.floor(midi / 12) - 1
     return `${names[noteIndex]}${octave}`
   }, [])
+
   const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
     if (!notes || notes.length === 0) {
       return null
@@ -27,7 +41,8 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
       orientation: 'h',
       base: starts,
       x: widths,
-      y: notes.map((n) => n.pitch ?? 0),
+      y: notes.map((n) => (n.pitch ?? 0) + 0.5),
+      width: 1,
       marker: {
         color: notes.map((n) => n.color ?? '#bdbdbd'),
         opacity: notes.map((n) => n.opacity ?? 1),
@@ -39,6 +54,7 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
       name,
       xaxis,
       yaxis,
+      showlegend: false,
     }
   }, [])
 
@@ -136,7 +152,7 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
       const noteClass = ((p % 12) + 12) % 12
       // Show only C and G to reduce clutter
       if (noteClass === 0 || noteClass === 7) {
-        vals.push(p)
+        vals.push(p + 0.5)
         texts.push(midiToNoteName(p))
       }
     }
@@ -146,9 +162,62 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
   const refTicks = React.useMemo(() => buildTicks(refRange), [buildTicks, refRange])
   const perfTicks = React.useMemo(() => buildTicks(perfRange), [buildTicks, perfRange])
 
+  const legendTraces = React.useMemo(() => {
+    const base = [
+      { name: 'Missed Note', color: COLOR_MAP.missed },
+      { name: 'Additional Note', color: COLOR_MAP.additional },
+    ]
+
+    const modeItems = {
+      pitch: [
+        { name: 'Correct Note', color: COLOR_MAP['0'] },
+        { name: 'Too High', color: COLOR_MAP['+++'] },
+        { name: 'Too Low', color: COLOR_MAP['---'] },
+      ],
+      timing: [
+        { name: 'Early', color: COLOR_MAP['---'] },
+        { name: 'On Time', color: COLOR_MAP['0'] },
+        { name: 'Late', color: COLOR_MAP['+++'] },
+      ],
+      dynamics: [
+        { name: 'Smooth', color: COLOR_MAP['0'] },
+        { name: 'Jerky', color: COLOR_MAP['+++'] },
+      ],
+      evenness: [
+        { name: 'Slowing', color: COLOR_MAP['---'] },
+        { name: 'Steady', color: COLOR_MAP['0'] },
+        { name: 'Accelerating', color: COLOR_MAP['+++'] },
+      ],
+      velocity: [
+        { name: 'pp', color: COLOR_MAP['---'] },
+        { name: 'mf', color: COLOR_MAP['0'] },
+        { name: 'ff', color: COLOR_MAP['+++'] },
+      ],
+      cluster: [
+        { name: 'Early', color: COLOR_MAP['---'] },
+        { name: 'On Time', color: COLOR_MAP['0'] },
+        { name: 'Late', color: COLOR_MAP['+++'] },
+      ],
+      duration: [
+        { name: 'Too Short', color: COLOR_MAP['---'] },
+        { name: 'Correct', color: COLOR_MAP['0'] },
+        { name: 'Too Long', color: COLOR_MAP['+++'] },
+      ],
+    }[vizType] || []
+
+    return [...modeItems, ...base].map(item => ({
+      x: [null],
+      y: [null],
+      type: 'bar',
+      name: item.name,
+      marker: { color: item.color },
+      showlegend: true,
+    }))
+  }, [vizType])
+
   return (
     <Plot
-      data={traces}
+      data={[...traces, ...legendTraces]}
       layout={{
         autosize: true,
         margin: { l: 60, r: 20, t: 30, b: 60 },
@@ -170,6 +239,26 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
           tickvals: perfTicks.vals,
           ticktext: perfTicks.texts,
         },
+        annotations: [
+          {
+            text: 'Reference',
+            xref: 'paper',
+            yref: 'paper',
+            x: 0,
+            y: 1.05,
+            showarrow: false,
+            font: { size: 14, fontWeight: 'bold' },
+          },
+          {
+            text: 'Performance',
+            xref: 'paper',
+            yref: 'paper',
+            x: 0,
+            y: 0.45,
+            showarrow: false,
+            font: { size: 14, fontWeight: 'bold' },
+          },
+        ],
         hovermode: 'closest',
         legend: { orientation: 'h', y: -0.2 },
         paper_bgcolor: '#ffffff',

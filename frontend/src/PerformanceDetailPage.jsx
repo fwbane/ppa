@@ -504,6 +504,7 @@ const PerformanceDetailPage = () => {
               referenceNotes={vizData.reference_notes || []}
               performanceNotes={vizData.performance_notes || []}
               currentTime={currentTime}
+              vizType={vizType}
             />
           </Box>
         ) : (
