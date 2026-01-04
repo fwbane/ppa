@@ -491,27 +491,48 @@ const PerformanceDetailPage = () => {
           </Alert>
         )}
 
-        {vizLoading ? (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <CircularProgress size={24} />
-            <Typography variant="body2" color="text.secondary">
-              Loading visualization...
-            </Typography>
-          </Box>
-        ) : vizData ? (
-          <Box sx={{ width: '100%', height: 640 }}>
+        <Box sx={{ position: 'relative', width: '100%', height: 640 }}>
+          {vizLoading && (
+            <Box
+              sx={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                bgcolor: 'rgba(255,255,255,0.5)',
+                zIndex: 10,
+                borderRadius: 1,
+              }}
+            >
+              <Stack direction="row" spacing={1} alignItems="center">
+                <CircularProgress size={24} />
+                <Typography variant="body2" color="text.secondary">
+                  Updating visualization...
+                </Typography>
+              </Stack>
+            </Box>
+          )}
+
+          {vizData ? (
             <PianoRollPlot
+              key={`pianoroll-${sessionId}-${performanceId}`}
               referenceNotes={vizData.reference_notes || []}
               performanceNotes={vizData.performance_notes || []}
               currentTime={currentTime}
               vizType={vizType}
             />
-          </Box>
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            No visualization available yet.
-          </Typography>
-        )}
+          ) : (
+            !vizLoading && (
+              <Typography variant="body2" color="text.secondary">
+                No visualization available yet.
+              </Typography>
+            )
+          )}
+        </Box>
       </Paper>
 
       <Paper elevation={3} sx={{ p: 3 }}>

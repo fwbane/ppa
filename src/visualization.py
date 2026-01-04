@@ -2,7 +2,7 @@ import numpy as np
 from pydantic import BaseModel
 from .note import Note, _coerce_notes, _normalized_time_fields
 
-from typing import List
+from typing import List, Optional
 from enum import Enum
 COLORS = {
     "+++": "#CD1919",
@@ -34,6 +34,10 @@ class NoteViewModel(BaseModel):
     color: str
     opacity: float
     hover_text: str
+    ref_start_time: Optional[float] = None
+    ref_end_time: Optional[float] = None
+    cluster_id: Optional[int] = -1
+    ref_note_index: Optional[int] = -1
 
 
 class VisualizationResponse(BaseModel):
@@ -87,6 +91,8 @@ def _note_to_view_model(
     color: str,
     opacity: float = 1.0,
     hover_text: str = "",
+    ref_start_time: Optional[float] = None,
+    ref_end_time: Optional[float] = None,
 ) -> NoteViewModel:
     """Map Note (or dict) representation to the frontend-facing view model."""
     start_time, end_time = _normalized_time_fields(note)
@@ -104,6 +110,8 @@ def _note_to_view_model(
         color=color,
         opacity=float(opacity),
         hover_text=hover_text or "",
+        ref_start_time=ref_start_time,
+        ref_end_time=ref_end_time,
     )
 
 
@@ -127,6 +135,8 @@ def _build_reference_views(reference_notes: List[dict]) -> List[NoteViewModel]:
                 color=color,
                 opacity=1.0,
                 hover_text=hover_text,
+                ref_start_time=start_time,
+                ref_end_time=end_time,
             )
         )
     return views
@@ -139,6 +149,7 @@ def _build_timing_viz(span: dict) -> VisualizationResponse:
     reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
 
     reference_views = _build_reference_views(reference_notes)
+    ref_by_index = {idx: note for idx, note in enumerate(reference_notes or [])}
     perf_views: List[NoteViewModel] = []
 
     for note in performance_notes:
@@ -159,12 +170,17 @@ def _build_timing_viz(span: dict) -> VisualizationResponse:
             hover = f"Timing {direction} by {timing_error * 1000:.0f} ms<br>Error category: {note.timing_error_category}"
             opacity = 1.0
 
+        ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
+        ref_note = ref_by_index.get(ref_idx)
+
         perf_views.append(
             _note_to_view_model(
                 note,
                 color=color,
                 opacity=opacity,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
 
@@ -188,7 +204,8 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
     for note in performance_notes:
         match_type = str(note.match_type or "matched")
         ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
-        ref_velocity = getattr(ref_by_index.get(ref_idx), "velocity", None)
+        ref_note = ref_by_index.get(ref_idx)
+        ref_velocity = getattr(ref_note, "velocity", None)
         perf_velocity = int(note.velocity or 0)
 
         delta = perf_velocity - int(ref_velocity or perf_velocity)
@@ -207,6 +224,8 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
                 color=color,
                 opacity=opacity,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
 
@@ -216,6 +235,7 @@ def _build_dynamics_viz(span: dict) -> VisualizationResponse:
         performance_notes=perf_views,
     )
 
+
 def _build_velocity_viz(span: dict) -> VisualizationResponse:
     analysis = span.get("analysis_results") or {}
     performance_notes = _coerce_notes(analysis.get("notes") or [])
@@ -223,39 +243,42 @@ def _build_velocity_viz(span: dict) -> VisualizationResponse:
 
     reference_views = _build_reference_views(reference_notes)
     ref_by_index = {idx: note for idx, note in enumerate(reference_notes)}
-    
+
     # --- Calculate Population Stats ---
     velocities = [n.velocity for n in performance_notes]
     if not velocities:
-        return VisualizationResponse(visualization_type=VisualizationType.VELOCITY, 
-                                   reference_notes=[], performance_notes=[])
-    
+        return VisualizationResponse(
+            visualization_type=VisualizationType.VELOCITY,
+            reference_notes=[],
+            performance_notes=[],
+        )
+
     mean_vel = np.mean(velocities)
     std_vel = np.std(velocities)
-    
+
     perf_views = []
     for note in performance_notes:
         match_type = str(note.match_type or "matched")
         ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
         ref_note = ref_by_index.get(ref_idx)
-        
+
         perf_velocity = int(note.velocity or 0)
-        
+
         if match_type == "additional":
-            color = "#ffa726" # Orange for extra notes
+            color = "#ffa726"  # Orange for extra notes
             opacity = 0.8
             hover = f"Extra Note<br>Velocity: {perf_velocity}"
         else:
             # 1. Calculate dynamic color based on Z-score
             color = _get_color_from_velocity(perf_velocity, mean_vel, std_vel)
-            
+
             # 2. Calculate delta vs reference if available
             if ref_note:
                 delta = perf_velocity - ref_note.velocity
                 delta_str = f"{'+' if delta >= 0 else ''}{delta}"
             else:
                 delta_str = "N/A"
-            
+
             hover = (
                 f"Velocity: {perf_velocity} ({delta_str} vs Ref)<br>"
                 f"Jerkiness: {note.dynamic_jerkiness:.2f}"
@@ -268,6 +291,8 @@ def _build_velocity_viz(span: dict) -> VisualizationResponse:
                 color=color,
                 opacity=opacity,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
 
@@ -276,6 +301,7 @@ def _build_velocity_viz(span: dict) -> VisualizationResponse:
         reference_notes=reference_views,
         performance_notes=perf_views,
     )
+
 
 def _build_evenness_viz(span: dict) -> VisualizationResponse:
     """Build tempo evenness visualization based on onset offset ratios."""
@@ -290,7 +316,7 @@ def _build_evenness_viz(span: dict) -> VisualizationResponse:
     for note in performance_notes:
         match_type = str(note.match_type or "matched")
         ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
-
+        ref_note = ref_by_index.get(ref_idx)
 
         if match_type == "additional":
             color = "#ffa726"
@@ -307,6 +333,8 @@ def _build_evenness_viz(span: dict) -> VisualizationResponse:
                 color=color,
                 opacity=opacity,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
 
@@ -316,6 +344,7 @@ def _build_evenness_viz(span: dict) -> VisualizationResponse:
         performance_notes=perf_views,
     )
 
+
 def _build_duration_viz(span: dict) -> VisualizationResponse:
     """Build duration-focused visualization."""
     analysis = span.get("analysis_results") or {}
@@ -323,6 +352,7 @@ def _build_duration_viz(span: dict) -> VisualizationResponse:
     reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
 
     reference_views = _build_reference_views(reference_notes)
+    ref_by_index = {idx: note for idx, note in enumerate(reference_notes or [])}
     perf_views: List[NoteViewModel] = []
 
     for note in performance_notes:
@@ -342,21 +372,26 @@ def _build_duration_viz(span: dict) -> VisualizationResponse:
             )
             opacity = 1.0
 
+        ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
+        ref_note = ref_by_index.get(ref_idx)
+
         perf_views.append(
             _note_to_view_model(
                 note,
                 color=color,
                 opacity=opacity,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
-    
 
     return VisualizationResponse(
         visualization_type=VisualizationType.DURATION,
         reference_notes=reference_views,
         performance_notes=perf_views,
     )
+
 
 def _build_pitch_viz(span: dict) -> VisualizationResponse:
     """Build pitch-focused visualization highlighting mismatches."""
@@ -365,6 +400,7 @@ def _build_pitch_viz(span: dict) -> VisualizationResponse:
     reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
 
     reference_views = _build_reference_views(reference_notes)
+    ref_by_index = {idx: note for idx, note in enumerate(reference_notes or [])}
     perf_views: List[NoteViewModel] = []
 
     for note in performance_notes:
@@ -382,11 +418,12 @@ def _build_pitch_viz(span: dict) -> VisualizationResponse:
         else:
             color = COLORS.get(note.pitch_error_category)
             hover = (
-                f"Pitch diff: {mismatch} semitone(s)"
-                if mismatch
-                else "Pitch matched"
+                f"Pitch diff: {mismatch} semitone(s)" if mismatch else "Pitch matched"
             )
             opacity = 1.0
+
+        ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
+        ref_note = ref_by_index.get(ref_idx)
 
         perf_views.append(
             _note_to_view_model(
@@ -394,6 +431,8 @@ def _build_pitch_viz(span: dict) -> VisualizationResponse:
                 color=color,
                 opacity=opacity,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
 
@@ -403,6 +442,7 @@ def _build_pitch_viz(span: dict) -> VisualizationResponse:
         performance_notes=perf_views,
     )
 
+
 def _build_cluster_viz(span: dict) -> VisualizationResponse:
     """Build cluster-focused visualization highlighting chords."""
     analysis = span.get("analysis_results") or {}
@@ -410,6 +450,7 @@ def _build_cluster_viz(span: dict) -> VisualizationResponse:
     reference_notes: List[Note] = _coerce_notes(analysis.get("reference_notes") or [])
 
     reference_views = _build_reference_views(reference_notes)
+    ref_by_index = {idx: note for idx, note in enumerate(reference_notes or [])}
     perf_views: List[NoteViewModel] = []
 
     # 1. Pre-calculate centroids for clusters
@@ -420,8 +461,10 @@ def _build_cluster_viz(span: dict) -> VisualizationResponse:
             if cid not in cluster_groups:
                 cluster_groups[cid] = []
             cluster_groups[cid].append(note)
-    
-    centroids = {cid: np.mean([n.start_time for n in notes]) for cid, notes in cluster_groups.items()}
+
+    centroids = {
+        cid: np.mean([n.start_time for n in notes]) for cid, notes in cluster_groups.items()
+    }
 
     # 2. Map notes to view models with new coloring logic
     for note in performance_notes:
@@ -429,7 +472,7 @@ def _build_cluster_viz(span: dict) -> VisualizationResponse:
         if cluster_id >= 0:
             centroid = centroids[cluster_id]
             diff_ms = (note.start_time - centroid) * 1000
-            
+
             if diff_ms > 25:
                 color = COLORS["+++"]
             elif diff_ms > 15:
@@ -444,11 +487,14 @@ def _build_cluster_viz(span: dict) -> VisualizationResponse:
                 color = COLORS["-"]
             else:
                 color = COLORS["0"]
-            
+
             hover = f"Cluster ID: {cluster_id}<br>Centroid offset: {diff_ms:+.1f} ms"
         else:
-            color = "#9e9e9e" # Light grey for single notes
+            color = "#9e9e9e"  # Light grey for single notes
             hover = "Single note"
+
+        ref_idx = int(note.ref_note_index if note.ref_note_index is not None else -1)
+        ref_note = ref_by_index.get(ref_idx)
 
         perf_views.append(
             _note_to_view_model(
@@ -456,6 +502,8 @@ def _build_cluster_viz(span: dict) -> VisualizationResponse:
                 color=color,
                 opacity=1.0,
                 hover_text=hover,
+                ref_start_time=ref_note.start_time if ref_note else None,
+                ref_end_time=ref_note.end_time if ref_note else None,
             )
         )
 
