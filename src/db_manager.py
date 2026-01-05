@@ -1381,6 +1381,11 @@ def get_reference_statistics(
         # Overall statistics
         cursor.execute(
             f"""
+            WITH note_counts AS (
+                SELECT span_id, COUNT(*) AS note_count
+                FROM {NOTES_TABLE}
+                GROUP BY span_id
+            )
             SELECT 
                 COUNT(DISTINCT ps.session_id) as total_sessions,
                 COUNT(DISTINCT ps.id) as total_spans,
@@ -1390,11 +1395,23 @@ def get_reference_statistics(
                 AVG(ps.dtw_cost) as avg_dtw_cost,
                 AVG(ps.percent_right_notes) as avg_accuracy,
                 AVG(ps.notes_per_second) as avg_notes_per_second,
-                AVG(ps.normalized_dtw_cost) as avg_normalized_dtw_cost,
+                /* Backfill normalized cost when the stored column is zero/NULL */
+                AVG(
+                    CASE
+                        WHEN ps.normalized_dtw_cost IS NOT NULL AND ps.normalized_dtw_cost != 0
+                            THEN ps.normalized_dtw_cost
+                        WHEN ps.num_notes IS NOT NULL AND ps.num_notes != 0
+                            THEN ps.dtw_cost / NULLIF(ps.num_notes, 0)
+                        WHEN nc.note_count IS NOT NULL AND nc.note_count != 0
+                            THEN ps.dtw_cost / NULLIF(nc.note_count, 0)
+                        ELSE 0
+                    END
+                ) as avg_normalized_dtw_cost,
                 AVG(ps.average_onset_error) as avg_onset_error,
                 AVG(ps.togetherness_score) as avg_togetherness_score
             FROM {SPANS_TABLE} ps
             LEFT JOIN {NOTES_TABLE} pn ON pn.span_id = ps.id
+            LEFT JOIN note_counts nc ON nc.span_id = ps.id
             WHERE ps.reference_id = ?
             """,
             (reference_id,),
