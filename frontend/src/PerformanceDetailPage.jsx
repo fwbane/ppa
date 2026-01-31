@@ -12,11 +12,46 @@ import {
   MenuItem,
   FormControl,
   InputLabel,
+  Tooltip,
 } from '@mui/material'
 import AudioPlayer from './AudioPlayer.jsx'
 import PianoRollPlot from './PianoRollPlot.jsx'
 
-const Sparkline = ({ values, color = '#1976d2', label = "" }) => {
+// Create histogram buckets from data
+const createHistogram = (values, bucketSize, unit = '') => {
+  if (!values || values.length === 0) return []
+  
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  
+  // Create bucket boundaries
+  const bucketMin = Math.floor(min / bucketSize) * bucketSize
+  const bucketMax = Math.ceil(max / bucketSize) * bucketSize
+  const numBuckets = Math.round((bucketMax - bucketMin) / bucketSize)
+  
+  // Initialize buckets
+  const buckets = []
+  for (let i = 0; i <= numBuckets; i++) {
+    const start = bucketMin + i * bucketSize
+    const end = start + bucketSize
+    buckets.push({ start, end, count: 0 })
+  }
+  
+  // Fill buckets
+  values.forEach(v => {
+    const bucketIdx = Math.min(
+      Math.floor((v - bucketMin) / bucketSize),
+      numBuckets
+    )
+    if (bucketIdx >= 0 && bucketIdx < buckets.length) {
+      buckets[bucketIdx].count++
+    }
+  })
+  
+  return buckets
+}
+
+const Histogram = ({ values, color = '#1976d2', label = "", unit = "", bucketSize = 0.01 }) => {
   if (!values || values.length === 0) {
     return (
       <Typography variant="caption" color="text.secondary">
@@ -25,83 +60,65 @@ const Sparkline = ({ values, color = '#1976d2', label = "" }) => {
     )
   }
 
-  const limited = values.slice(0, 60)
-  const maxAbs = Math.max(...limited.map((v) => Math.abs(v))) || 0.001
-  const minVal = Math.min(...limited)
-  const maxVal = Math.max(...limited)
+  const buckets = createHistogram(values, bucketSize, unit)
+  const maxCount = Math.max(...buckets.map(b => b.count), 1)
 
   return (
     <Box sx={{ width: '100%', mt: 1 }}>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
+        Distribution of {label} (n={values.length})
+      </Typography>
       <Box sx={{ 
         display: 'flex', 
-        alignItems: 'center', 
-        height: 80, 
+        alignItems: 'flex-end', 
+        height: 120, 
         bgcolor: '#fcfcfc', 
         px: 1,
+        pb: 1,
         borderRadius: 1, 
         position: 'relative',
         border: '1px solid #efefef',
-        overflow: 'hidden'
       }}>
-        {/* Zero line */}
-        <Box sx={{ 
-          position: 'absolute', 
-          left: 0, 
-          right: 0, 
-          top: '50%', 
-          borderTop: '1px dashed #ddd', 
-          zIndex: 0 
-        }} />
-        
-        <Stack direction="row" spacing={0.2} alignItems="stretch" sx={{ height: '100%', width: '100%', zIndex: 1 }}>
-          {limited.map((v, idx) => {
-            const heightPct = (Math.abs(v) / maxAbs) * 100 
-            const isNegative = v < 0
+        <Stack direction="row" spacing={0.3} alignItems="flex-end" sx={{ height: '100%', width: '100%' }}>
+          {buckets.map((bucket, idx) => {
+            const heightPct = (bucket.count / maxCount) * 100
+            const displayStart = unit === 'ms' ? (bucket.start * 1000).toFixed(0) : bucket.start.toFixed(2)
+            const displayEnd = unit === 'ms' ? (bucket.end * 1000).toFixed(0) : bucket.end.toFixed(2)
+            const tooltipText = `${displayStart} to ${displayEnd}${unit ? ` ${unit}` : ''}\nCount: ${bucket.count} notes`
             
             return (
-              <Box key={idx} sx={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}>
-                {/* Top half for positive */}
-                <Box sx={{ flex: 1, display: 'flex', alignItems: 'flex-end' }}>
-                  {!isNegative && (
-                    <Box
-                      sx={{
-                        width: '100%',
-                        height: `${heightPct}%`,
-                        bgcolor: color,
-                        opacity: 0.8,
-                        borderRadius: '2px 2px 0 0'
-                      }}
-                    />
-                  )}
-                </Box>
-                {/* Bottom half for negative */}
-                <Box sx={{ flex: 1, display: 'flex', alignItems: 'flex-start' }}>
-                  {isNegative && (
-                    <Box
-                      sx={{
-                        width: '100%',
-                        height: `${heightPct}%`,
-                        bgcolor: color,
-                        opacity: 0.8,
-                        borderRadius: '0 0 2px 2px'
-                      }}
-                    />
-                  )}
-                </Box>
-              </Box>
+              <Tooltip 
+                key={idx} 
+                title={<span style={{ whiteSpace: 'pre-line' }}>{tooltipText}</span>}
+                arrow 
+                placement="top"
+                enterDelay={200}
+                leaveDelay={0}
+              >
+                <Box 
+                  sx={{ 
+                    flex: 1, 
+                    height: `${heightPct}%`,
+                    minHeight: bucket.count > 0 ? '2px' : '0',
+                    bgcolor: color,
+                    opacity: 0.8,
+                    borderRadius: '2px 2px 0 0',
+                    cursor: 'pointer',
+                    transition: 'opacity 0.2s',
+                    '&:hover': {
+                      opacity: 1,
+                    }
+                  }}
+                />
+              </Tooltip>
             )
           })}
         </Stack>
 
-        {/* Labels overlay */}
+        {/* Max count label */}
         <Box sx={{ position: 'absolute', top: 4, right: 8, pointerEvents: 'none' }}>
           <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary', display: 'block', textAlign: 'right' }}>
-            Max: {maxVal.toFixed(3)}
-          </Typography>
-        </Box>
-        <Box sx={{ position: 'absolute', bottom: 4, right: 8, pointerEvents: 'none' }}>
-          <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary', display: 'block', textAlign: 'right' }}>
-            Min: {minVal.toFixed(3)}
+            Max: {maxCount} notes
           </Typography>
         </Box>
       </Box>
@@ -387,42 +404,42 @@ const PerformanceDetailPage = () => {
         return (
           <Box>
             <StatsTable stats={timingStats} isMs={true} label="Timing Error" />
-            <Sparkline values={timingOffsets} color="#1976d2" label="Timing Offset (s)" />
+            <Histogram values={timingOffsets} color="#1976d2" label="Timing Error" unit="ms" bucketSize={0.005} />
           </Box>
         )
       case 'dynamics':
         return (
           <Box>
             <StatsTable stats={dynamicsStats} label="Dynamic Jerkiness" />
-            <Sparkline values={dynamicsCurvature} color="#9c27b0" label="Velocity Jerkiness" />
+            <Histogram values={dynamicsCurvature} color="#9c27b0" label="Dynamic Jerkiness" bucketSize={0.5} />
           </Box>
         )
       case 'evenness':
         return (
           <Box>
             <StatsTable stats={evennessStats} label="Tempo Evenness" />
-            <Sparkline values={evennessOffsets} color="#4caf50" label="Tempo Ratio Dev" />
+            <Histogram values={evennessOffsets} color="#4caf50" label="Tempo Evenness" bucketSize={0.02} />
           </Box>
         )
       case 'velocity':
         return (
           <Box>
             <StatsTable stats={velocityStats} label="Note Velocity" />
-            <Sparkline values={velocityValues} color="#ff9800" label="MIDI Velocity" />
+            <Histogram values={velocityValues} color="#ff9800" label="MIDI Velocity" bucketSize={5} />
           </Box>
         )
       case 'duration':
         return (
           <Box>
             <StatsTable stats={durationStats} isMs={true} label="Duration Error" />
-            <Sparkline values={durationErrors} color="#f44336" label="Duration Error (s)" />
+            <Histogram values={durationErrors} color="#f44336" label="Duration Error" unit="ms" bucketSize={0.01} />
           </Box>
         )
       case 'cluster':
         return (
           <Box>
             <StatsTable stats={clusterStats} isMs={true} label="Cluster Onset Offset" />
-            <Sparkline values={clusterOffsets} color="#3f51b5" label="Onset offset from cluster mean (s)" />
+            <Histogram values={clusterOffsets} color="#3f51b5" label="Cluster Onset Offset" unit="ms" bucketSize={0.005} />
           </Box>
         )
       default:

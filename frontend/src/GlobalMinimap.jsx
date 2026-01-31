@@ -14,6 +14,8 @@ const GlobalMinimap = ({ durationSec, spans, timeWindow, onTimeWindowChange }) =
   const [isDragging, setIsDragging] = React.useState(false)
   const [dragStart, setDragStart] = React.useState(null)
   const [dragEnd, setDragEnd] = React.useState(null)
+  const [hoveredSpan, setHoveredSpan] = React.useState(null)
+  const [mousePos, setMousePos] = React.useState({ x: 0, y: 0 })
 
   const MIN_WINDOW_SEC = 5
 
@@ -106,15 +108,28 @@ const GlobalMinimap = ({ durationSec, spans, timeWindow, onTimeWindowChange }) =
 
   const handleMouseMove = React.useCallback(
     (e) => {
-      if (!isDragging) return
       const canvas = canvasRef.current
       if (!canvas) return
       const rect = canvas.getBoundingClientRect()
       const x = e.clientX - rect.left
       const moveTime = pxToTime(x, rect.width)
-      setDragEnd(moveTime)
+
+      // Update mouse position for tooltip
+      setMousePos({ x: e.clientX, y: e.clientY })
+
+      if (isDragging) {
+        setDragEnd(moveTime)
+      } else {
+        // Check if hovering over a span
+        const hoveredSpanMatch = spans?.find((span) => {
+          const st = span.startTime ?? span.start_time ?? 0
+          const et = span.endTime ?? span.end_time ?? st
+          return moveTime >= st && moveTime <= et
+        })
+        setHoveredSpan(hoveredSpanMatch || null)
+      }
     },
-    [isDragging, pxToTime],
+    [isDragging, pxToTime, spans],
   )
 
   const handleMouseUp = React.useCallback(() => {
@@ -177,13 +192,53 @@ const GlobalMinimap = ({ durationSec, spans, timeWindow, onTimeWindowChange }) =
     }
   }, [isDragging, handleMouseUp, handleMouseMove])
 
+  const handleMouseLeave = React.useCallback(() => {
+    setHoveredSpan(null)
+  }, [])
+
+  const formatTime = (seconds) => {
+    const mins = Math.floor(seconds / 60)
+    const secs = (seconds % 60).toFixed(1)
+    return `${mins}:${secs.padStart(4, '0')}`
+  }
+
   return (
     <Box sx={{ width: '100%', height: 60, position: 'relative', cursor: 'crosshair' }}>
       <canvas
         ref={canvasRef}
         onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
         style={{ width: '100%', height: '100%', display: 'block' }}
       />
+      {/* Tooltip */}
+      {hoveredSpan && !isDragging && (
+        <Box
+          sx={{
+            position: 'fixed',
+            left: mousePos.x + 10,
+            top: mousePos.y + 10,
+            bgcolor: 'rgba(0, 0, 0, 0.85)',
+            color: 'white',
+            px: 1.5,
+            py: 1,
+            borderRadius: 1,
+            fontSize: '0.75rem',
+            pointerEvents: 'none',
+            zIndex: 9999,
+            whiteSpace: 'nowrap',
+            boxShadow: 2,
+          }}
+        >
+          <Box sx={{ fontWeight: 'bold', mb: 0.5 }}>
+            {hoveredSpan.title || hoveredSpan.ref_title || `Reference ${hoveredSpan.ref_id}`}
+          </Box>
+          <Box>
+            {formatTime(hoveredSpan.startTime ?? hoveredSpan.start_time ?? 0)} →{' '}
+            {formatTime(hoveredSpan.endTime ?? hoveredSpan.end_time ?? 0)}
+          </Box>
+        </Box>
+      )}
     </Box>
   )
 }
