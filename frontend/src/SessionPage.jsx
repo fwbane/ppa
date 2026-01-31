@@ -16,13 +16,17 @@ import {
   TextField,
   MenuItem,
   IconButton,
+  Fab,
 } from '@mui/material'
 import { DataGrid } from '@mui/x-data-grid'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/Delete'
 import VisibilityIcon from '@mui/icons-material/Visibility'
+import LabelIcon from '@mui/icons-material/Label'
 import AudioPlayer from './AudioPlayer.jsx'
-import PianoRollChart from './PianoRollChart.jsx'
+import SessionPianoRoll from './SessionPianoRoll.jsx'
+import GlobalMinimap from './GlobalMinimap.jsx'
+import { getSpanColor } from './spanColors.js'
 
 // Custom input component that only updates parent state on blur/enter
 // This prevents re-sorting and re-rendering on every keystroke
@@ -79,26 +83,17 @@ const SessionPage = () => {
   const [saveError, setSaveError] = React.useState(null)
   const [saveSuccess, setSaveSuccess] = React.useState(false)
 
-  // Dummy notes data for PianoRollChart
-  const dummyNotes = React.useMemo(
-    () => [
-      { time_start: 0.5, pitch: 60, status: 'correct', error_category: '+' },
-      { time_start: 1.0, pitch: 62, status: 'correct', error_category: null },
-      { time_start: 1.5, pitch: 64, status: 'correct', error_category: '-' },
-      { time_start: 2.0, pitch: 65, status: 'extra' },
-      { time_start: 2.5, pitch: 67, status: 'correct', error_category: '+++' },
-      { time_start: 3.0, pitch: 69, status: 'missed' },
-      { time_start: 3.5, pitch: 60, status: 'correct', error_category: '---' },
-      { time_start: 4.0, pitch: 62, status: 'correct', error_category: '++' },
-      { time_start: 4.5, pitch: 64, status: 'correct', error_category: '--' },
-      { time_start: 5.0, pitch: 65, status: 'correct', error_category: null },
-    ],
-    [],
-  )
-
   // Segments data - will be populated from session spans
   const [segments, setSegments] = React.useState([])
-  
+
+  // Time window for synchronized minimap + plot
+  const [timeWindow, setTimeWindow] = React.useState({ start: 0, end: 30 })
+  const [sessionNotes, setSessionNotes] = React.useState([])
+  const [notesLoading, setNotesLoading] = React.useState(false)
+
+  // Selection state for "Label Selection" flow
+  const [pendingSelection, setPendingSelection] = React.useState(null)
+
   // Add span dialog state
   const [addSpanDialogOpen, setAddSpanDialogOpen] = React.useState(false)
   const [newSpan, setNewSpan] = React.useState({
@@ -108,7 +103,7 @@ const SessionPage = () => {
   })
   const [references, setReferences] = React.useState([])
   const [isLoadingReferences, setIsLoadingReferences] = React.useState(false)
-  
+
   // Track which segments are new (need alignment) and which are deleted
   const [newSegmentIds, setNewSegmentIds] = React.useState(new Set())
   const [deletedSegmentIds, setDeletedSegmentIds] = React.useState(new Set())
@@ -177,9 +172,25 @@ const SessionPage = () => {
           setSegments(transformedSegments)
           setNewSegmentIds(new Set())
           setDeletedSegmentIds(new Set())
+
+          // Initialize time window from first span (once)
+          if (transformedSegments.length > 0) {
+            const firstSpan = transformedSegments[0]
+            const spanDuration = firstSpan.endTime - firstSpan.startTime
+            const windowSize = Math.max(spanDuration * 1.5, 30)
+            setTimeWindow({
+              start: Math.max(0, firstSpan.startTime - windowSize * 0.1),
+              end: Math.min(data.duration || 100, firstSpan.startTime + windowSize),
+            })
+          } else if (data.duration) {
+            setTimeWindow({ start: 0, end: Math.min(data.duration, 30) })
+          }
         } else {
           // No spans found, set empty array
           setSegments([])
+          if (data.duration) {
+            setTimeWindow({ start: 0, end: Math.min(data.duration, 30) })
+          }
         }
       } catch (error) {
         console.error('Error fetching session:', error)
@@ -190,7 +201,38 @@ const SessionPage = () => {
     }
 
     fetchSession()
-  }, [sessionId, navigate])
+  }, [sessionId, navigate, numericSessionId])
+
+  // Fetch windowed session notes whenever timeWindow changes
+  React.useEffect(() => {
+    if (!numericSessionId || !sessionData) return
+
+    const fetchNotes = async () => {
+      setNotesLoading(true)
+      try {
+        const params = new URLSearchParams({
+          start_time: timeWindow.start.toString(),
+          end_time: timeWindow.end.toString(),
+          padding: '0.5',
+        })
+        const response = await fetch(`/api/v1/sessions/${numericSessionId}/notes?${params}`)
+        if (!response.ok) {
+          throw new Error(`Failed to fetch notes: ${response.statusText}`)
+        }
+        const notes = await response.json()
+        setSessionNotes(notes)
+      } catch (error) {
+        console.error('Error fetching session notes:', error)
+        setSessionNotes([])
+      } finally {
+        setNotesLoading(false)
+      }
+    }
+
+    // Debounce note fetching slightly
+    const timer = setTimeout(fetchNotes, 100)
+    return () => clearTimeout(timer)
+  }, [numericSessionId, sessionData, timeWindow])
 
   // Handle segment time updates
   const handleSegmentTimeUpdate = React.useCallback(
@@ -207,7 +249,10 @@ const SessionPage = () => {
           }
           return seg
         })
-        console.log('Updated segments:', updated.map(s => ({ id: s.id, startTime: s.startTime, endTime: s.endTime })))
+        console.log(
+          'Updated segments:',
+          updated.map((s) => ({ id: s.id, startTime: s.startTime, endTime: s.endTime })),
+        )
         return updated
       })
     },
@@ -222,7 +267,7 @@ const SessionPage = () => {
 
     const selectedRef = references.find((r) => r.id === parseInt(newSpan.ref_id))
     const newId = `new-${Date.now()}`
-    
+
     const newSegment = {
       id: newId,
       title: selectedRef?.title || `Reference ${newSpan.ref_id}`,
@@ -243,14 +288,14 @@ const SessionPage = () => {
   // Handle deleting span
   const handleDeleteSpan = React.useCallback((segmentId) => {
     setSegments((prev) => {
-      const segment = prev.find(s => s.id === segmentId);
-      console.log('=== DELETING SPAN ===');
-      console.log('Segment ID:', segmentId);
-      console.log('Segment span_id (UUID):', segment?.span_id);
-      
-      return prev.filter((seg) => seg.id !== segmentId);
-    });
-    
+      const segment = prev.find((s) => s.id === segmentId)
+      console.log('=== DELETING SPAN ===')
+      console.log('Segment ID:', segmentId)
+      console.log('Segment span_id (UUID):', segment?.span_id)
+
+      return prev.filter((seg) => seg.id !== segmentId)
+    })
+
     if (segmentId.startsWith('new-')) {
       setNewSegmentIds((prev) => {
         const newSet = new Set(prev)
@@ -260,7 +305,37 @@ const SessionPage = () => {
     } else {
       setDeletedSegmentIds((prev) => new Set([...prev, segmentId]))
     }
-  }, []);
+  }, [])
+
+  // Handle row click to snap to span
+  const handleRowClick = React.useCallback((params) => {
+    const seg = params.row
+    if (seg.startTime != null && seg.endTime != null) {
+      const spanDuration = seg.endTime - seg.startTime
+      const windowSize = Math.max(spanDuration * 1.5, 30)
+      setTimeWindow({
+        start: Math.max(0, seg.startTime - windowSize * 0.1),
+        end: Math.min(sessionData?.duration || 100, seg.startTime + windowSize),
+      })
+    }
+  }, [sessionData])
+
+  // Handle range selection from piano roll
+  const handleRangeSelected = React.useCallback((selection) => {
+    setPendingSelection(selection)
+  }, [])
+
+  // Handle "Label Selection" click
+  const handleLabelSelection = React.useCallback(() => {
+    if (!pendingSelection) return
+    setNewSpan({
+      ref_id: '',
+      startTime: pendingSelection.start.toFixed(2),
+      endTime: pendingSelection.end.toFixed(2),
+    })
+    setAddSpanDialogOpen(true)
+    setPendingSelection(null)
+  }, [pendingSelection])
 
   // DataGrid columns with editable time fields
   const segmentColumns = React.useMemo(
@@ -271,6 +346,19 @@ const SessionPage = () => {
         flex: 2,
         sortable: true,
         editable: false,
+        renderCell: (params) => (
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Box
+              sx={{
+                width: 12,
+                height: 12,
+                borderRadius: '2px',
+                bgcolor: getSpanColor(params.row.ref_id),
+              }}
+            />
+            <Typography variant="body2">{params.value}</Typography>
+          </Stack>
+        ),
       },
       {
         field: 'startTime',
@@ -432,15 +520,18 @@ const SessionPage = () => {
     try {
       // DEBUG: Log current segments state at start of save
       console.log('=== HANDLE SAVE START ===')
-      console.log('Current segments state:', segments.map(s => ({
-        id: s.id,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        span_id: s.span_id
-      })))
-      
+      console.log(
+        'Current segments state:',
+        segments.map((s) => ({
+          id: s.id,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          span_id: s.span_id,
+        })),
+      )
+
       const numericId = numericSessionId
-      
+
       // Separate existing spans (to update) and new spans (to create with alignment)
       const existingSpans = segments.filter((seg) => !seg.id.startsWith('new-'))
       const newSpans = segments.filter((seg) => seg.id.startsWith('new-'))
@@ -491,12 +582,12 @@ const SessionPage = () => {
         // We need to keep:
         // 1. Spans that were already there AND were not deleted by the user
         // 2. Spans that were just added
-        
-        const originalSpanIds = new Set(sessionData.spans.map(s => s.span_id))
-        const currentExistingSpanIds = new Set(segments.filter(s => s.span_id).map(s => s.span_id))
+
+        const originalSpanIds = new Set(sessionData.spans.map((s) => s.span_id))
+        const currentExistingSpanIds = new Set(segments.filter((s) => s.span_id).map((s) => s.span_id))
 
         const spansToUpdate = updatedSessionData.spans
-          .filter(serverSpan => {
+          .filter((serverSpan) => {
             const isOriginal = originalSpanIds.has(serverSpan.span_id)
             if (!isOriginal) {
               // This is a newly added span (from the spans/add calls above)
@@ -509,7 +600,7 @@ const SessionPage = () => {
           .map((serverSpan) => {
             // Check if user edited this span's times
             const editedTimes = editedTimesMap.get(serverSpan.span_id)
-            
+
             return {
               span_id: serverSpan.span_id,
               ref_id: serverSpan.ref_id,
@@ -566,6 +657,7 @@ const SessionPage = () => {
   }
 
   const filename = sessionData?.filename || 'Unknown'
+  const duration = sessionData?.duration || 100
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -574,9 +666,7 @@ const SessionPage = () => {
         <Button variant="outlined" onClick={() => navigate('/')}>
           Back to Home
         </Button>
-        <Typography variant="h5">
-          Session: {filename}
-        </Typography>
+        <Typography variant="h5">Session: {filename}</Typography>
       </Stack>
 
       {/* Audio Player Section */}
@@ -585,11 +675,7 @@ const SessionPage = () => {
           Audio Player
         </Typography>
         {audioUrl ? (
-          <AudioPlayer
-            src={audioUrl}
-            onTimeUpdate={handleTimeUpdate}
-            controls={true}
-          />
+          <AudioPlayer src={audioUrl} onTimeUpdate={handleTimeUpdate} controls={true} />
         ) : (
           <Typography variant="body2" color="text.secondary">
             Audio player will be available when audio file is connected.
@@ -597,12 +683,59 @@ const SessionPage = () => {
         )}
       </Paper>
 
-      {/* Full Recording Piano Roll Chart Section */}
+      {/* Global Minimap + Session Piano Roll Section */}
       <Paper elevation={3} sx={{ p: 3 }}>
         <Typography variant="h6" gutterBottom>
-          Full Recording Piano Roll
+          Session Piano Roll
         </Typography>
-        <PianoRollChart notes={dummyNotes} currentTime={currentTime} />
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          Pan/zoom normally, or hold Shift and drag to select a time range for labeling.
+        </Typography>
+
+        {/* Minimap */}
+        <Box sx={{ mb: 2 }}>
+          <GlobalMinimap
+            durationSec={duration}
+            spans={segments}
+            timeWindow={timeWindow}
+            onTimeWindowChange={(start, end) => setTimeWindow({ start, end })}
+          />
+        </Box>
+
+        {/* Session Piano Roll */}
+        <Box sx={{ height: 480, position: 'relative' }}>
+          {notesLoading && (
+            <Box
+              sx={{
+                position: 'absolute',
+                top: 8,
+                right: 8,
+                zIndex: 10,
+              }}
+            >
+              <CircularProgress size={24} />
+            </Box>
+          )}
+          <SessionPianoRoll
+            sessionNotes={sessionNotes}
+            xRange={[timeWindow.start, timeWindow.end]}
+            onXRangeChange={(range) => setTimeWindow({ start: range[0], end: range[1] })}
+            onRangeSelected={handleRangeSelected}
+          />
+        </Box>
+
+        {/* Label Selection FAB */}
+        {pendingSelection && (
+          <Fab
+            color="primary"
+            variant="extended"
+            onClick={handleLabelSelection}
+            sx={{ position: 'fixed', bottom: 24, right: 24 }}
+          >
+            <LabelIcon sx={{ mr: 1 }} />
+            Label Selection
+          </Fab>
+        )}
       </Paper>
 
       {/* Segments Table Section */}
@@ -613,7 +746,7 @@ const SessionPage = () => {
               Detected Segments
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Edit the start and end times for each detected segment:
+              Click a row to snap the view. Edit times and save to re-align.
             </Typography>
           </Box>
           <Stack direction="row" spacing={2}>
@@ -659,7 +792,8 @@ const SessionPage = () => {
             <DataGrid
               rows={segments}
               columns={segmentColumns}
-              disableRowSelectionOnClick
+              disableRowSelectionOnClick={false}
+              onRowClick={handleRowClick}
               sortingOrder={['asc', 'desc']}
               initialState={{
                 sorting: {
@@ -715,16 +849,23 @@ const SessionPage = () => {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => {
-            setAddSpanDialogOpen(false)
-            setNewSpan({ ref_id: '', startTime: '', endTime: '' })
-          }}>
+          <Button
+            onClick={() => {
+              setAddSpanDialogOpen(false)
+              setNewSpan({ ref_id: '', startTime: '', endTime: '' })
+            }}
+          >
             Cancel
           </Button>
           <Button
             onClick={handleAddSpan}
             variant="contained"
-            disabled={!newSpan.ref_id || !newSpan.startTime || !newSpan.endTime || parseFloat(newSpan.startTime) >= parseFloat(newSpan.endTime)}
+            disabled={
+              !newSpan.ref_id ||
+              !newSpan.startTime ||
+              !newSpan.endTime ||
+              parseFloat(newSpan.startTime) >= parseFloat(newSpan.endTime)
+            }
           >
             Add Segment
           </Button>
@@ -735,4 +876,3 @@ const SessionPage = () => {
 }
 
 export default SessionPage
-

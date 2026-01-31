@@ -58,6 +58,36 @@ from .dtw import get_refined_threshold
 logger = get_logger(__name__)
 
 
+def _resolve_session_file_path(session_filename: str) -> str:
+    """
+    Resolve session file path with fallback logic.
+    
+    Args:
+        session_filename: Filename from database (may be absolute or relative)
+        
+    Returns:
+        Resolved absolute path
+        
+    Raises:
+        HTTPException if file not found
+    """
+    if os.path.isabs(session_filename) and os.path.exists(session_filename):
+        return session_filename
+    
+    if os.path.exists(session_filename):
+        return session_filename
+    
+    # Try data/performance/ directory
+    performance_dir_path = os.path.join("data", "performance", os.path.basename(session_filename))
+    if os.path.exists(performance_dir_path):
+        return performance_dir_path
+    
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Session file not found: {session_filename}. Please re-upload the session file.",
+    )
+
+
 def ensure_span_id(span: dict) -> dict:
     """
     Ensure a span has a unique ID. If it doesn't have one, generate a new UUID.
@@ -183,6 +213,69 @@ async def get_session(session_id: int):
         )
 
 
+@app.get("/api/v1/sessions/{session_id}/notes")
+async def get_session_notes(
+    session_id: int,
+    start_time: Optional[float] = Query(default=None),
+    end_time: Optional[float] = Query(default=None),
+    padding: float = Query(default=0.5),
+):
+    """
+    Get performance notes for a session (windowed).
+    
+    Args:
+        session_id: Session ID
+        start_time: Optional start time in seconds (includes padding)
+        end_time: Optional end time in seconds (includes padding)
+        padding: Time padding in seconds (default 0.5s)
+        
+    Returns:
+        List of minimal note dicts for piano roll rendering
+    """
+    try:
+        session_data = get_session_by_id(session_id, DB_PATH)
+        if not session_data:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Session {session_id} not found",
+            )
+        
+        session_file_path = _resolve_session_file_path(session_data["filename"])
+        
+        from .load_midi import load_midi_notes
+        notes = load_midi_notes(session_file_path)
+        
+        # Filter by time window if provided
+        if start_time is not None and end_time is not None:
+            s = start_time - padding
+            e = end_time + padding
+            notes = [
+                n for n in notes
+                if (n.start_time >= s and n.start_time <= e) or
+                   (n.end_time >= s and n.end_time <= e) or
+                   (n.start_time <= s and n.end_time >= e)
+            ]
+        
+        # Return minimal fields for performance
+        return [
+            {
+                "pitch": int(n.pitch),
+                "start_time": float(n.start_time),
+                "end_time": float(n.end_time),
+                "velocity": int(n.velocity),
+            }
+            for n in notes
+        ]
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving session notes: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Error retrieving session notes: {str(e)}",
+        )
+
+
 class AddSpanRequest(BaseModel):
     ref_id: int
     start_time: float
@@ -229,22 +322,7 @@ async def add_session_span_endpoint(
             )
 
         # Load session performance notes
-        # The filename in the database should be the full path
-        session_file_path = existing_session["filename"]
-        
-        # If it's just a filename (old format), try to find it in data/performance/
-        if not os.path.isabs(session_file_path) and not os.path.exists(session_file_path):
-            # Try data/performance/ directory
-            performance_dir_path = os.path.join("data", "performance", os.path.basename(session_file_path))
-            if os.path.exists(performance_dir_path):
-                session_file_path = performance_dir_path
-            else:
-                # Try the filename as-is in current directory (backward compatibility)
-                if not os.path.exists(session_file_path):
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=f"Session file not found: {session_file_path}. Please re-upload the session file.",
-                    )
+        session_file_path = _resolve_session_file_path(existing_session["filename"])
         
         session = Session(
             performance_file_path=session_file_path,
