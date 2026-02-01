@@ -359,7 +359,7 @@ async def add_session_span_endpoint(
         from .load_midi import load_midi_notes
         reference_notes = load_midi_notes(ref_data["filename"])
         #threshold = get_refined_threshold(ref_data['filename'])
-        threshold = 9999.0  # Disable thresholding for span addition
+        threshold = 99999.0  # Disable thresholding for span addition
         
 
         # Run DTW alignment

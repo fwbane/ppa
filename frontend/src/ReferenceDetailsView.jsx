@@ -5,6 +5,7 @@ import { DataGrid } from '@mui/x-data-grid'
 import LaunchIcon from '@mui/icons-material/Launch'
 import HistoricalLineChart from './HistoricalLineChart.jsx'
 import PianoRollPlot from './PianoRollPlot.jsx'
+import GlobalMinimap from './GlobalMinimap.jsx'
 
 /**
  * ReferenceDetailsView component
@@ -26,6 +27,8 @@ const ReferenceDetailsView = () => {
   const [vizData, setVizData] = React.useState(null)
   const [vizLoading, setVizLoading] = React.useState(false)
   const [vizError, setVizError] = React.useState(null)
+  const [timeWindow, setTimeWindow] = React.useState({ start: 0, end: 10 })
+  const timeWindowInitialized = React.useRef(false)
 
   // Fetch reference data and historical practice data from API
   React.useEffect(() => {
@@ -188,6 +191,37 @@ const ReferenceDetailsView = () => {
 
     return () => controller.abort()
   }, [referenceId, vizType])
+
+  // Calculate duration from reference notes
+  const referenceDuration = React.useMemo(() => {
+    if (!vizData?.reference_notes || vizData.reference_notes.length === 0) {
+      return 10 // default fallback
+    }
+    const endTimes = vizData.reference_notes.map(n => n.end_time ?? n.start_time ?? 0)
+    const maxTime = Math.max(...endTimes)
+    return maxTime + 1 // Add small buffer
+  }, [vizData])
+
+  // Initialize time window when duration is calculated (only once)
+  React.useEffect(() => {
+    if (referenceDuration > 0 && !timeWindowInitialized.current) {
+      setTimeWindow({ start: 0, end: referenceDuration })
+      timeWindowInitialized.current = true
+    }
+  }, [referenceDuration])
+
+  // Reset initialization flag when referenceId changes
+  React.useEffect(() => {
+    timeWindowInitialized.current = false
+  }, [referenceId])
+
+  const handleTimeWindowChange = React.useCallback((start, end) => {
+    setTimeWindow({ start, end })
+  }, [])
+
+  const handleXRangeChange = React.useCallback((range) => {
+    setTimeWindow({ start: range[0], end: range[1] })
+  }, [])
 
   const formatNumber = React.useCallback((value, decimals = 1) => {
     if (!Number.isFinite(value)) {
@@ -387,6 +421,18 @@ const ReferenceDetailsView = () => {
           </Alert>
         )}
 
+        {/* Minimap for navigation */}
+        {vizData && (
+          <Box sx={{ mb: 2 }}>
+            <GlobalMinimap
+              durationSec={referenceDuration}
+              spans={[]}
+              timeWindow={timeWindow}
+              onTimeWindowChange={handleTimeWindowChange}
+            />
+          </Box>
+        )}
+
         <Box sx={{ position: 'relative', width: '100%', height: 520 }}>
           {vizLoading && (
             <Box
@@ -420,6 +466,8 @@ const ReferenceDetailsView = () => {
               currentTime={0}
               vizType={vizType}
               mode="single"
+              xRange={[timeWindow.start, timeWindow.end]}
+              onXRangeChange={handleXRangeChange}
             />
           ) : (
             !vizLoading && (

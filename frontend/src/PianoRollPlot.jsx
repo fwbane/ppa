@@ -4,6 +4,15 @@ import Plot from 'react-plotly.js'
 /**
  * Dumb renderer: consumes backend-provided colors/text without computing logic.
  * Displays reference (top) and performance (bottom) in separate subplots with independent time ranges.
+ * 
+ * @param {Object} props
+ * @param {Array} props.referenceNotes - Array of reference notes
+ * @param {Array} props.performanceNotes - Array of performance notes
+ * @param {number|null} props.currentTime - Current playback time
+ * @param {string} props.vizType - Visualization type (timing, pitch, dynamics, etc.)
+ * @param {string} props.mode - Display mode: 'dual' (default) shows both subplots, 'single' shows only reference
+ * @param {Array|null} props.xRange - External control of x-axis range [min, max] (optional)
+ * @param {Function|null} props.onXRangeChange - Callback when x-axis range changes (optional)
  */
 const COLOR_MAP = {
  "---": '#1919CD',
@@ -18,7 +27,15 @@ const COLOR_MAP = {
 }
 
 
-const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime = null, vizType = 'timing' }) => {
+const PianoRollPlot = ({ 
+  referenceNotes = [], 
+  performanceNotes = [], 
+  currentTime = null, 
+  vizType = 'timing', 
+  mode = 'dual',
+  xRange = null,
+  onXRangeChange = null,
+}) => {
   const [refXRange, setRefXRange] = React.useState(null)
   const [perfXRange, setPerfXRange] = React.useState(null)
 
@@ -52,13 +69,20 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
   const refRange = React.useMemo(() => rangeForNotes(referenceNotes), [rangeForNotes, referenceNotes])
   const perfRange = React.useMemo(() => rangeForNotes(performanceNotes), [rangeForNotes, performanceNotes])
 
-  // Initialize ranges when data first arrives for this performance
+  // Initialize ranges when data first arrives or when external xRange changes
   React.useEffect(() => {
-    if (refXRange === null && perfXRange === null) {
+    if (xRange) {
+      // Use external xRange if provided
+      setRefXRange(xRange)
+    } else if (refXRange === null) {
+      // Initialize from data if not set
       setRefXRange([refRange.xMin, refRange.xMax])
+    }
+    
+    if (perfXRange === null) {
       setPerfXRange([perfRange.xMin, perfRange.xMax])
     }
-  }, [refRange.xMin, refRange.xMax, perfRange.xMin, perfRange.xMax, refXRange, perfXRange])
+  }, [refRange.xMin, refRange.xMax, perfRange.xMin, perfRange.xMax, refXRange, perfXRange, xRange])
 
   const calculateRefRangeFromPerf = React.useCallback((pMin, pMax) => {
     const visiblePerfNotes = performanceNotes.filter((n) =>
@@ -102,7 +126,10 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
 
   const handleRelayout = React.useCallback((event) => {
     if (event['xaxis.range[0]'] !== undefined) {
-      setRefXRange([event['xaxis.range[0]'], event['xaxis.range[1]']])
+      const newRange = [event['xaxis.range[0]'], event['xaxis.range[1]']]
+      setRefXRange(newRange)
+      onXRangeChange?.(newRange)
+      
       const newPerfRange = calculatePerfRangeFromRef(event['xaxis.range[0]'], event['xaxis.range[1]'])
       if (newPerfRange) {
         setPerfXRange(newPerfRange)
@@ -112,12 +139,14 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
       const newRefRange = calculateRefRangeFromPerf(event['xaxis2.range[0]'], event['xaxis2.range[1]'])
       if (newRefRange) {
         setRefXRange(newRefRange)
+        onXRangeChange?.(newRefRange)
       }
     } else if (event['xaxis.autorange'] || event['xaxis2.autorange']) {
       setRefXRange([refRange.xMin, refRange.xMax])
       setPerfXRange([perfRange.xMin, perfRange.xMax])
+      onXRangeChange?.([refRange.xMin, refRange.xMax])
     }
-  }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange])
+  }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange, onXRangeChange])
 
   const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
     if (!notes || notes.length === 0) {
@@ -176,42 +205,63 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
 
   const traces = React.useMemo(() => {
     const refTrace = traceFromNotes(referenceNotes, 'Reference', 'x', 'y')
+    if (mode === 'single') {
+      return [refTrace].filter(Boolean)
+    }
     const perfTrace = traceFromNotes(performanceNotes, 'Performance', 'x2', 'y2')
     return [refTrace, perfTrace].filter(Boolean)
-  }, [performanceNotes, referenceNotes, traceFromNotes])
+  }, [performanceNotes, referenceNotes, traceFromNotes, mode])
 
   const shapes = React.useMemo(() => {
-    const keyBackgrounds = [
-      ...buildKeyShapes(refRange, 'x', 'y'),
-      ...buildKeyShapes(perfRange, 'x2', 'y2'),
-    ]
+    const keyBackgrounds = mode === 'single'
+      ? buildKeyShapes(refRange, 'x', 'y')
+      : [
+          ...buildKeyShapes(refRange, 'x', 'y'),
+          ...buildKeyShapes(perfRange, 'x2', 'y2'),
+        ]
+    
     if (!Number.isFinite(currentTime)) {
       return keyBackgrounds
     }
-    return [
-      ...keyBackgrounds,
-      {
-        type: 'line',
-        x0: currentTime,
-        x1: currentTime,
-        y0: refRange.yMin,
-        y1: refRange.yMax,
-        xref: 'x',
-        yref: 'y',
-        line: { color: '#ff4136', width: 2, dash: 'dash' },
-      },
-      {
-        type: 'line',
-        x0: currentTime,
-        x1: currentTime,
-        y0: perfRange.yMin,
-        y1: perfRange.yMax,
-        xref: 'x2',
-        yref: 'y2',
-        line: { color: '#ff4136', width: 2, dash: 'dash' },
-      },
-    ]
-  }, [buildKeyShapes, currentTime, perfRange, refRange])
+    
+    const currentTimeShapes = mode === 'single'
+      ? [
+          {
+            type: 'line',
+            x0: currentTime,
+            x1: currentTime,
+            y0: refRange.yMin,
+            y1: refRange.yMax,
+            xref: 'x',
+            yref: 'y',
+            line: { color: '#ff4136', width: 2, dash: 'dash' },
+          },
+        ]
+      : [
+          {
+            type: 'line',
+            x0: currentTime,
+            x1: currentTime,
+            y0: refRange.yMin,
+            y1: refRange.yMax,
+            xref: 'x',
+            yref: 'y',
+            line: { color: '#ff4136', width: 2, dash: 'dash' },
+          },
+          {
+            type: 'line',
+            x0: currentTime,
+            x1: currentTime,
+            y0: perfRange.yMin,
+            y1: perfRange.yMax,
+            xref: 'x2',
+            yref: 'y2',
+            line: { color: '#ff4136', width: 2, dash: 'dash' },
+          },
+        ]
+    
+    return [...keyBackgrounds, ...currentTimeShapes]
+  }, [buildKeyShapes, currentTime, perfRange, refRange, mode])
 
   const buildTicks = React.useCallback((range) => {
     const start = Math.max(0, Math.floor(range.yMin))
@@ -285,15 +335,12 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
     }))
   }, [vizType])
 
-  return (
-    <Plot
-      data={[...traces, ...legendTraces]}
-      onRelayout={handleRelayout}
-      layout={{
+  const layout = React.useMemo(() => {
+    if (mode === 'single') {
+      return {
         autosize: true,
         margin: { l: 60, r: 20, t: 30, b: 60 },
-        title: 'Performance Analysis',
-        grid: { rows: 2, columns: 1, pattern: 'independent' },
+        title: 'Reference Piece',
         xaxis: { title: 'Time (s)', range: refXRange || [refRange.xMin, refRange.xMax] },
         yaxis: {
           title: 'Note',
@@ -302,40 +349,69 @@ const PianoRollPlot = ({ referenceNotes = [], performanceNotes = [], currentTime
           tickvals: refTicks.vals,
           ticktext: refTicks.texts,
         },
-        xaxis2: { title: 'Time (s)', range: perfXRange || [perfRange.xMin, perfRange.xMax] },
-        yaxis2: {
-          title: 'Note',
-          range: [perfRange.yMin, perfRange.yMax],
-          tickmode: 'array',
-          tickvals: perfTicks.vals,
-          ticktext: perfTicks.texts,
-        },
-        annotations: [
-          {
-            text: 'Reference',
-            xref: 'paper',
-            yref: 'paper',
-            x: 0,
-            y: 1.05,
-            showarrow: false,
-            font: { size: 14, fontWeight: 'bold' },
-          },
-          {
-            text: 'Performance',
-            xref: 'paper',
-            yref: 'paper',
-            x: 0,
-            y: 0.45,
-            showarrow: false,
-            font: { size: 14, fontWeight: 'bold' },
-          },
-        ],
         hovermode: 'closest',
         legend: { orientation: 'h', y: -0.2 },
         paper_bgcolor: '#ffffff',
         plot_bgcolor: '#ffffff',
         shapes,
-      }}
+      }
+    }
+    
+    // Dual mode layout
+    return {
+      autosize: true,
+      margin: { l: 60, r: 20, t: 30, b: 60 },
+      title: 'Performance Analysis',
+      grid: { rows: 2, columns: 1, pattern: 'independent' },
+      xaxis: { title: 'Time (s)', range: refXRange || [refRange.xMin, refRange.xMax] },
+      yaxis: {
+        title: 'Note',
+        range: [refRange.yMin, refRange.yMax],
+        tickmode: 'array',
+        tickvals: refTicks.vals,
+        ticktext: refTicks.texts,
+      },
+      xaxis2: { title: 'Time (s)', range: perfXRange || [perfRange.xMin, perfRange.xMax] },
+      yaxis2: {
+        title: 'Note',
+        range: [perfRange.yMin, perfRange.yMax],
+        tickmode: 'array',
+        tickvals: perfTicks.vals,
+        ticktext: perfTicks.texts,
+      },
+      annotations: [
+        {
+          text: 'Reference',
+          xref: 'paper',
+          yref: 'paper',
+          x: 0,
+          y: 1.05,
+          showarrow: false,
+          font: { size: 14, fontWeight: 'bold' },
+        },
+        {
+          text: 'Performance',
+          xref: 'paper',
+          yref: 'paper',
+          x: 0,
+          y: 0.45,
+          showarrow: false,
+          font: { size: 14, fontWeight: 'bold' },
+        },
+      ],
+      hovermode: 'closest',
+      legend: { orientation: 'h', y: -0.2 },
+      paper_bgcolor: '#ffffff',
+      plot_bgcolor: '#ffffff',
+      shapes,
+    }
+  }, [mode, refXRange, refRange, refTicks, perfXRange, perfRange, perfTicks, shapes])
+
+  return (
+    <Plot
+      data={[...traces, ...legendTraces]}
+      onRelayout={handleRelayout}
+      layout={layout}
       config={{ displaylogo: false, responsive: true }}
       style={{ width: '100%', height: '100%' }}
       useResizeHandler
