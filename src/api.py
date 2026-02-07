@@ -364,15 +364,16 @@ async def add_session_span_endpoint(
 
         # Run DTW alignment
         from .session_analysis import refine_match
-        cost, refined_start_idx, refined_end_idx, path = refine_match(
+        result = refine_match(
             reference_notes=reference_notes,
             performance_notes=session.performance_notes,
             start_idx=start_idx,
             end_idx=end_idx,
+            ref_id=ref_id,
             threshold_value=threshold
         )
 
-        if cost == float('inf') or refined_start_idx == -1 or refined_end_idx == -1:
+        if not result.is_valid:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Failed to create alignment for the span. The time range may not match the reference piece.",
@@ -383,17 +384,13 @@ async def add_session_span_endpoint(
         performance = Performance(
             ref_id=ref_id,
             session_id=session_id,
-            start_idx=refined_start_idx,
-            end_idx=refined_end_idx,
-            perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
+            perf_notes=session.performance_notes[result.perf_start : result.perf_end + 1],
             reference_notes=reference_notes,
+            alignment_result=result
         )
-        performance.alignment_score = cost
+        
         # Adjust path to subtract the start_idx from the performance indices
-        adjusted_path = [
-            (p[0], p[1] - refined_start_idx if p[1] != -1 else -1)
-            for p in path
-        ]
+        adjusted_path = result.translate_path_to_slice()
         performance.alignment_path = adjusted_path
 
         # Process DTW results
@@ -448,16 +445,16 @@ async def add_session_span_endpoint(
         }
 
         # Get actual start and end times
-        start_time_actual = float(session.performance_notes[refined_start_idx].start_time)
-        end_time_actual = float(session.performance_notes[refined_end_idx].end_time)
+        start_time_actual = float(session.performance_notes[result.perf_start].start_time)
+        end_time_actual = float(session.performance_notes[result.perf_end].end_time)
 
         # Create new span data with unique ID
         new_span = {
             "span_id": str(uuid.uuid4()),
             "ref_id": ref_id,
             "ref_title": ref_title,
-            "start_note_index": refined_start_idx,
-            "end_note_index": refined_end_idx,
+            "start_note_index": result.perf_start ,
+            "end_note_index": result.perf_end ,
             "start_time": start_time_actual,
             "end_time": end_time_actual,
             "analysis_results": analysis_results,
@@ -617,32 +614,24 @@ async def update_session_spans_endpoint(
                         threshold = get_refined_threshold(ref_data['filename'])
                         
                         # Run DTW alignment
-                        cost, refined_start_idx, refined_end_idx, path = refine_match(
+                        result = refine_match(
                             reference_notes=reference_notes,
                             performance_notes=session.performance_notes,
                             start_idx=start_idx,
                             end_idx=end_idx,
+                            ref_id=ref_id,
                             threshold_value=threshold
                         )
                         
-                        if cost != float('inf') and refined_start_idx != -1 and refined_end_idx != -1:
+                        if result.is_valid:
                             # Create Performance object to process DTW results
                             performance = Performance(
                                 ref_id=ref_id,
                                 session_id=session_id,
-                                start_idx=refined_start_idx,
-                                end_idx=refined_end_idx,
-                                perf_notes=session.performance_notes[refined_start_idx : refined_end_idx + 1],
+                                perf_notes=session.performance_notes[result.perf_start : result.perf_end + 1],
                                 reference_notes=reference_notes,
+                                alignment_result=result
                             )
-                            performance.alignment_score = cost
-                            
-                            # Adjust path to subtract the start_idx from the performance indices
-                            adjusted_path = [
-                                (p[0], p[1] - refined_start_idx if p[1] != -1 else -1)
-                                for p in path
-                            ]
-                            performance.alignment_path = adjusted_path
                             performance.process_dtw_results()
                             
                             # Serialize notes with DTW analysis
