@@ -7,6 +7,7 @@ import numpy as np
 from .common import get_logger
 from .note import Note
 from .session_manager import get_session_by_id
+from .alignmentResult import AlignmentResult
 
 
 try:
@@ -56,7 +57,7 @@ class Performance:
         start_idx: int = None,
         end_idx: int = None,
         reference_notes: List[Note] = None,
-        
+        alignment_result: AlignmentResult = None,
     ) -> None:
         """
         Initialize Performance with either file paths or Note lists.
@@ -66,32 +67,38 @@ class Performance:
             performance_path: Path to performance MIDI file (if not using performance_notes)
             reference_notes: List of Note objects for reference (if not using reference_path)
             performance_notes: List of Note objects for performance (if not using performance_path)
+            alignment_result: Optional AlignmentResult object containing path and scores
         """
         if ref_id is not None:
             self.ref_id: int = ref_id
+        elif alignment_result is not None:
+            self.ref_id = alignment_result.ref_id
         else:
             raise ValueError(
-                "Must provide ref_id"
+                "Must provide ref_id or alignment_result"
             )
 
 
         if session_id is not None:
             # TODO: For now this is useless code, we need to get the session from the database?
             session = get_session_by_id(None, session_id)
+        
         if perf_notes is not None:
             self.performance_notes: List[Note] = perf_notes
-        # elif start_idx is not None and end_idx is not None:
-        #     self.performance_notes: List[Note] = session.get_note_range(start_idx, end_idx)
         else:
             raise ValueError(
                 "Must provide perf_notes"
-            ) # TODO: add support for getting notes from session using start_idx and end_idx
+            )
             
         if reference_notes is not None:
             self.reference_notes: List[Note] = reference_notes
 
-        self.alignment_score: float = 0.0
-        self.alignment_path: List[Tuple[int, int]] = None
+        self.start_idx = start_idx if start_idx is not None else (alignment_result.perf_start if alignment_result else -1)
+        self.end_idx = end_idx if end_idx is not None else (alignment_result.perf_end if alignment_result else -1)
+
+        self.alignment_score: float = alignment_result.cost if alignment_result else 0.0
+        self.alignment_path: List[Tuple[int, int]] = alignment_result.translate_path_to_slice() if alignment_result else None
+        
         self.weights: Dict[str, float] = {
         "pitch_mismatch": 2.0,
         "timing_mismatch": 0.2,

@@ -10,6 +10,7 @@ from .note import Note, serialize_notes
 from .performance import Performance
 from .session_analysis import scan_performance, refine_match
 from .dtw import preprocess_sort_chords, preprocess_sort_chords_with_map, get_refined_threshold
+from .alignmentResult import AlignmentResult
 from .library_manager import get_reference_by_id # TODO: Change to DB method? This is confusing
 
 logger = get_logger(__name__)
@@ -34,7 +35,7 @@ class Session:
         self.performance_notes: List[Note] = load_midi_notes(
             performance_file_path
         )
-        self.detected_spans: List[Tuple[int, float, int, int, List]] = []  # ref_id, cost, start_idx, end_idx, path
+        self.detected_spans: List[AlignmentResult] = []  # List of AlignmentResult objects
         self.performances: Dict[
             int, List[Performance]
         ] = {}  # ref_id -> list of Performance objects
@@ -83,28 +84,31 @@ class Session:
         detected_spans = scan_performance(
             self.feature_vector,
             reference_library,
-
         )
+        
         refined_matches = []
         for match in detected_spans:
-            ref_id = match[0]
-            ref = get_reference_by_id(reference_library, ref_id)
+            ref = get_reference_by_id(reference_library, match.ref_id)
             reference_notes = load_midi_notes(ref['filename'])
             refined_threshold = get_refined_threshold(ref['filename'])
-            # Translate sorted feature vector indices back to original performance note indices
-            orig_start_idx = self.performance_map[match[2]]
-            orig_end_idx = self.performance_map[match[3]]
             
-            cost, startidx, endidx, path = refine_match(
-                reference_notes=reference_notes, # TODO: missed notes being assigned here but not retained/saved
+            # Translate sorted feature vector indices back to original performance note indices
+            orig_start_idx = self.performance_map[match.perf_start]
+            orig_end_idx = self.performance_map[match.perf_end]
+            
+            result = refine_match(
+                reference_notes=reference_notes,
                 performance_notes=self.performance_notes,
                 start_idx=orig_start_idx,
                 end_idx=orig_end_idx,
+                ref_id=match.ref_id,
                 threshold_value=refined_threshold
             )
-            if cost is not None and startidx != -1 and endidx != -1:
-                refined_matches.append((ref_id, cost, startidx, endidx, path))
-        logger.info(f"Found matches for {len(self.detected_spans)} references")
+            
+            if result.is_valid:
+                refined_matches.append(result)
+                
+        logger.info(f"Found matches for {len(refined_matches)} references")
         self.detected_spans = refined_matches
     
 
@@ -119,8 +123,8 @@ class Session:
 
         # Create a lookup dict for reference data
         ref_lookup = {ref["id"]: ref for ref in reference_library}
-        for span in self.detected_spans:
-            ref_id, cost, start_idx, end_idx, path = span
+        for result in self.detected_spans:
+            ref_id = result.ref_id
             if ref_id not in ref_lookup:
                 logger.warning(
                     f"Reference ID {ref_id} not found in library, skipping"
@@ -133,28 +137,23 @@ class Session:
                 logger.warning(
                     f"Reference file not found: {ref_filename}, skipping ref_id {ref_id}"
                 )
-                continue # TODO: Delete this code? Does it matter if the filename is there at this point?
+                continue
 
             span_perf_notes = self.performance_notes[
-                    start_idx : end_idx + 1
-            ] # TODO: Use a pointer to the object in the session instead of copying?
+                    result.perf_start : result.perf_end + 1
+            ]
             
             # Adjust path to subtract the start_idx from the performance indices
-            path = [
-                (p[0], p[1] - start_idx if p[1] != -1 else -1)
-                for p in path
-            ]
+            path = result.translate_path_to_slice()
+            
             reference_notes = load_midi_notes(ref_filename)
             performance = Performance(
                 ref_id=ref_id,
                 session_id=self.session_id,
-                start_idx=start_idx,
-                end_idx=end_idx,
                 perf_notes=span_perf_notes,
                 reference_notes=reference_notes,
+                alignment_result=result
             )
-            performance.alignment_score = cost
-            performance.alignment_path = path
             if self.performances.get(ref_id):
                 self.performances[ref_id].append(performance)
             else:
@@ -202,13 +201,15 @@ class Session:
             ref_title = ref_data.get("title", f"Reference {ref_id}") if ref_data else f"Reference {ref_id}"
 
             # Get all spans for this ref_id, sorted by start_idx to match performance order
-            spans_for_ref = [s for s in self.detected_spans if s[0] == ref_id]
-            spans_for_ref.sort(key=lambda x: x[2])  # Sort by start_idx
+            spans_for_ref = [s for s in self.detected_spans if s.ref_id == ref_id]
+            spans_for_ref.sort(key=lambda x: x.perf_start)  # Sort by start_idx
 
             for i, performance in enumerate(performance_list):
                 # Match span to performance by index
                 if i < len(spans_for_ref):
-                    _, _, start_idx, end_idx, _ = spans_for_ref[i]
+                    result = spans_for_ref[i]
+                    start_idx = result.perf_start
+                    end_idx = result.perf_end
                 else:
                     logger.warning(
                         f"No span found for performance {i} of ref_id {ref_id}, using performance data"
@@ -331,13 +332,15 @@ class Session:
 
         for ref_id, performance_list in self.performances.items():
             # Get all spans for this ref_id, sorted by start_idx to match performance order
-            spans_for_ref = [s for s in self.detected_spans if s[0] == ref_id]
-            spans_for_ref.sort(key=lambda x: x[2])  # Sort by start_idx
+            spans_for_ref = [s for s in self.detected_spans if s.ref_id == ref_id]
+            spans_for_ref.sort(key=lambda x: x.perf_start)  # Sort by start_idx
 
             for i, performance in enumerate(performance_list):
                 # Match span to performance by index
                 if i < len(spans_for_ref):
-                    _, _, start_idx, end_idx, _ = spans_for_ref[i]
+                    result = spans_for_ref[i]
+                    start_idx = result.perf_start
+                    end_idx = result.perf_end
                 else:
                     # Fallback: try to infer from performance notes
                     if not performance.performance_notes:

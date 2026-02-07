@@ -1,11 +1,15 @@
 from typing import Dict, List, Tuple
 from dtaidistance.subsequence.dtw import subsequence_alignment
 import numpy as np
-
+from .alignmentResult import AlignmentResult
 from .common import get_logger
 from .note import Note
 
 logger = get_logger(__name__)
+
+# Chord tolerance for grouping simultaneous notes
+DEFAULT_CHORD_TOLERANCE = 0.05  
+# DEFAULT_CHORD_TOLERANCE = 0.05   # Consider a more permissive tolerance
 
 THRESHOLDS = {'arp': 0.15,
               'scale': 0.15,
@@ -32,10 +36,21 @@ def get_refined_threshold(fp: str) -> float:
         return REFINED_THRESHOLDS['default']
 
 
-def preprocess_sort_chords(notes: List[Note], tolerance: float = 0.05) -> List[Note]:
-    """Sorts simultaneous notes by pitch to allow DTW to match chords regardless of note order.
-    Returns a new list of notes where near-simultaneous notes are sorted by pitch for sequence matching"""
-    if not notes: return []
+def preprocess_sort_chords(
+    notes: List[Note], 
+    tolerance: float = DEFAULT_CHORD_TOLERANCE
+) -> List[Note]:
+    """
+    Sorts simultaneous notes by pitch to allow DTW to match chords regardless of note order.
+    Returns a new list of notes where near-simultaneous notes are sorted by pitch for sequence matching.
+    
+    Args:
+        notes: List of Note objects to process
+        tolerance: Time window (seconds) to consider notes as part of the same chord. Default 50ms.
+    """
+    if not notes: 
+        return []
+    
     # Sort primarily by time to ensure linear processing
     notes_time_sorted = sorted(notes, key=lambda x: x.start_time)
     
@@ -57,9 +72,16 @@ def preprocess_sort_chords(notes: List[Note], tolerance: float = 0.05) -> List[N
         i = j
     return result
 
-def preprocess_sort_chords_with_map(notes: List[Note], tolerance: float = 0.05) -> Tuple[List[Note], List[int]]:
+def preprocess_sort_chords_with_map(
+    notes: List[Note], 
+    tolerance: float = DEFAULT_CHORD_TOLERANCE
+) -> Tuple[List[Note], List[int]]:
     """
     Sorts simultaneous notes by pitch while maintaining a mapping to original indices.
+    
+    Args:
+        notes: List of Note objects to process
+        tolerance: Time window (seconds) to consider notes as part of the same chord. Default 50ms.
     
     Returns:
         sorted_notes: The list of Note objects after sorting chords.
@@ -109,12 +131,14 @@ def preprocess_sort_chords_with_map(notes: List[Note], tolerance: float = 0.05) 
 def calculate_pitch_dtw_score(
     reference_notes: List[int],
     performance_notes: List[int],
-    threshold_value: float = np.inf
-) -> List[Tuple[float, int, int]]:
+    threshold_value: float = np.inf,
+    ref_id: int = -1,
+    ref_title: str = ""
+) -> List[AlignmentResult]:
     """
     Calculates the DTW score between two sequences of MIDI pitch values.
     Used for coarse-grain matching of performance to reference. 
-    Returns the total cost and the start and end indexes.
+    Returns a list of AlignmentResult objects (without path).
     """
     sa = subsequence_alignment(reference_notes, performance_notes)
     matches = sa.best_matches()
@@ -123,27 +147,30 @@ def calculate_pitch_dtw_score(
         if match.value <= threshold_value:
             startidx, endidx = match.segment
             cost = match.value
-            return_matches.append((cost, startidx, endidx))
-        else:
-            cost = None
-            startidx = -1 
-            endidx = -1
-    if return_matches:
-        return return_matches
-    else:
-        return [(cost, startidx, endidx)]
+            return_matches.append(AlignmentResult(
+                cost=cost,
+                path=[],
+                perf_start=startidx,
+                perf_end=endidx,
+                ref_id=ref_id,
+                ref_title=ref_title
+            ))
+    
+    if not return_matches:
+        return [AlignmentResult.invalid()]
+        
+    return return_matches
 
 def calculate_note_dtw(
         reference_notes: List[Note],
         performance_notes: List[Note],
         threshold_value: float = np.inf,
         weights: Dict = None
-    ) -> Tuple[float, int, int, List[Tuple[int, int]]]:
+    ) -> AlignmentResult:
     """
     Calculates the DTW alignment between two sequences of Note objects.
     Used for fine-grain cost calculation and alignment of performance to reference.
-    Returns the total cost, start and end indexes, and the alignment path.
-    Returns only the required path, with extra alignments at the start or end removed.
+    Returns an AlignmentResult object containing cost, start/end indexes, and path.
     """
 # --- A. Pre-process with Mapping ---
     # We get the sorted notes for calculation, and the maps to restore original order later
@@ -154,7 +181,7 @@ def calculate_note_dtw(
     M = len(perf_notes_proc)
 
     if N == 0 or M == 0:
-        return np.inf, -1, -1, []
+        return AlignmentResult.invalid()
 
     # --- B. Define Weights ---
     default_weights = {
@@ -204,7 +231,7 @@ def calculate_note_dtw(
     # --- E. Find Optimal Subsequence End ---
     last_row = C[N, 1:M + 1]
     if np.all(last_row == np.inf):
-        return np.inf, -1, -1, []
+        return AlignmentResult.invalid()
 
     j_min_relative = np.argmin(last_row)
     j_min = j_min_relative + 1 
@@ -218,8 +245,8 @@ def calculate_note_dtw(
     # Track min/max performance indices to determine the span
     perf_indices_in_path = []
 
-    # For subsequence DTW, only trace back until all reference notes are matched (i > 0)
-    # We don't need to trace back through insertions at the start (when i=0 but j>0)
+    # For subsequence DTW, trace back until all reference notes are accounted for (i > 0)
+    # We don't trace back through open-begin insertions (when i=0 but j>0)
     while i > 0:
         # Standard greedy step selection (using matrix indices i, j)
         costs = []
@@ -242,7 +269,7 @@ def calculate_note_dtw(
             orig_ref_idx = -1
             orig_perf_idx = perf_map[j - 1] if j > 0 else -1
         else:
-            # Match/substitution
+            # Match/substitution (diagonal move)
             orig_perf_idx = perf_map[j - 1] if j > 0 else -1
         
         path.append((orig_ref_idx, orig_perf_idx))
@@ -253,14 +280,18 @@ def calculate_note_dtw(
         i, j = next_i, next_j
         
     path.reverse()
-    # TODO: if adjusting final_score, we can probably look up the first matched indices from the path here to deduct insertion costs
 
     # --- G. Determine Start/End of Segment ---
     if not perf_indices_in_path:
-        return final_score, -1, -1, path
+        return AlignmentResult(cost=final_score, path=path, perf_start=-1, perf_end=-1)
 
     # The span is defined by the min and max ORIGINAL indices encountered in the path
     j_start = min(perf_indices_in_path)
     j_end = max(perf_indices_in_path)
     
-    return final_score, j_start, j_end, path
+    return AlignmentResult(
+        cost=final_score,
+        path=path,
+        perf_start=j_start,
+        perf_end=j_end
+    )
