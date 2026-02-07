@@ -1,5 +1,5 @@
-from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Tuple
 import numpy as np
 
 @dataclass
@@ -16,6 +16,33 @@ class AlignmentResult:
     perf_end: int    # End index in original performance notes (inclusive)
     ref_id: int = -1 # ID of the reference piece matched
     ref_title: str = "" # Title of the reference piece (optional)
+    span_id: str = ""  # UUID for the span
+    
+    # Time boundaries (matching SPANS_TABLE columns)
+    start_time: float = 0.0
+    end_time: float = 0.0
+    
+    # Analysis results (matching SPANS_TABLE columns)
+    num_right_notes: int = 0
+    percent_right_notes: float = 0.0
+    num_wrong_notes: int = 0
+    num_extra_notes: int = 0
+    num_missed_notes: int = 0
+    
+    # Helper counts for API/Frontend
+    matched_count: int = 0
+    missed_count: int = 0
+    additional_count: int = 0
+    
+    notes_per_second: float = 0.0
+    avg_absolute_duration_error: float = 0.0
+    avg_absolute_tempo_evenness: float = 0.0
+    avg_absolute_dynamic_jerkiness: float = 0.0
+    togetherness_score: float = 0.0
+    average_onset_error: float = 0.0
+    num_notes: int = 0
+    normalized_dtw_cost: float = 0.0
+    detailed_stats: Dict[str, Any] = field(default_factory=dict)
     
     @property
     def is_valid(self) -> bool:

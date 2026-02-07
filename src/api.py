@@ -48,10 +48,8 @@ from .visualization import (
     _build_velocity_viz,
     _build_cluster_viz,
     _build_reference_viz,
-    _note_to_view_model,
     VisualizationType, 
     VisualizationResponse, 
-    COLORS
 )
 from .dtw import get_refined_threshold
 
@@ -402,61 +400,45 @@ async def add_session_span_endpoint(
         performance_notes_serialized = serialize_notes(performance.performance_notes)
         reference_notes_serialized = serialize_notes(performance.reference_notes)
 
-        num_notes = len(performance.performance_notes)
-        dtw_cost = float(performance.alignment_score) if performance.alignment_score else 0.0
-        normalized_dtw_cost = dtw_cost / num_notes if num_notes > 0 else 0.0
-
-        # Build analysis results
+        # Build analysis results using AlignmentResult fields
+        # Note: AlignmentResult already contains the computed statistics after performance.process_dtw_results()
         analysis_results = {
-            "dtw_cost": dtw_cost,
+            "dtw_cost": result.cost,
             "avg_tempo_ratio": 1.0,  # TODO: Calculate from performance data
-            "matched_count": sum(
-                1 for n in performance.reference_notes
-                if getattr(n, "match_type", None) == "matched"
-            ),
-            "missed_count": sum(
-                1 for n in performance.reference_notes
-                if getattr(n, "match_type", None) == "missed"
-            ),
-            "additional_count": sum(
-                1 for n in performance.performance_notes
-                if getattr(n, "match_type", None) == "additional"
-            ),
-            "num_notes": num_notes,
-            "normalized_dtw_cost": normalized_dtw_cost,
-            "num_right_notes": performance.num_right_notes,
-            "percent_right_notes": performance.percent_right_notes,
-            "num_wrong_notes": performance.num_wrong_notes,
-            "num_extra_notes": performance.num_extra_notes,
-            "num_missed_notes": performance.num_missed_notes,
-            "notes_per_second": performance.notes_per_second,
-            "avg_absolute_duration_error": performance.avg_absolute_duration_error,
-            "avg_absolute_tempo_evenness": performance.avg_absolute_tempo_evenness,
-            "avg_absolute_dynamic_jerkiness": performance.avg_absolute_dynamic_jerkiness,
-            "togetherness_score": performance.togetherness_score,
-            "average_onset_error": performance.average_onset_error,
-            "timing_stats": performance.timing_stats,
-            "dynamics_stats": performance.dynamics_stats,
-            "evenness_stats": performance.evenness_stats,
-            "velocity_stats": performance.velocity_stats,
-            "duration_stats": performance.duration_stats,
+            "matched_count": result.matched_count,
+            "missed_count": result.missed_count,
+            "additional_count": result.additional_count,
+            "num_notes": result.num_notes,
+            "normalized_dtw_cost": result.normalized_dtw_cost,
+            "num_right_notes": result.num_right_notes,
+            "percent_right_notes": result.percent_right_notes,
+            "num_wrong_notes": result.num_wrong_notes,
+            "num_extra_notes": result.num_extra_notes,
+            "num_missed_notes": result.num_missed_notes,
+            "notes_per_second": result.notes_per_second,
+            "avg_absolute_duration_error": result.avg_absolute_duration_error,
+            "avg_absolute_tempo_evenness": result.avg_absolute_tempo_evenness,
+            "avg_absolute_dynamic_jerkiness": result.avg_absolute_dynamic_jerkiness,
+            "togetherness_score": result.togetherness_score,
+            "average_onset_error": result.average_onset_error,
+            "timing_stats": result.detailed_stats.get("timing_stats", {}),
+            "dynamics_stats": result.detailed_stats.get("dynamics_stats", {}),
+            "evenness_stats": result.detailed_stats.get("evenness_stats", {}),
+            "velocity_stats": result.detailed_stats.get("velocity_stats", {}),
+            "duration_stats": result.detailed_stats.get("duration_stats", {}),
             "notes": performance_notes_serialized,
             "reference_notes": reference_notes_serialized,
         }
 
-        # Get actual start and end times
-        start_time_actual = float(session.performance_notes[result.perf_start].start_time)
-        end_time_actual = float(session.performance_notes[result.perf_end].end_time)
-
         # Create new span data with unique ID
         new_span = {
-            "span_id": str(uuid.uuid4()),
+            "span_id": result.span_id or str(uuid.uuid4()),
             "ref_id": ref_id,
             "ref_title": ref_title,
-            "start_note_index": result.perf_start ,
-            "end_note_index": result.perf_end ,
-            "start_time": start_time_actual,
-            "end_time": end_time_actual,
+            "start_note_index": result.perf_start,
+            "end_note_index": result.perf_end,
+            "start_time": result.start_time,
+            "end_time": result.end_time,
             "analysis_results": analysis_results,
         }
 
@@ -518,9 +500,10 @@ async def update_session_spans_endpoint(
         # Preserve all other span data (ref_id, ref_title, analysis_results, span_id, etc.)
         # Spans not in the updated list will be deleted
         # Log what the frontend sent
-        logger.info(f"=== RECEIVED {len(spans)} spans from frontend ===")
+        logger.info("=== RECEIVED %d spans from frontend ===", len(spans))
         for i, s in enumerate(spans):
-            logger.info(f"  Span {i}: start_time={s.get('start_time')}, end_time={s.get('end_time')}, span_id={s.get('span_id')}")
+            logger.info("  Span %d: start_time=%s, end_time=%s, span_id=%s", 
+                        i, s.get('start_time'), s.get('end_time'), s.get('span_id'))
         
         updated_spans = []
         for updated_span in spans:
@@ -540,13 +523,12 @@ async def update_session_spans_endpoint(
             if not matching_span and start_note_index is not None:
                 # Fall back to matching by ref_id and start_note_index (for backward compatibility)
                 for existing_span in existing_session.get("spans", []):
-                    logger.info(f"Existing span by ref_id and start_note_index")
                     if (
                         existing_span.get("ref_id") == updated_span.get("ref_id")
                         and existing_span.get("start_note_index") == start_note_index
                     ):
                         matching_span = existing_span
-                        logger.info(f"Matching span found")
+                        logger.info("Matching span found")
                         break
 
             if matching_span:
@@ -638,55 +620,42 @@ async def update_session_spans_endpoint(
                             performance_notes_serialized = serialize_notes(performance.performance_notes)
                             reference_notes_serialized = serialize_notes(performance.reference_notes)
                             
-                            num_notes = len(performance.performance_notes)
-                            dtw_cost = float(performance.alignment_score) if performance.alignment_score else 0.0
-                            normalized_dtw_cost = dtw_cost / num_notes if num_notes > 0 else 0.0
-
-                            # Update analysis results
+                            # Update analysis results using AlignmentResult fields
                             analysis_results = {
-                                "dtw_cost": dtw_cost,
+                                "dtw_cost": result.cost,
                                 "avg_tempo_ratio": 1.0,
-                                "matched_count": sum(
-                                    1 for n in performance.reference_notes
-                                    if getattr(n, "match_type", None) == "matched"
-                                ),
-                                "missed_count": sum(
-                                    1 for n in performance.reference_notes
-                                    if getattr(n, "match_type", None) == "missed"
-                                ),
-                                "additional_count": sum(
-                                    1 for n in performance.performance_notes
-                                    if getattr(n, "match_type", None) == "additional"
-                                ),
-                                "num_notes": num_notes,
-                                "normalized_dtw_cost": normalized_dtw_cost,
-                                "num_right_notes": performance.num_right_notes,
-                                "percent_right_notes": performance.percent_right_notes,
-                                "num_wrong_notes": performance.num_wrong_notes,
-                                "num_extra_notes": performance.num_extra_notes,
-                                "num_missed_notes": performance.num_missed_notes,
-                                "notes_per_second": performance.notes_per_second,
-                                "avg_absolute_duration_error": performance.avg_absolute_duration_error,
-                                "avg_absolute_tempo_evenness": performance.avg_absolute_tempo_evenness,
-                                "avg_absolute_dynamic_jerkiness": performance.avg_absolute_dynamic_jerkiness,
-                                "togetherness_score": performance.togetherness_score,
-                                "average_onset_error": performance.average_onset_error,
-                                "timing_stats": performance.timing_stats,
-                                "dynamics_stats": performance.dynamics_stats,
-                                "evenness_stats": performance.evenness_stats,
-                                "velocity_stats": performance.velocity_stats,
-                                "duration_stats": performance.duration_stats,
+                                "matched_count": result.matched_count,
+                                "missed_count": result.missed_count,
+                                "additional_count": result.additional_count,
+                                "num_notes": result.num_notes,
+                                "normalized_dtw_cost": result.normalized_dtw_cost,
+                                "num_right_notes": result.num_right_notes,
+                                "percent_right_notes": result.percent_right_notes,
+                                "num_wrong_notes": result.num_wrong_notes,
+                                "num_extra_notes": result.num_extra_notes,
+                                "num_missed_notes": result.num_missed_notes,
+                                "notes_per_second": result.notes_per_second,
+                                "avg_absolute_duration_error": result.avg_absolute_duration_error,
+                                "avg_absolute_tempo_evenness": result.avg_absolute_tempo_evenness,
+                                "avg_absolute_dynamic_jerkiness": result.avg_absolute_dynamic_jerkiness,
+                                "togetherness_score": result.togetherness_score,
+                                "average_onset_error": result.average_onset_error,
+                                "timing_stats": result.detailed_stats.get("timing_stats", {}),
+                                "dynamics_stats": result.detailed_stats.get("dynamics_stats", {}),
+                                "evenness_stats": result.detailed_stats.get("evenness_stats", {}),
+                                "velocity_stats": result.detailed_stats.get("velocity_stats", {}),
+                                "duration_stats": result.detailed_stats.get("duration_stats", {}),
                                 "notes": performance_notes_serialized,
                                 "reference_notes": reference_notes_serialized,
                             }
                             
                             # Update span with refined alignment
-                            updated_span_data["start_note_index"] = refined_start_idx
-                            updated_span_data["end_note_index"] = refined_end_idx
-                            updated_span_data["start_time"] = float(session.performance_notes[refined_start_idx].start_time)
-                            updated_span_data["end_time"] = float(session.performance_notes[refined_end_idx].end_time)
+                            updated_span_data["start_note_index"] = result.perf_start
+                            updated_span_data["end_note_index"] = result.perf_end
+                            updated_span_data["start_time"] = result.start_time
+                            updated_span_data["end_time"] = result.end_time
                             updated_span_data["analysis_results"] = analysis_results
-                            logger.info(f"DTW alignment complete: indices {refined_start_idx}-{refined_end_idx}")
+                            logger.info(f"DTW alignment complete: indices {result.perf_start}-{result.perf_end}")
                         else:
                             logger.warning("DTW alignment failed, keeping original times")
                             updated_span_data["start_time"] = new_start_time if new_start_time is not None else old_start_time
