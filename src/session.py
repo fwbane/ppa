@@ -239,64 +239,15 @@ class Session:
                     performance.reference_notes
                 )
 
-                # Extract analysis results with full note data
-                analysis_results = {
-                    "dtw_cost": float(performance.alignment_score) if performance.alignment_score else 0.0,
-                    "avg_tempo_ratio": 1.0,  # TODO: Calculate from performance data
-                    "matched_count": sum(
-                        1 for n in performance.reference_notes
-                        if getattr(n, "match_type", None) == "matched"
-                    ),
-                    "missed_count": sum(
-                        1 for n in performance.reference_notes
-                        if getattr(n, "match_type", None) == "missed"
-                    ),
-                    "additional_count": sum(
-                        1 for n in performance.performance_notes
-                        if getattr(n, "match_type", None) == "additional"
-                    ),
-                    "num_right_notes": performance.num_right_notes,
-                    "percent_right_notes": performance.percent_right_notes,
-                    "num_wrong_notes": performance.num_wrong_notes,
-                    "num_extra_notes": performance.num_extra_notes,
-                    "num_missed_notes": performance.num_missed_notes,
-                    "notes_per_second": performance.notes_per_second,
-                    "avg_absolute_duration_error": performance.avg_absolute_duration_error,
-                    "avg_absolute_tempo_evenness": performance.avg_absolute_tempo_evenness,
-                    "avg_absolute_dynamic_jerkiness": performance.avg_absolute_dynamic_jerkiness,
-                    "togetherness_score": performance.togetherness_score,
-                    "average_onset_error": performance.average_onset_error,
-                    "timing_stats": performance.timing_stats,
-                    "dynamics_stats": performance.dynamics_stats,
-                    "evenness_stats": performance.evenness_stats,
-                    "velocity_stats": performance.velocity_stats,
-                    "duration_stats": performance.duration_stats,
-                    "notes": performance_notes_serialized,
-                    "reference_notes": reference_notes_serialized,
-                }
+                # Update AlignmentResult with serialized notes for storage compatibility
+                # (Though we might want to move this serialization to db_manager later)
+                result.detailed_stats["notes"] = performance_notes_serialized
+                result.detailed_stats["reference_notes"] = reference_notes_serialized
+                
+                if not result.span_id:
+                    result.span_id = str(uuid.uuid4())
 
-                # Get actual start and end times from the performance notes using indices
-                start_time = 0.0
-                end_time = 0.0
-                if start_idx < len(self.performance_notes) and end_idx < len(self.performance_notes):
-                    start_time = float(self.performance_notes[start_idx].start_time)
-                    end_time = float(self.performance_notes[end_idx].end_time)
-                elif performance.performance_notes:
-                    # Fallback to performance notes if indices are out of range
-                    start_time = float(performance.performance_notes[0].start_time)
-                    end_time = float(performance.performance_notes[-1].end_time)
-
-                span_data = {
-                    "span_id": str(uuid.uuid4()),  # Generate unique ID for each span
-                    "ref_id": ref_id,
-                    "ref_title": ref_title,
-                    "start_note_index": start_idx,
-                    "end_note_index": end_idx,
-                    "start_time": start_time,
-                    "end_time": end_time,
-                    "analysis_results": analysis_results,
-                }
-                spans_analysis.append(span_data)
+                spans_analysis.append(result)
 
         # Save to database
         # Use original_filename if provided, otherwise use performance_file_path
@@ -363,34 +314,36 @@ class Session:
                     performance.performance_notes
                 )
 
+                if not result.span_id:
+                    result.span_id = str(uuid.uuid4())
+
                 span_data = {
-                    "span_id": str(uuid.uuid4()),  # Generate unique ID for each span
+                    "span_id": result.span_id,
                     "ref_id": ref_id,
                     "start_note_index": start_idx,
                     "end_note_index": end_idx,
-                    "start_time": float(performance.performance_notes[0].start_time)
-                    if performance.performance_notes
-                    else 0.0,
-                    "end_time": float(performance.performance_notes[-1].end_time)
-                    if performance.performance_notes
-                    else 0.0,
-                    "alignment_score": float(performance.alignment_score) if performance.alignment_score else 0.0,
-                    "num_right_notes": performance.num_right_notes,
-                    "percent_right_notes": performance.percent_right_notes,
-                    "num_wrong_notes": performance.num_wrong_notes,
-                    "num_extra_notes": performance.num_extra_notes,
-                    "num_missed_notes": performance.num_missed_notes,
-                    "notes_per_second": performance.notes_per_second,
-                    "avg_absolute_duration_error": performance.avg_absolute_duration_error,
-                    "avg_absolute_tempo_evenness": performance.avg_absolute_tempo_evenness,
-                    "avg_absolute_dynamic_jerkiness": performance.avg_absolute_dynamic_jerkiness,
-                    "togetherness_score": performance.togetherness_score,
-                    "average_onset_error": performance.average_onset_error,
-                    "timing_stats": performance.timing_stats,
-                    "dynamics_stats": performance.dynamics_stats,
-                    "evenness_stats": performance.evenness_stats,
-                    "velocity_stats": performance.velocity_stats,
-                    "duration_stats": performance.duration_stats,
+                    "start_time": result.start_time,
+                    "end_time": result.end_time,
+                    "alignment_score": result.cost,
+                    "matched_count": result.matched_count,
+                    "missed_count": result.missed_count,
+                    "additional_count": result.additional_count,
+                    "num_right_notes": result.num_right_notes,
+                    "percent_right_notes": result.percent_right_notes,
+                    "num_wrong_notes": result.num_wrong_notes,
+                    "num_extra_notes": result.num_extra_notes,
+                    "num_missed_notes": result.num_missed_notes,
+                    "notes_per_second": result.notes_per_second,
+                    "avg_absolute_duration_error": result.avg_absolute_duration_error,
+                    "avg_absolute_tempo_evenness": result.avg_absolute_tempo_evenness,
+                    "avg_absolute_dynamic_jerkiness": result.avg_absolute_dynamic_jerkiness,
+                    "togetherness_score": result.togetherness_score,
+                    "average_onset_error": result.average_onset_error,
+                    "timing_stats": result.detailed_stats.get("timing_stats", {}),
+                    "dynamics_stats": result.detailed_stats.get("dynamics_stats", {}),
+                    "evenness_stats": result.detailed_stats.get("evenness_stats", {}),
+                    "velocity_stats": result.detailed_stats.get("velocity_stats", {}),
+                    "duration_stats": result.detailed_stats.get("duration_stats", {}),
                     "reference_notes": ref_notes_serialized,
                     "performance_notes": perf_notes_serialized,
                 }

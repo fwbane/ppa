@@ -3,10 +3,11 @@ import json
 import sqlite3
 import uuid
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from src.common import get_logger
 from src.load_midi import create_pitch_vector, load_midi_notes
+from src.alignmentResult import AlignmentResult
 
 logger = get_logger(__name__)
 
@@ -747,7 +748,7 @@ def _sanitize_spans(spans: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any
 def _insert_span_and_notes(
     cursor,
     session_id: int,
-    span: Dict[str, Any],
+    span: Union[Dict[str, Any], AlignmentResult],
 ) -> int:
     """
     Insert a single span and its notes into the database.
@@ -755,50 +756,88 @@ def _insert_span_and_notes(
     Args:
         cursor: Database cursor
         session_id: The parent session ID
-        span: Span data dictionary
+        span: Span data dictionary or AlignmentResult object
         
     Returns:
         The new span ID
     """
-    # Ensure span has UUID
-    span = _ensure_span_id(span.copy())
-    
-    # Extract span-level data
-    reference_id = span.get("ref_id", 0)
-    span_uuid = span.get("span_id")
-    start_note_index = span.get("start_note_index")
-    end_note_index = span.get("end_note_index")
-    start_time = span.get("start_time", 0.0)
-    end_time = span.get("end_time", 0.0)
-    ref_title = span.get("ref_title", "")
-    
-    # Get DTW cost from analysis_results if present
-    analysis_results = span.get("analysis_results") or {}
-    dtw_cost = analysis_results.get("dtw_cost", span.get("alignment_score", 0.0))
-    
-    # Extract new statistics
-    num_right_notes = analysis_results.get("num_right_notes", 0)
-    percent_right_notes = analysis_results.get("percent_right_notes", 0.0)
-    num_wrong_notes = analysis_results.get("num_wrong_notes", 0)
-    num_extra_notes = analysis_results.get("num_extra_notes", 0)
-    num_missed_notes = analysis_results.get("num_missed_notes", 0)
-    notes_per_second = analysis_results.get("notes_per_second", 0.0)
-    avg_absolute_duration_error = analysis_results.get("avg_absolute_duration_error", 0.0)
-    avg_absolute_tempo_evenness = analysis_results.get("avg_absolute_tempo_evenness", 0.0)
-    avg_absolute_dynamic_jerkiness = analysis_results.get("avg_absolute_dynamic_jerkiness", 0.0)
-    togetherness_score = analysis_results.get("togetherness_score", 0.0)
-    average_onset_error = analysis_results.get("average_onset_error", 0.0)
-    num_notes = analysis_results.get("num_notes", 0)
-    normalized_dtw_cost = analysis_results.get("normalized_dtw_cost", 0.0)
+    if isinstance(span, AlignmentResult):
+        # Handle AlignmentResult object
+        reference_id = span.ref_id
+        span_uuid = span.span_id or str(uuid.uuid4())
+        start_note_index = span.perf_start
+        end_note_index = span.perf_end
+        start_time = span.start_time
+        end_time = span.end_time
+        ref_title = span.ref_title
+        dtw_cost = span.cost
+        
+        num_right_notes = span.num_right_notes
+        percent_right_notes = span.percent_right_notes
+        num_wrong_notes = span.num_wrong_notes
+        num_extra_notes = span.num_extra_notes
+        num_missed_notes = span.num_missed_notes
+        notes_per_second = span.notes_per_second
+        avg_absolute_duration_error = span.avg_absolute_duration_error
+        avg_absolute_tempo_evenness = span.avg_absolute_tempo_evenness
+        avg_absolute_dynamic_jerkiness = span.avg_absolute_dynamic_jerkiness
+        togetherness_score = span.togetherness_score
+        average_onset_error = span.average_onset_error
+        num_notes = span.num_notes
+        normalized_dtw_cost = span.normalized_dtw_cost
 
-    # Prepare detailed stats for storage
-    detailed_stats_data = {
-        "timing_stats": analysis_results.get("timing_stats", {}),
-        "dynamics_stats": analysis_results.get("dynamics_stats", {}),
-        "evenness_stats": analysis_results.get("evenness_stats", {}),
-        "velocity_stats": analysis_results.get("velocity_stats", {}),
-        "duration_stats": analysis_results.get("duration_stats", {}),
-    }
+        detailed_stats_data = span.detailed_stats
+        notes = detailed_stats_data.get("notes") or []
+    else:
+        # Handle dictionary (backward compatibility)
+        # Ensure span has UUID
+        span = _ensure_span_id(span.copy())
+        
+        # Extract span-level data
+        reference_id = span.get("ref_id", 0)
+        span_uuid = span.get("span_id")
+        start_note_index = span.get("start_note_index")
+        end_note_index = span.get("end_note_index")
+        start_time = span.get("start_time", 0.0)
+        end_time = span.get("end_time", 0.0)
+        ref_title = span.get("ref_title", "")
+        
+        # Get DTW cost from analysis_results if present
+        analysis_results = span.get("analysis_results") or {}
+        dtw_cost = analysis_results.get("dtw_cost", span.get("alignment_score", 0.0))
+        
+        # Extract new statistics
+        num_right_notes = analysis_results.get("num_right_notes", 0)
+        percent_right_notes = analysis_results.get("percent_right_notes", 0.0)
+        num_wrong_notes = analysis_results.get("num_wrong_notes", 0)
+        num_extra_notes = analysis_results.get("num_extra_notes", 0)
+        num_missed_notes = analysis_results.get("num_missed_notes", 0)
+        notes_per_second = analysis_results.get("notes_per_second", 0.0)
+        avg_absolute_duration_error = analysis_results.get("avg_absolute_duration_error", 0.0)
+        avg_absolute_tempo_evenness = analysis_results.get("avg_absolute_tempo_evenness", 0.0)
+        avg_absolute_dynamic_jerkiness = analysis_results.get("avg_absolute_dynamic_jerkiness", 0.0)
+        togetherness_score = analysis_results.get("togetherness_score", 0.0)
+        average_onset_error = analysis_results.get("average_onset_error", 0.0)
+        num_notes = analysis_results.get("num_notes", 0)
+        normalized_dtw_cost = analysis_results.get("normalized_dtw_cost", 0.0)
+
+        # Prepare detailed stats for storage
+        detailed_stats_data = {
+            "timing_stats": analysis_results.get("timing_stats", {}),
+            "dynamics_stats": analysis_results.get("dynamics_stats", {}),
+            "evenness_stats": analysis_results.get("evenness_stats", {}),
+            "velocity_stats": analysis_results.get("velocity_stats", {}),
+            "duration_stats": analysis_results.get("duration_stats", {}),
+        }
+        notes = analysis_results.get("notes") or span.get("performance_notes") or []
+
+    # Get actual start and end times from notes if available
+    if notes and isinstance(notes[0], dict):
+        start_time = float(notes[0].get("start_time", 0.0))
+        end_time = float(notes[-1].get("end_time", 0.0))
+    elif not isinstance(span, AlignmentResult):
+        start_time = span.get("start_time", 0.0)
+        end_time = span.get("end_time", 0.0)
 
     # Insert span
     cursor.execute(
@@ -839,9 +878,6 @@ def _insert_span_and_notes(
         ),
     )
     span_id = cursor.lastrowid
-    
-    # Get notes from analysis_results or directly from span
-    notes = analysis_results.get("notes") or span.get("performance_notes") or []
     
     # Prepare notes for bulk insert
     notes_data = []
@@ -1186,31 +1222,61 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
                 detailed_stats = {}
 
         # Build span dictionary with analysis_results structure for API compatibility
+        span_obj = AlignmentResult(
+            cost=dtw_cost_val,
+            path=[], # Path is not stored in DB currently
+            perf_start=_safe_int(row_dict.get("start_note_index")),
+            perf_end=_safe_int(row_dict.get("end_note_index")),
+            ref_id=_safe_int(row_dict.get("reference_id"), 0),
+            ref_title=_safe_str(row_dict.get("ref_title"), ""),
+            span_id=_safe_str(row_dict.get("span_uuid"), ""),
+            num_right_notes=_safe_int(row_dict.get("num_right_notes"), 0),
+            percent_right_notes=_safe_float(row_dict.get("percent_right_notes"), 0.0),
+            num_wrong_notes=_safe_int(row_dict.get("num_wrong_notes"), 0),
+            num_extra_notes=_safe_int(row_dict.get("num_extra_notes"), 0),
+            num_missed_notes=_safe_int(row_dict.get("num_missed_notes"), 0),
+            notes_per_second=_safe_float(row_dict.get("notes_per_second"), 0.0),
+            avg_absolute_duration_error=_safe_float(row_dict.get("avg_absolute_duration_error"), 0.0),
+            avg_absolute_tempo_evenness=_safe_float(row_dict.get("avg_absolute_tempo_evenness"), 0.0),
+            avg_absolute_dynamic_jerkiness=_safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
+            togetherness_score=_safe_float(row_dict.get("togetherness_score"), 0.0),
+            average_onset_error=_safe_float(row_dict.get("average_onset_error"), 0.0),
+            num_notes=num_notes_val,
+            normalized_dtw_cost=normalized_dtw_cost_val,
+            detailed_stats=detailed_stats
+        )
+        
+        # Add notes to detailed_stats for compatibility with existing code that expects them in analysis_results
+        span_obj.detailed_stats["notes"] = notes
+        span_obj.detailed_stats["reference_notes"] = []
+        
+        # For backward compatibility with code expecting a dictionary
         span_dict = {
-            "span_id": _safe_str(row_dict.get("span_uuid"), ""),
-            "ref_id": _safe_int(row_dict.get("reference_id"), 0),
-            "ref_title": _safe_str(row_dict.get("ref_title"), ""),
-            "start_note_index": _safe_int(row_dict.get("start_note_index")),
-            "end_note_index": _safe_int(row_dict.get("end_note_index")),
+            "span_id": span_obj.span_id,
+            "ref_id": span_obj.ref_id,
+            "ref_title": span_obj.ref_title,
+            "start_note_index": span_obj.perf_start,
+            "end_note_index": span_obj.perf_end,
             "start_time": _safe_float(row_dict.get("start_time"), 0.0),
             "end_time": _safe_float(row_dict.get("end_time"), 0.0),
+            "alignment_result": span_obj, # Include the object itself
             "analysis_results": {
                 "dtw_cost": dtw_cost_val,
                 "avg_tempo_ratio": 1.0,
                 "matched_count": matched_count,
                 "missed_count": missed_count,
                 "additional_count": additional_count,
-                "num_right_notes": _safe_int(row_dict.get("num_right_notes"), 0),
-                "percent_right_notes": _safe_float(row_dict.get("percent_right_notes"), 0.0),
-                "num_wrong_notes": _safe_int(row_dict.get("num_wrong_notes"), 0),
-                "num_extra_notes": _safe_int(row_dict.get("num_extra_notes"), 0),
-                "num_missed_notes": _safe_int(row_dict.get("num_missed_notes"), 0),
-                "notes_per_second": _safe_float(row_dict.get("notes_per_second"), 0.0),
-                "avg_absolute_duration_error": _safe_float(row_dict.get("avg_absolute_duration_error"), 0.0),
-                "avg_absolute_tempo_evenness": _safe_float(row_dict.get("avg_absolute_tempo_evenness"), 0.0),
-                "avg_absolute_dynamic_jerkiness": _safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
-                "togetherness_score": _safe_float(row_dict.get("togetherness_score"), 0.0),
-                "average_onset_error": _safe_float(row_dict.get("average_onset_error"), 0.0),
+                "num_right_notes": span_obj.num_right_notes,
+                "percent_right_notes": span_obj.percent_right_notes,
+                "num_wrong_notes": span_obj.num_wrong_notes,
+                "num_extra_notes": span_obj.num_extra_notes,
+                "num_missed_notes": span_obj.num_missed_notes,
+                "notes_per_second": span_obj.notes_per_second,
+                "avg_absolute_duration_error": span_obj.avg_absolute_duration_error,
+                "avg_absolute_tempo_evenness": span_obj.avg_absolute_tempo_evenness,
+                "avg_absolute_dynamic_jerkiness": span_obj.avg_absolute_dynamic_jerkiness,
+                "togetherness_score": span_obj.togetherness_score,
+                "average_onset_error": span_obj.average_onset_error,
                 "num_notes": num_notes_val,
                 "normalized_dtw_cost": normalized_dtw_cost_val,
                 "timing_stats": detailed_stats.get("timing_stats", {}),

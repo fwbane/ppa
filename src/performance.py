@@ -6,7 +6,6 @@ import numpy as np
 
 from .common import get_logger
 from .note import Note
-from .session_manager import get_session_by_id
 from .alignmentResult import AlignmentResult
 
 
@@ -77,11 +76,6 @@ class Performance:
             raise ValueError(
                 "Must provide ref_id or alignment_result"
             )
-
-
-        if session_id is not None:
-            # TODO: For now this is useless code, we need to get the session from the database?
-            session = get_session_by_id(None, session_id)
         
         if perf_notes is not None:
             self.performance_notes: List[Note] = perf_notes
@@ -96,8 +90,7 @@ class Performance:
         self.start_idx = start_idx if start_idx is not None else (alignment_result.perf_start if alignment_result else -1)
         self.end_idx = end_idx if end_idx is not None else (alignment_result.perf_end if alignment_result else -1)
 
-        self.alignment_score: float = alignment_result.cost if alignment_result else 0.0
-        self.alignment_path: List[Tuple[int, int]] = alignment_result.translate_path_to_slice() if alignment_result else None
+        self.alignment_result = alignment_result or AlignmentResult.invalid()
         
         self.weights: Dict[str, float] = {
         "pitch_mismatch": 2.0,
@@ -108,28 +101,47 @@ class Performance:
         "insertion_penalty": 0.5,   # Extra Performance (Horizontal)
     }
 
-        # --- Statistics Attributes ---
-        # Overall stats (all performance notes)
-        self.num_right_notes: int = 0
-        self.percent_right_notes: float = 0.0
-        self.num_wrong_notes: int = 0
-        self.num_extra_notes: int = 0
-        self.num_missed_notes: int = 0
-        self.notes_per_second: float = 0.0
-        self.togetherness_score: float = 0.0
+    @property
+    def alignment_score(self) -> float:
+        return self.alignment_result.cost
 
-        # Aligned stats (only aligned performance notes)
-        self.avg_absolute_duration_error: float = 0.0
-        self.avg_absolute_tempo_evenness: float = 0.0
-        self.avg_absolute_dynamic_jerkiness: float = 0.0
-        self.average_onset_error: float = 0.0
+    @property
+    def alignment_path(self) -> List[Tuple[int, int]]:
+        return self.alignment_result.translate_path_to_slice() if self.alignment_result.path else None
 
-        # Detailed stats objects
-        self.timing_stats: Dict[str, float] = {}
-        self.dynamics_stats: Dict[str, float] = {}
-        self.evenness_stats: Dict[str, float] = {}
-        self.velocity_stats: Dict[str, float] = {}
-        self.duration_stats: Dict[str, float] = {}
+    # Forwarding properties for statistics stored in alignment_result
+    @property
+    def num_right_notes(self) -> int: return self.alignment_result.num_right_notes
+    @property
+    def percent_right_notes(self) -> float: return self.alignment_result.percent_right_notes
+    @property
+    def num_wrong_notes(self) -> int: return self.alignment_result.num_wrong_notes
+    @property
+    def num_extra_notes(self) -> int: return self.alignment_result.num_extra_notes
+    @property
+    def num_missed_notes(self) -> int: return self.alignment_result.num_missed_notes
+    @property
+    def notes_per_second(self) -> float: return self.alignment_result.notes_per_second
+    @property
+    def togetherness_score(self) -> float: return self.alignment_result.togetherness_score
+    @property
+    def avg_absolute_duration_error(self) -> float: return self.alignment_result.avg_absolute_duration_error
+    @property
+    def avg_absolute_tempo_evenness(self) -> float: return self.alignment_result.avg_absolute_tempo_evenness
+    @property
+    def avg_absolute_dynamic_jerkiness(self) -> float: return self.alignment_result.avg_absolute_dynamic_jerkiness
+    @property
+    def average_onset_error(self) -> float: return self.alignment_result.average_onset_error
+    @property
+    def timing_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("timing_stats", {})
+    @property
+    def dynamics_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("dynamics_stats", {})
+    @property
+    def evenness_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("evenness_stats", {})
+    @property
+    def velocity_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("velocity_stats", {})
+    @property
+    def duration_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("duration_stats", {})
 
 
     def _calculate_detailed_stats(self, values: List[float]) -> Dict[str, float]:
@@ -522,14 +534,23 @@ class Performance:
             if getattr(n, "match_type", None) == "missed"
         ]
 
-        self.num_right_notes = len(right_notes)
-        self.percent_right_notes = (self.num_right_notes / (num_perf + len(missed_notes))) * 100.0 if num_perf > 0 else 0.0
-        self.num_wrong_notes = len(wrong_notes)
-        self.num_extra_notes = len(extra_notes)
-        self.num_missed_notes = len(missed_notes)
+        self.alignment_result.num_right_notes = len(right_notes)
+        self.alignment_result.percent_right_notes = (self.alignment_result.num_right_notes / (num_perf + len(missed_notes))) * 100.0 if num_perf > 0 else 0.0
+        self.alignment_result.num_wrong_notes = len(wrong_notes)
+        self.alignment_result.num_extra_notes = len(extra_notes)
+        self.alignment_result.num_missed_notes = len(missed_notes)
+        
+        # Helper counts for API
+        self.alignment_result.matched_count = self.alignment_result.num_right_notes + self.alignment_result.num_wrong_notes
+        self.alignment_result.missed_count = self.alignment_result.num_missed_notes
+        self.alignment_result.additional_count = self.alignment_result.num_extra_notes
 
         duration = self.performance_notes[-1].end_time - self.performance_notes[0].start_time
-        self.notes_per_second = num_perf / duration if duration > 0.05 else 0.0
+        self.alignment_result.notes_per_second = num_perf / duration if duration > 0.05 else 0.0
+        
+        # Set time boundaries
+        self.alignment_result.start_time = float(self.performance_notes[0].start_time)
+        self.alignment_result.end_time = float(self.performance_notes[-1].end_time)
 
         # 2. Togetherness Score (All Aligned Notes in Clusters)
         # Group by cluster_id
@@ -545,35 +566,46 @@ class Performance:
                 for st in start_times:
                     all_diffs.append(abs(st - mean_start))
         
-        self.togetherness_score = float(np.mean(all_diffs)) if all_diffs else 0.0
+        self.alignment_result.togetherness_score = float(np.mean(all_diffs)) if all_diffs else 0.0
 
         # 3. Aligned Statistics (Only Aligned Performance Notes)
         aligned_notes = [n for n in self.performance_notes if n.match_type == "matched"]
         if aligned_notes:
-            self.avg_absolute_duration_error = float(np.mean([abs(n.duration_error) for n in aligned_notes]))
-            self.avg_absolute_tempo_evenness = float(np.mean([abs(n.tempo_evenness) for n in aligned_notes]))
-            self.avg_absolute_dynamic_jerkiness = float(np.mean([abs(n.dynamic_jerkiness) for n in aligned_notes]))
-            self.average_onset_error = float(np.mean([abs(n.signed_timing_error) for n in aligned_notes]))
+            self.alignment_result.avg_absolute_duration_error = float(np.mean([abs(n.duration_error) for n in aligned_notes]))
+            self.alignment_result.avg_absolute_tempo_evenness = float(np.mean([abs(n.tempo_evenness) for n in aligned_notes]))
+            self.alignment_result.avg_absolute_dynamic_jerkiness = float(np.mean([abs(n.dynamic_jerkiness) for n in aligned_notes]))
+            self.alignment_result.average_onset_error = float(np.mean([abs(n.signed_timing_error) for n in aligned_notes]))
 
             # Detailed stats
-            self.timing_stats = self._calculate_detailed_stats([n.signed_timing_error for n in aligned_notes])
-            self.dynamics_stats = self._calculate_detailed_stats([n.dynamic_jerkiness for n in aligned_notes])
-            self.evenness_stats = self._calculate_detailed_stats([n.tempo_evenness for n in aligned_notes])
-            self.duration_stats = self._calculate_detailed_stats([n.duration_error for n in aligned_notes])
+            timing_stats = self._calculate_detailed_stats([n.signed_timing_error for n in aligned_notes])
+            dynamics_stats = self._calculate_detailed_stats([n.dynamic_jerkiness for n in aligned_notes])
+            evenness_stats = self._calculate_detailed_stats([n.tempo_evenness for n in aligned_notes])
+            duration_stats = self._calculate_detailed_stats([n.duration_error for n in aligned_notes])
         else:
-            self.avg_absolute_duration_error = 0.0
-            self.avg_absolute_tempo_evenness = 0.0
-            self.avg_absolute_dynamic_jerkiness = 0.0
-            self.average_onset_error = 0.0
+            self.alignment_result.avg_absolute_duration_error = 0.0
+            self.alignment_result.avg_absolute_tempo_evenness = 0.0
+            self.alignment_result.avg_absolute_dynamic_jerkiness = 0.0
+            self.alignment_result.average_onset_error = 0.0
             
             empty_stats = {"mean": 0.0, "median": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
-            self.timing_stats = empty_stats
-            self.dynamics_stats = empty_stats
-            self.evenness_stats = empty_stats
-            self.duration_stats = empty_stats
+            timing_stats = empty_stats
+            dynamics_stats = empty_stats
+            evenness_stats = empty_stats
+            duration_stats = empty_stats
 
         # Velocity stats (all performance notes)
-        self.velocity_stats = self._calculate_detailed_stats([n.velocity for n in self.performance_notes])
+        velocity_stats = self._calculate_detailed_stats([n.velocity for n in self.performance_notes])
+
+        # Update AlignmentResult
+        self.alignment_result.num_notes = num_perf
+        self.alignment_result.normalized_dtw_cost = self.alignment_result.normalized_cost
+        self.alignment_result.detailed_stats = {
+            "timing_stats": timing_stats,
+            "dynamics_stats": dynamics_stats,
+            "evenness_stats": evenness_stats,
+            "velocity_stats": velocity_stats,
+            "duration_stats": duration_stats,
+        }
 
     def _assign_tempo_error_category(self, std_dev: float) -> str:
         cat = "0"
