@@ -337,6 +337,9 @@ const SessionPage = () => {
     setPendingSelection(null)
   }, [pendingSelection])
 
+  // Memoize segments for DataGrid to prevent re-renders
+  const memoizedSegments = React.useMemo(() => segments, [segments])
+
   // DataGrid columns with editable time fields
   const segmentColumns = React.useMemo(
     () => [
@@ -790,7 +793,7 @@ const SessionPage = () => {
         ) : (
           <Box sx={{ height: 400, width: '100%' }}>
             <DataGrid
-              rows={segments}
+              rows={memoizedSegments}
               columns={segmentColumns}
               disableRowSelectionOnClick={false}
               onRowClick={handleRowClick}

@@ -5,6 +5,11 @@ import Plot from 'react-plotly.js'
  * Dumb renderer: consumes backend-provided colors/text without computing logic.
  * Displays reference (top) and performance (bottom) in separate subplots with independent time ranges.
  * 
+ * PERFORMANCE OPTIMIZED:
+ * - Wrapped in React.memo to prevent unnecessary re-renders
+ * - All props memoized
+ * - Layout object memoized
+ * 
  * @param {Object} props
  * @param {Array} props.referenceNotes - Array of reference notes
  * @param {Array} props.performanceNotes - Array of performance notes
@@ -27,7 +32,7 @@ const COLOR_MAP = {
 }
 
 
-const PianoRollPlot = ({ 
+const PianoRollPlot = React.memo(({ 
   referenceNotes = [], 
   performanceNotes = [], 
   currentTime = null, 
@@ -124,28 +129,39 @@ const PianoRollPlot = ({
     return null
   }, [performanceNotes])
 
+  // Throttle relayout events to reduce updates
+  const handleRelayoutThrottled = React.useRef(null)
+  
   const handleRelayout = React.useCallback((event) => {
-    if (event['xaxis.range[0]'] !== undefined) {
-      const newRange = [event['xaxis.range[0]'], event['xaxis.range[1]']]
-      setRefXRange(newRange)
-      onXRangeChange?.(newRange)
-      
-      const newPerfRange = calculatePerfRangeFromRef(event['xaxis.range[0]'], event['xaxis.range[1]'])
-      if (newPerfRange) {
-        setPerfXRange(newPerfRange)
-      }
-    } else if (event['xaxis2.range[0]'] !== undefined) {
-      setPerfXRange([event['xaxis2.range[0]'], event['xaxis2.range[1]']])
-      const newRefRange = calculateRefRangeFromPerf(event['xaxis2.range[0]'], event['xaxis2.range[1]'])
-      if (newRefRange) {
-        setRefXRange(newRefRange)
-        onXRangeChange?.(newRefRange)
-      }
-    } else if (event['xaxis.autorange'] || event['xaxis2.autorange']) {
-      setRefXRange([refRange.xMin, refRange.xMax])
-      setPerfXRange([perfRange.xMin, perfRange.xMax])
-      onXRangeChange?.([refRange.xMin, refRange.xMax])
+    // Clear existing timeout
+    if (handleRelayoutThrottled.current) {
+      clearTimeout(handleRelayoutThrottled.current)
     }
+    
+    // Throttle to 16ms (60fps)
+    handleRelayoutThrottled.current = setTimeout(() => {
+      if (event['xaxis.range[0]'] !== undefined) {
+        const newRange = [event['xaxis.range[0]'], event['xaxis.range[1]']]
+        setRefXRange(newRange)
+        onXRangeChange?.(newRange)
+        
+        const newPerfRange = calculatePerfRangeFromRef(event['xaxis.range[0]'], event['xaxis.range[1]'])
+        if (newPerfRange) {
+          setPerfXRange(newPerfRange)
+        }
+      } else if (event['xaxis2.range[0]'] !== undefined) {
+        setPerfXRange([event['xaxis2.range[0]'], event['xaxis2.range[1]']])
+        const newRefRange = calculateRefRangeFromPerf(event['xaxis2.range[0]'], event['xaxis2.range[1]'])
+        if (newRefRange) {
+          setRefXRange(newRefRange)
+          onXRangeChange?.(newRefRange)
+        }
+      } else if (event['xaxis.autorange'] || event['xaxis2.autorange']) {
+        setRefXRange([refRange.xMin, refRange.xMax])
+        setPerfXRange([perfRange.xMin, perfRange.xMax])
+        onXRangeChange?.([refRange.xMin, refRange.xMax])
+      }
+    }, 16)
   }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange, onXRangeChange])
 
   const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
@@ -184,7 +200,13 @@ const PianoRollPlot = ({
     const blackSet = new Set([1, 3, 6, 8, 10]) // C#, D#, F#, G#, A#
     const startPitch = Math.floor(range.yMin)
     const endPitch = Math.ceil(range.yMax)
-    for (let p = startPitch; p <= endPitch; p += 1) {
+    
+    // Limit number of shapes to prevent performance issues
+    const maxShapes = 40
+    const pitchCount = endPitch - startPitch + 1
+    const step = pitchCount > maxShapes ? Math.ceil(pitchCount / maxShapes) : 1
+    
+    for (let p = startPitch; p <= endPitch; p += step) {
       const isBlack = blackSet.has(((p % 12) + 12) % 12)
       shapes.push({
         type: 'rect',
@@ -193,7 +215,7 @@ const PianoRollPlot = ({
         x0: range.xMin,
         x1: range.xMax,
         y0: p,
-        y1: p + 1,
+        y1: p + step,
         fillcolor: isBlack ? '#d4d4dd' : '#f8f4e6',
         line: { width: 0 },
         opacity: 0.35,
@@ -407,17 +429,28 @@ const PianoRollPlot = ({
     }
   }, [mode, refXRange, refRange, refTicks, perfXRange, perfRange, perfTicks, shapes])
 
+  // Memoize config
+  const config = React.useMemo(() => ({ displaylogo: false, responsive: true }), [])
+
+  // Memoize style
+  const plotStyle = React.useMemo(() => ({ width: '100%', height: '100%' }), [])
+
+  // Memoize combined data array
+  const plotData = React.useMemo(() => [...traces, ...legendTraces], [traces, legendTraces])
+
   return (
     <Plot
-      data={[...traces, ...legendTraces]}
+      data={plotData}
       onRelayout={handleRelayout}
       layout={layout}
-      config={{ displaylogo: false, responsive: true }}
-      style={{ width: '100%', height: '100%' }}
+      config={config}
+      style={plotStyle}
       useResizeHandler
     />
   )
-}
+})
+
+PianoRollPlot.displayName = 'PianoRollPlot'
 
 export default PianoRollPlot
 

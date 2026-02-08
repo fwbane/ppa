@@ -178,11 +178,49 @@ def init_db(db_path: str = DB_PATH):
             )
         """)
 
-        # 5. Create indexes for performance
+        # 5. Reference Notes Table (for caching reference MIDI notes)
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS reference_notes (
+                id INTEGER PRIMARY KEY,
+                reference_id INTEGER NOT NULL,
+                pitch INTEGER NOT NULL,
+                start_time REAL NOT NULL,
+                end_time REAL NOT NULL,
+                duration REAL NOT NULL,
+                velocity INTEGER NOT NULL,
+                cluster_id INTEGER DEFAULT -1,
+                previous_time_offset REAL DEFAULT 0.0,
+                next_time_offset REAL DEFAULT 0.0,
+                FOREIGN KEY(reference_id) REFERENCES {REF_TABLE}(id) ON DELETE CASCADE
+            )
+        """)
+        
+        # 6. Session Notes Table (for caching raw session MIDI notes)
+        cursor.execute(f"""
+            CREATE TABLE IF NOT EXISTS session_notes (
+                id INTEGER PRIMARY KEY,
+                session_id INTEGER NOT NULL,
+                pitch INTEGER NOT NULL,
+                start_time REAL NOT NULL,
+                end_time REAL NOT NULL,
+                duration REAL NOT NULL,
+                velocity INTEGER NOT NULL,
+                cluster_id INTEGER DEFAULT -1,
+                previous_time_offset REAL DEFAULT 0.0,
+                next_time_offset REAL DEFAULT 0.0,
+                FOREIGN KEY(session_id) REFERENCES {SESSION_TABLE}(id) ON DELETE CASCADE
+            )
+        """)
+
+        # 7. Create indexes for performance
         cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_spans_session ON {SPANS_TABLE}(session_id)")
         cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_spans_reference ON {SPANS_TABLE}(reference_id)")
         cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_notes_span ON {NOTES_TABLE}(span_id)")
         cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_notes_ref_index ON {NOTES_TABLE}(ref_note_index, span_id)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_ref_notes_ref ON reference_notes(reference_id)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_ref_notes_time ON reference_notes(reference_id, start_time)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_session_notes_session ON session_notes(session_id)")
+        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_session_notes_time ON session_notes(session_id, start_time)")
 
         conn.commit()
         print(f"Database initialized at {db_path}.")
@@ -195,6 +233,196 @@ def init_db(db_path: str = DB_PATH):
 
 
 # --- Reference MIDI Functions (Already updated, retaining here for completeness) ---
+
+
+def _store_reference_notes(cursor, reference_id: int, notes: List) -> None:
+    """
+    Store reference notes in the database for fast access.
+    
+    Args:
+        cursor: Database cursor
+        reference_id: Reference ID to associate notes with
+        notes: List of Note objects
+    """
+    # Delete any existing notes for this reference (in case of re-import)
+    cursor.execute("DELETE FROM reference_notes WHERE reference_id = ?", (reference_id,))
+    
+    # Insert notes
+    for note in notes:
+        cursor.execute(
+            """
+            INSERT INTO reference_notes 
+            (reference_id, pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                reference_id,
+                int(note.pitch),
+                float(note.start_time),
+                float(note.end_time),
+                float(note.duration),
+                int(note.velocity),
+                int(note.cluster_id),
+                float(note.previous_time_offset),
+                float(note.next_time_offset),
+            )
+        )
+    logger.debug(f"Stored {len(notes)} reference notes for reference_id {reference_id}")
+
+
+def _store_session_notes(cursor, session_id: int, notes: List) -> None:
+    """
+    Store raw session notes in the database for fast access.
+    
+    Args:
+        cursor: Database cursor
+        session_id: Session ID to associate notes with
+        notes: List of Note objects
+    """
+    # Delete any existing notes for this session (in case of re-analysis)
+    cursor.execute("DELETE FROM session_notes WHERE session_id = ?", (session_id,))
+    
+    # Insert notes
+    for note in notes:
+        cursor.execute(
+            """
+            INSERT INTO session_notes 
+            (session_id, pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                int(note.pitch),
+                float(note.start_time),
+                float(note.end_time),
+                float(note.duration),
+                int(note.velocity),
+                int(note.cluster_id),
+                float(note.previous_time_offset),
+                float(note.next_time_offset),
+            )
+        )
+    logger.debug(f"Stored {len(notes)} session notes for session_id {session_id}")
+
+
+def get_reference_notes(reference_id: int, db_path: str = DB_PATH) -> List[Dict]:
+    """
+    Get reference notes from database (fast, no MIDI parsing).
+    
+    Args:
+        reference_id: Reference ID
+        db_path: Path to database file
+        
+    Returns:
+        List of note dictionaries
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            """
+            SELECT pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset
+            FROM reference_notes
+            WHERE reference_id = ?
+            ORDER BY start_time
+            """,
+            (reference_id,)
+        )
+        
+        rows = cursor.fetchall()
+        notes = []
+        for row in rows:
+            notes.append({
+                "pitch": int(row[0]),
+                "start_time": float(row[1]),
+                "end_time": float(row[2]),
+                "duration": float(row[3]),
+                "velocity": int(row[4]),
+                "cluster_id": int(row[5]),
+                "previous_time_offset": float(row[6]),
+                "next_time_offset": float(row[7]),
+            })
+        
+        return notes
+    except sqlite3.Error as e:
+        logger.error(f"Error retrieving reference notes: {e}")
+        return []
+    finally:
+        if conn:
+            conn.close()
+
+
+def get_session_notes(session_id: int, start_time: Optional[float] = None, end_time: Optional[float] = None, padding: float = 0.5, db_path: str = DB_PATH) -> List[Dict]:
+    """
+    Get session notes from database (fast, no MIDI parsing). Optionally filter by time window.
+    
+    Args:
+        session_id: Session ID
+        start_time: Optional start time filter
+        end_time: Optional end time filter
+        padding: Time padding in seconds
+        db_path: Path to database file
+        
+    Returns:
+        List of note dictionaries
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+        
+        if start_time is not None and end_time is not None:
+            # Apply time window filter with padding
+            s = start_time - padding
+            e = end_time + padding
+            cursor.execute(
+                """
+                SELECT pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset
+                FROM session_notes
+                WHERE session_id = ? AND (
+                    (start_time >= ? AND start_time <= ?) OR
+                    (end_time >= ? AND end_time <= ?) OR
+                    (start_time <= ? AND end_time >= ?)
+                )
+                ORDER BY start_time
+                """,
+                (session_id, s, e, s, e, s, e)
+            )
+        else:
+            # Return all notes
+            cursor.execute(
+                """
+                SELECT pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset
+                FROM session_notes
+                WHERE session_id = ?
+                ORDER BY start_time
+                """,
+                (session_id,)
+            )
+        
+        rows = cursor.fetchall()
+        notes = []
+        for row in rows:
+            notes.append({
+                "pitch": int(row[0]),
+                "start_time": float(row[1]),
+                "end_time": float(row[2]),
+                "duration": float(row[3]),
+                "velocity": int(row[4]),
+                "cluster_id": int(row[5]),
+                "previous_time_offset": float(row[6]),
+                "next_time_offset": float(row[7]),
+            })
+        
+        return notes
+    except sqlite3.Error as e:
+        logger.error(f"Error retrieving session notes: {e}")
+        return []
+    finally:
+        if conn:
+            conn.close()
 
 
 def add_reference_midi(
@@ -254,6 +482,11 @@ def add_reference_midi(
         conn.commit()
         new_id = cursor.lastrowid
         logger.debug("Added new reference '%s'. New ID: %s", title, new_id)
+        
+        # Store reference notes in database for fast access
+        _store_reference_notes(cursor, new_id, note_events)
+        conn.commit()
+        
         return new_id
 
     except sqlite3.Error as e:
@@ -670,6 +903,7 @@ def add_practice_session(
     user_score: float = 0.0,
     audio_filepath: str = "",
     session_id: Optional[int] = None,
+    session_notes: Optional[List] = None,
 ) -> Optional[int]:
     """
     Adds a new practice session record with normalized relational storage.
@@ -686,6 +920,7 @@ def add_practice_session(
         user_score: User-provided score
         audio_filepath: Path to recorded audio file
         session_id: Optional existing session ID to update
+        session_notes: Optional list of raw session Note objects to store in DB
         
     Returns:
         Session ID if successful, None otherwise
@@ -718,6 +953,9 @@ def add_practice_session(
                     f"DELETE FROM {SPANS_TABLE} WHERE session_id = ?",
                     (session_id,),
                 )
+                # Store session notes if provided
+                if session_notes:
+                    _store_session_notes(cursor, session_id, session_notes)
                 # Insert new spans and notes
                 for span in spans_analysis:
                     _insert_span_and_notes(cursor, session_id, span)
@@ -754,6 +992,9 @@ def add_practice_session(
                 f"DELETE FROM {SPANS_TABLE} WHERE session_id = ?",
                 (existing_id,),
             )
+            # Store session notes if provided
+            if session_notes:
+                _store_session_notes(cursor, existing_id, session_notes)
             # Insert new spans and notes
             for span in spans_analysis:
                 _insert_span_and_notes(cursor, existing_id, span)
@@ -771,6 +1012,10 @@ def add_practice_session(
             (timestamp, filename, duration, user_score, audio_filepath),
         )
         new_session_id = cursor.lastrowid
+        
+        # Store session notes if provided
+        if session_notes:
+            _store_session_notes(cursor, new_session_id, session_notes)
         
         # Insert spans and notes
         for span in spans_analysis:

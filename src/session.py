@@ -309,6 +309,7 @@ class Session:
             user_score=self.user_score,
             audio_filepath=self.linked_audio_path,
             session_id=self.session_id,  # Pass existing session_id to update instead of create
+            session_notes=self.performance_notes,  # Store raw session notes for fast retrieval
         )
 
         if session_id:

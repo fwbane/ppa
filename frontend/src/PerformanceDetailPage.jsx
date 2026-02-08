@@ -278,7 +278,7 @@ const PerformanceDetailPage = () => {
 
   // Derived analysis data (must run every render to keep Hook order stable)
   const analysisResults = performanceData?.analysis_results || {}
-  const notes = analysisResults.notes || []
+  const notes = React.useMemo(() => analysisResults.notes || [], [analysisResults])
   const matchedNotes = React.useMemo(
     () => notes.filter((n) => n.match_type === 'matched'),
     [notes],
@@ -286,8 +286,14 @@ const PerformanceDetailPage = () => {
 
   const performanceTitle = performanceData?.ref_title || `Reference ${performanceData?.ref_id}`
   const sessionFilename = sessionData?.filename || 'Unknown'
-  const timingOffsets = matchedNotes.map((s) => s.signed_timing_error)
-  const dynamicsCurvature = matchedNotes.map((s) => s.dynamic_jerkiness)
+  const timingOffsets = React.useMemo(
+    () => matchedNotes.map((s) => s.signed_timing_error),
+    [matchedNotes],
+  )
+  const dynamicsCurvature = React.useMemo(
+    () => matchedNotes.map((s) => s.dynamic_jerkiness),
+    [matchedNotes],
+  )
   const clusterOffsets = React.useMemo(() => {
     const clusters = new Map()
 
@@ -315,10 +321,18 @@ const PerformanceDetailPage = () => {
 
     return diffs
   }, [matchedNotes])
-  const evennessOffsets = matchedNotes.map((s) => s.tempo_evenness)
-  const velocityValues = (analysisResults.notes || [])
-    .map((s) => s.velocity)
-  const durationErrors = matchedNotes.map((s) => s.duration_error)
+  const evennessOffsets = React.useMemo(
+    () => matchedNotes.map((s) => s.tempo_evenness),
+    [matchedNotes],
+  )
+  const velocityValues = React.useMemo(
+    () => notes.map((s) => s.velocity),
+    [notes],
+  )
+  const durationErrors = React.useMemo(
+    () => matchedNotes.map((s) => s.duration_error),
+    [matchedNotes],
+  )
 
   // Use pre-calculated stats if available, otherwise compute from raw series
   const calculatedTimingStats = React.useMemo(() => calculateDetailedStats(timingOffsets), [timingOffsets])

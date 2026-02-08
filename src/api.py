@@ -214,14 +214,14 @@ async def get_session(session_id: int):
 
 
 @app.get("/api/v1/sessions/{session_id}/notes")
-async def get_session_notes(
+async def get_session_notes_endpoint(
     session_id: int,
     start_time: Optional[float] = Query(default=None),
     end_time: Optional[float] = Query(default=None),
     padding: float = Query(default=0.5),
 ):
     """
-    Get performance notes for a session (windowed).
+    Get performance notes for a session (windowed). Now uses database cache for fast retrieval.
     
     Args:
         session_id: Session ID
@@ -233,39 +233,49 @@ async def get_session_notes(
         List of minimal note dicts for piano roll rendering
     """
     try:
-        session_data = get_session_by_id(session_id, DB_PATH)
-        if not session_data:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Session {session_id} not found",
-            )
+        from .db_manager import get_session_notes
         
-        session_file_path = _resolve_session_file_path(session_data["filename"])
+        # Try to get notes from database cache (fast!)
+        notes = get_session_notes(session_id, start_time, end_time, padding, DB_PATH)
         
-        from .load_midi import load_midi_notes
-        notes = load_midi_notes(session_file_path)
-        
-        # Filter by time window if provided
-        if start_time is not None and end_time is not None:
-            s = start_time - padding
-            e = end_time + padding
+        # If no notes in cache, fall back to MIDI file parsing (for old data)
+        if not notes:
+            logger.warning(f"No cached notes for session {session_id}, falling back to MIDI file parsing")
+            session_data = get_session_by_id(session_id, DB_PATH)
+            if not session_data:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Session {session_id} not found",
+                )
+            
+            session_file_path = _resolve_session_file_path(session_data["filename"])
+            
+            from .load_midi import load_midi_notes
+            midi_notes = load_midi_notes(session_file_path)
+            
+            # Filter by time window if provided
+            if start_time is not None and end_time is not None:
+                s = start_time - padding
+                e = end_time + padding
+                midi_notes = [
+                    n for n in midi_notes
+                    if (n.start_time >= s and n.start_time <= e) or
+                       (n.end_time >= s and n.end_time <= e) or
+                       (n.start_time <= s and n.end_time >= e)
+                ]
+            
+            # Convert to dict format
             notes = [
-                n for n in notes
-                if (n.start_time >= s and n.start_time <= e) or
-                   (n.end_time >= s and n.end_time <= e) or
-                   (n.start_time <= s and n.end_time >= e)
+                {
+                    "pitch": int(n.pitch),
+                    "start_time": float(n.start_time),
+                    "end_time": float(n.end_time),
+                    "velocity": int(n.velocity),
+                }
+                for n in midi_notes
             ]
         
-        # Return minimal fields for performance
-        return [
-            {
-                "pitch": int(n.pitch),
-                "start_time": float(n.start_time),
-                "end_time": float(n.end_time),
-                "velocity": int(n.velocity),
-            }
-            for n in notes
-        ]
+        return notes
     except HTTPException:
         raise
     except Exception as e:
@@ -796,7 +806,7 @@ def _build_reference_visualization(reference_id: int, visualization_type: Visual
     all performances.
     
     This function handles data fetching and delegates to _build_reference_viz
-    for visualization construction.
+    for visualization construction. Now uses database cache for fast access!
     """
     ref = get_reference_by_id(reference_id, DB_PATH)
     if not ref:
@@ -806,9 +816,32 @@ def _build_reference_visualization(reference_id: int, visualization_type: Visual
         )
 
     try:
-        from .load_midi import load_midi_notes
-
-        reference_notes = load_midi_notes(ref["filename"])
+        # Try to get reference notes from database cache (fast!)
+        from .db_manager import get_reference_notes
+        cached_ref_notes = get_reference_notes(reference_id, DB_PATH)
+        
+        if cached_ref_notes:
+            # Convert cached dict notes to Note objects for compatibility
+            from .note import Note
+            reference_notes = [
+                Note(
+                    pitch=n["pitch"],
+                    start_time=n["start_time"],
+                    end_time=n["end_time"],
+                    velocity=n["velocity"],
+                    duration=n.get("duration", n["end_time"] - n["start_time"]),
+                    cluster_id=n.get("cluster_id", -1),
+                    previous_time_offset=n.get("previous_time_offset", 0.0),
+                    next_time_offset=n.get("next_time_offset", 0.0),
+                )
+                for n in cached_ref_notes
+            ]
+            logger.debug(f"Using cached reference notes for ref_id {reference_id}")
+        else:
+            # Fall back to MIDI file parsing (for old data)
+            logger.warning(f"No cached reference notes for ref_id {reference_id}, falling back to MIDI parsing")
+            from .load_midi import load_midi_notes
+            reference_notes = load_midi_notes(ref["filename"])
     except Exception as exc:  # pragma: no cover - defensive
         logger.error("Failed to load reference MIDI for visualization: %s", exc)
         raise HTTPException(
@@ -860,45 +893,71 @@ async def get_performance_visualization(
         span = spans[performance_id]
         
         # Load reference notes dynamically if not present
-        # (Reference notes are not stored in the normalized DB, fetched on demand)
+        # Now uses database cache for fast access!
         analysis_results = span.get("analysis_results") or {}
         if not analysis_results.get("reference_notes"):
             ref_id = span.get("ref_id")
             if ref_id:
-                ref_data = get_reference_by_id(ref_id, DB_PATH)
-                if ref_data and ref_data.get("filename"):
-                    try:
-                        from .load_midi import load_midi_notes
-                        reference_notes = load_midi_notes(ref_data["filename"])
-                        # Serialize reference notes for visualization
-                        analysis_results["reference_notes"] = [
-                            {
-                                "pitch": int(n.pitch),
-                                "start_time": float(n.start_time),
-                                "end_time": float(n.end_time),
-                                "velocity": int(n.velocity),
-                                "duration": float(n.end_time - n.start_time),
-                                "match_type": "unaligned",  # Will be updated based on performance notes
-                            }
-                            for n in reference_notes
-                        ]
-                        # Mark reference notes as matched/missed based on performance notes
-                        perf_notes = analysis_results.get("notes") or []
-                        matched_ref_indices = set()
-                        for pn in perf_notes:
-                            ref_idx = pn.get("ref_note_index", -1)
-                            if ref_idx >= 0 and pn.get("match_type") == "matched":
-                                matched_ref_indices.add(ref_idx)
-                        
-                        for idx, ref_note in enumerate(analysis_results["reference_notes"]):
-                            if idx in matched_ref_indices:
-                                ref_note["match_type"] = "matched"
-                            else:
-                                ref_note["match_type"] = "missed"
-                        
-                        span["analysis_results"] = analysis_results
-                    except Exception as e:
-                        logger.warning(f"Could not load reference notes for ref_id {ref_id}: {e}")
+                # Try to get reference notes from database cache (fast!)
+                from .db_manager import get_reference_notes
+                cached_ref_notes = get_reference_notes(ref_id, DB_PATH)
+                
+                if cached_ref_notes:
+                    # Use cached notes
+                    reference_notes = cached_ref_notes
+                    logger.debug(f"Using cached reference notes for ref_id {ref_id}")
+                else:
+                    # Fall back to MIDI file parsing (for old data)
+                    logger.warning(f"No cached reference notes for ref_id {ref_id}, falling back to MIDI parsing")
+                    ref_data = get_reference_by_id(ref_id, DB_PATH)
+                    if ref_data and ref_data.get("filename"):
+                        try:
+                            from .load_midi import load_midi_notes
+                            midi_notes = load_midi_notes(ref_data["filename"])
+                            reference_notes = [
+                                {
+                                    "pitch": int(n.pitch),
+                                    "start_time": float(n.start_time),
+                                    "end_time": float(n.end_time),
+                                    "velocity": int(n.velocity),
+                                    "duration": float(n.end_time - n.start_time),
+                                }
+                                for n in midi_notes
+                            ]
+                        except Exception as e:
+                            logger.warning(f"Could not load reference MIDI for ref_id {ref_id}: {e}")
+                            reference_notes = []
+                    else:
+                        reference_notes = []
+                
+                # Serialize reference notes for visualization
+                analysis_results["reference_notes"] = [
+                    {
+                        "pitch": int(n.get("pitch", 0)),
+                        "start_time": float(n.get("start_time", 0.0)),
+                        "end_time": float(n.get("end_time", 0.0)),
+                        "velocity": int(n.get("velocity", 0)),
+                        "duration": float(n.get("end_time", 0.0) - n.get("start_time", 0.0)),
+                        "match_type": "unaligned",  # Will be updated based on performance notes
+                    }
+                    for n in reference_notes
+                ]
+                
+                # Mark reference notes as matched/missed based on performance notes
+                perf_notes = analysis_results.get("notes") or []
+                matched_ref_indices = set()
+                for pn in perf_notes:
+                    ref_idx = pn.get("ref_note_index", -1)
+                    if ref_idx >= 0 and pn.get("match_type") == "matched":
+                        matched_ref_indices.add(ref_idx)
+                
+                for idx, ref_note in enumerate(analysis_results["reference_notes"]):
+                    if idx in matched_ref_indices:
+                        ref_note["match_type"] = "matched"
+                    else:
+                        ref_note["match_type"] = "missed"
+                
+                span["analysis_results"] = analysis_results
         
         visualization = _build_visualization_response(span, viz_type)
         return visualization

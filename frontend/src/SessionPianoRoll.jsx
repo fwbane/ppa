@@ -7,8 +7,13 @@ import Plot from 'react-plotly.js'
  * Key interactions:
  * - Default: pan/zoom (drag, scroll, etc.)
  * - Shift+drag: horizontal range selection
+ * 
+ * PERFORMANCE OPTIMIZED:
+ * - Memoized to prevent unnecessary re-renders
+ * - Uses React.memo and useMemo extensively
+ * - Minimizes Plotly updates
  */
-const SessionPianoRoll = ({ sessionNotes = [], xRange, onXRangeChange, onRangeSelected }) => {
+const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange, onRangeSelected }) => {
   const [shiftPressed, setShiftPressed] = React.useState(false)
 
   // Track shift key state
@@ -54,13 +59,24 @@ const SessionPianoRoll = ({ sessionNotes = [], xRange, onXRangeChange, onRangeSe
     }
   }, [sessionNotes])
 
+  // Throttle relayout events to reduce updates
+  const handleRelayoutThrottled = React.useRef(null)
+  
   const handleRelayout = React.useCallback(
     (event) => {
-      if (event?.['xaxis.range[0]'] !== undefined) {
-        onXRangeChange?.([event['xaxis.range[0]'], event['xaxis.range[1]']])
-      } else if (event?.['xaxis.autorange']) {
-        onXRangeChange?.([sessionRange.xMin, sessionRange.xMax])
+      // Clear existing timeout
+      if (handleRelayoutThrottled.current) {
+        clearTimeout(handleRelayoutThrottled.current)
       }
+      
+      // Throttle to 16ms (60fps)
+      handleRelayoutThrottled.current = setTimeout(() => {
+        if (event?.['xaxis.range[0]'] !== undefined) {
+          onXRangeChange?.([event['xaxis.range[0]'], event['xaxis.range[1]']])
+        } else if (event?.['xaxis.autorange']) {
+          onXRangeChange?.([sessionRange.xMin, sessionRange.xMax])
+        }
+      }, 16)
     },
     [onXRangeChange, sessionRange],
   )
@@ -113,7 +129,13 @@ const SessionPianoRoll = ({ sessionNotes = [], xRange, onXRangeChange, onRangeSe
     const blackSet = new Set([1, 3, 6, 8, 10]) // C#, D#, F#, G#, A#
     const startPitch = Math.floor(range.yMin)
     const endPitch = Math.ceil(range.yMax)
-    for (let p = startPitch; p <= endPitch; p += 1) {
+    
+    // Limit number of shapes to prevent performance issues
+    const maxShapes = 50
+    const pitchCount = endPitch - startPitch + 1
+    const step = pitchCount > maxShapes ? Math.ceil(pitchCount / maxShapes) : 1
+    
+    for (let p = startPitch; p <= endPitch; p += step) {
       const isBlack = blackSet.has(((p % 12) + 12) % 12)
       shapes.push({
         type: 'rect',
@@ -122,7 +144,7 @@ const SessionPianoRoll = ({ sessionNotes = [], xRange, onXRangeChange, onRangeSe
         x0: range.xMin,
         x1: range.xMax,
         y0: p,
-        y1: p + 1,
+        y1: p + step,
         fillcolor: isBlack ? '#d4d4dd' : '#f8f4e6',
         line: { width: 0 },
         opacity: 0.35,
@@ -160,39 +182,50 @@ const SessionPianoRoll = ({ sessionNotes = [], xRange, onXRangeChange, onRangeSe
 
   const sessionTicks = React.useMemo(() => buildTicks(sessionRange), [buildTicks, sessionRange])
 
+  // Memoize layout to prevent unnecessary Plotly updates
+  const layout = React.useMemo(() => ({
+    autosize: true,
+    margin: { l: 60, r: 20, t: 30, b: 60 },
+    title: shiftPressed ? 'Session Piano Roll (Shift+Drag to Select)' : 'Session Piano Roll',
+    dragmode: shiftPressed ? 'select' : 'pan',
+    selectdirection: 'h',
+    xaxis: {
+      title: 'Time (s)',
+      range: xRange || [sessionRange.xMin, sessionRange.xMax],
+    },
+    yaxis: {
+      title: 'MIDI Pitch',
+      range: [sessionRange.yMin, sessionRange.yMax],
+      tickmode: 'array',
+      tickvals: sessionTicks.vals,
+      ticktext: sessionTicks.texts,
+    },
+    hovermode: 'closest',
+    paper_bgcolor: '#ffffff',
+    plot_bgcolor: '#ffffff',
+    shapes,
+  }), [shiftPressed, xRange, sessionRange, sessionTicks, shapes])
+
+  // Memoize config
+  const config = React.useMemo(() => ({ displaylogo: false, responsive: true }), [])
+
+  // Memoize style
+  const plotStyle = React.useMemo(() => ({ width: '100%', height: '100%' }), [])
+
   return (
     <Plot
       data={traces}
       onRelayout={handleRelayout}
       onSelected={handleSelected}
-      layout={{
-        autosize: true,
-        margin: { l: 60, r: 20, t: 30, b: 60 },
-        title: shiftPressed ? 'Session Piano Roll (Shift+Drag to Select)' : 'Session Piano Roll',
-        dragmode: shiftPressed ? 'select' : 'pan',
-        selectdirection: 'h',
-        xaxis: {
-          title: 'Time (s)',
-          range: xRange || [sessionRange.xMin, sessionRange.xMax],
-        },
-        yaxis: {
-          title: 'MIDI Pitch',
-          range: [sessionRange.yMin, sessionRange.yMax],
-          tickmode: 'array',
-          tickvals: sessionTicks.vals,
-          ticktext: sessionTicks.texts,
-        },
-        hovermode: 'closest',
-        paper_bgcolor: '#ffffff',
-        plot_bgcolor: '#ffffff',
-        shapes,
-      }}
-      config={{ displaylogo: false, responsive: true }}
-      style={{ width: '100%', height: '100%' }}
+      layout={layout}
+      config={config}
+      style={plotStyle}
       useResizeHandler
     />
   )
-}
+})
+
+SessionPianoRoll.displayName = 'SessionPianoRoll'
 
 export default SessionPianoRoll
 
