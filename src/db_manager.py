@@ -800,7 +800,15 @@ def _insert_span_and_notes(
         end_note_index = span.get("end_note_index")
         start_time = span.get("start_time", 0.0)
         end_time = span.get("end_time", 0.0)
-        ref_title = span.get("ref_title", "")
+        ref_title = _safe_str(span.get("ref_title"), "")
+        if not ref_title.strip() and reference_id:
+            cursor.execute(
+                f"SELECT title FROM {REF_TABLE} WHERE id = ?",
+                (reference_id,),
+            )
+            ref_row = cursor.fetchone()
+            if ref_row and ref_row[0]:
+                ref_title = _safe_str(ref_row[0], "")
         
         # Get DTW cost from analysis_results if present
         analysis_results = span.get("analysis_results") or {}
@@ -1144,6 +1152,11 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
     span_columns = [col[0] for col in cursor.description]
     span_rows = cursor.fetchall()
     
+    ref_title_map: Dict[int, str] = {}
+    cursor.execute(f"SELECT id, title FROM {REF_TABLE}")
+    for ref_id, title in cursor.fetchall():
+        ref_title_map[_safe_int(ref_id, 0)] = _safe_str(title, "")
+
     spans = []
     for span_row in span_rows:
         row_dict = dict(zip(span_columns, span_row))
@@ -1221,14 +1234,18 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
             except (json.JSONDecodeError, TypeError):
                 detailed_stats = {}
 
+        ref_id = _safe_int(row_dict.get("reference_id"), 0)
+        raw_ref_title = _safe_str(row_dict.get("ref_title"), "")
+        resolved_ref_title = raw_ref_title if raw_ref_title.strip() else _safe_str(ref_title_map.get(ref_id), "")
+
         # Build span dictionary with analysis_results structure for API compatibility
         span_obj = AlignmentResult(
             cost=dtw_cost_val,
             path=[], # Path is not stored in DB currently
             perf_start=_safe_int(row_dict.get("start_note_index")),
             perf_end=_safe_int(row_dict.get("end_note_index")),
-            ref_id=_safe_int(row_dict.get("reference_id"), 0),
-            ref_title=_safe_str(row_dict.get("ref_title"), ""),
+            ref_id=ref_id,
+            ref_title=resolved_ref_title,
             span_id=_safe_str(row_dict.get("span_uuid"), ""),
             num_right_notes=_safe_int(row_dict.get("num_right_notes"), 0),
             percent_right_notes=_safe_float(row_dict.get("percent_right_notes"), 0.0),

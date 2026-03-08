@@ -316,7 +316,6 @@ async def add_session_span_endpoint(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Session {session_id} not found",
             )
-
         ref_id = request.ref_id
         start_time = request.start_time
         end_time = request.end_time
@@ -506,6 +505,10 @@ async def update_session_spans_endpoint(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Session {session_id} not found",
             )
+        reference_title_map = {
+            ref.get("id"): (ref.get("title") or "").strip()
+            for ref in get_all_references(DB_PATH)
+        }
 
         # Update spans with new start_time and end_time values
         # Preserve all other span data (ref_id, ref_title, analysis_results, span_id, etc.)
@@ -682,6 +685,10 @@ async def update_session_spans_endpoint(
                 
                 # Ensure span_id is preserved
                 ensure_span_id(updated_span_data)
+                if not (updated_span_data.get("ref_title") or "").strip():
+                    fallback_ref_title = reference_title_map.get(updated_span_data.get("ref_id"))
+                    if fallback_ref_title:
+                        updated_span_data["ref_title"] = fallback_ref_title
                 updated_spans.append(updated_span_data)
             else:
                 logger.info(f"No matching span found, trying to find by ref_id and time range")
@@ -707,6 +714,11 @@ async def update_session_spans_endpoint(
                     updated_span_data["end_time"] = new_end_time if new_end_time is not None else matching_span_by_time.get("end_time", 0.0)
                     logger.info(f"Updated span data: {updated_span_data}")
                     # Ensure span_id is preserved
+                    ensure_span_id(updated_span_data)
+                    if not (updated_span_data.get("ref_title") or "").strip():
+                        fallback_ref_title = reference_title_map.get(updated_span_data.get("ref_id"))
+                        if fallback_ref_title:
+                            updated_span_data["ref_title"] = fallback_ref_title
                     updated_spans.append(updated_span_data)
                 else:
                     # If still no match, this is an error - span should have been created first

@@ -320,7 +320,7 @@ const PerformanceDetailPage = () => {
     [notes],
   )
 
-  const performanceTitle = performanceData?.ref_title || `Reference ${performanceData?.ref_id}`
+  const performanceTitle = performanceData?.ref_title?.trim() || `Reference ${performanceData?.ref_id}`
   const sessionFilename = sessionData?.filename || 'Unknown'
   const timingOffsets = React.useMemo(
     () => matchedNotes.map((s) => s.signed_timing_error),

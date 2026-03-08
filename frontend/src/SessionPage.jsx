@@ -150,9 +150,11 @@ const SessionPage = () => {
         if (data.spans && Array.isArray(data.spans)) {
           const transformedSegments = data.spans.map((span, index) => {
             const results = span.analysis_results || {}
+            const resolvedRefTitle = span.ref_title?.trim() || `Reference ${span.ref_id}`
             return {
               id: `existing-${index}`,
-              title: span.ref_title || `Reference ${span.ref_id}`,
+              title: resolvedRefTitle,
+              ref_title: resolvedRefTitle,
               startTime: parseFloat((span.start_time || 0.0).toFixed(2)),
               endTime: parseFloat((span.end_time || 0.0).toFixed(2)),
               ref_id: span.ref_id,
@@ -268,9 +270,11 @@ const SessionPage = () => {
     const selectedRef = references.find((r) => r.id === parseInt(newSpan.ref_id))
     const newId = `new-${Date.now()}`
 
+    const resolvedRefTitle = selectedRef?.title?.trim() || `Reference ${newSpan.ref_id}`
     const newSegment = {
       id: newId,
-      title: selectedRef?.title || `Reference ${newSpan.ref_id}`,
+      title: resolvedRefTitle,
+      ref_title: resolvedRefTitle,
       startTime: parseFloat(newSpan.startTime),
       endTime: parseFloat(newSpan.endTime),
       ref_id: parseInt(newSpan.ref_id),
@@ -577,6 +581,7 @@ const SessionPage = () => {
             editedTimesMap.set(seg.span_id, {
               startTime: seg.startTime,
               endTime: seg.endTime,
+              refTitle: seg.ref_title || seg.title || '',
             })
           }
         }
@@ -607,6 +612,7 @@ const SessionPage = () => {
             return {
               span_id: serverSpan.span_id,
               ref_id: serverSpan.ref_id,
+              ref_title: editedTimes?.refTitle || serverSpan.ref_title || '',
               start_note_index: serverSpan.start_note_index,
               // Use user's edited times if available, otherwise use server times
               start_time: editedTimes ? editedTimes.startTime : serverSpan.start_time,
