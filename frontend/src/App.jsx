@@ -9,7 +9,6 @@ import {
 } from '@mui/material'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
 import HomePage from './HomePage.jsx'
-import DetailedAnalysisView from './DetailedAnalysisView.jsx'
 import ReferenceDetailsView from './ReferenceDetailsView.jsx'
 import ReferenceLibraryPage from './ReferenceLibraryPage.jsx'
 import SessionPage from './SessionPage.jsx'
@@ -88,10 +87,6 @@ function App() {
           <Route
             path="/sessions/:sessionId/performances/:performanceId"
             element={<PerformanceDetailPage />}
-          />
-          <Route
-            path="/analysis/:sessionId"
-            element={<DetailedAnalysisView />}
           />
           <Route
             path="/reference/:referenceId"
