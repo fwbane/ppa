@@ -1,5 +1,6 @@
 import * as React from 'react'
 import Plot from 'react-plotly.js'
+import { buildPitchGuideShapes } from './pianoRollGuides.js'
 
 /**
  * Dumb renderer: consumes backend-provided colors/text without computing logic.
@@ -13,7 +14,6 @@ import Plot from 'react-plotly.js'
  * @param {Object} props
  * @param {Array} props.referenceNotes - Array of reference notes
  * @param {Array} props.performanceNotes - Array of performance notes
- * @param {number|null} props.currentTime - Current playback time
  * @param {string} props.vizType - Visualization type (timing, pitch, dynamics, etc.)
  * @param {string} props.mode - Display mode: 'dual' (default) shows both subplots, 'single' shows only reference
  * @param {Array|null} props.xRange - External control of x-axis range [min, max] (optional)
@@ -35,7 +35,6 @@ const COLOR_MAP = {
 const PianoRollPlot = React.memo(({ 
   referenceNotes = [], 
   performanceNotes = [], 
-  currentTime = null, 
   vizType = 'timing', 
   mode = 'dual',
   xRange = null,
@@ -43,6 +42,8 @@ const PianoRollPlot = React.memo(({
 }) => {
   const [refXRange, setRefXRange] = React.useState(null)
   const [perfXRange, setPerfXRange] = React.useState(null)
+  const [refYRange, setRefYRange] = React.useState(null)
+  const [sharedYRange, setSharedYRange] = React.useState(null)
 
   const midiToNoteName = React.useCallback((midi) => {
     if (typeof midi !== 'number' || Number.isNaN(midi)) return ''
@@ -87,7 +88,17 @@ const PianoRollPlot = React.memo(({
     if (perfXRange === null) {
       setPerfXRange([perfRange.xMin, perfRange.xMax])
     }
-  }, [refRange.xMin, refRange.xMax, perfRange.xMin, perfRange.xMax, refXRange, perfXRange, xRange])
+    if (mode === 'single') {
+      if (refYRange === null) {
+        setRefYRange([refRange.yMin, refRange.yMax])
+      }
+    } else if (sharedYRange === null) {
+      setSharedYRange([
+        Math.min(refRange.yMin, perfRange.yMin),
+        Math.max(refRange.yMax, perfRange.yMax),
+      ])
+    }
+  }, [refRange.xMin, refRange.xMax, perfRange.xMin, perfRange.xMax, refRange.yMin, refRange.yMax, perfRange.yMin, perfRange.yMax, refXRange, perfXRange, refYRange, sharedYRange, xRange, mode])
 
   const calculateRefRangeFromPerf = React.useCallback((pMin, pMax) => {
     const visiblePerfNotes = performanceNotes.filter((n) =>
@@ -140,7 +151,14 @@ const PianoRollPlot = React.memo(({
     
     // Throttle to 16ms (60fps)
     handleRelayoutThrottled.current = setTimeout(() => {
-      if (event['xaxis.range[0]'] !== undefined) {
+      const hasX1Range = event['xaxis.range[0]'] !== undefined
+      const hasX2Range = event['xaxis2.range[0]'] !== undefined
+      const hasY1Range = event['yaxis.range[0]'] !== undefined
+      const hasY2Range = event['yaxis2.range[0]'] !== undefined
+      const hasXAutorange = Boolean(event['xaxis.autorange'] || event['xaxis2.autorange'])
+      const hasYAutorange = Boolean(event['yaxis.autorange'] || event['yaxis2.autorange'])
+
+      if (hasX1Range) {
         const newRange = [event['xaxis.range[0]'], event['xaxis.range[1]']]
         setRefXRange(newRange)
         onXRangeChange?.(newRange)
@@ -149,20 +167,49 @@ const PianoRollPlot = React.memo(({
         if (newPerfRange) {
           setPerfXRange(newPerfRange)
         }
-      } else if (event['xaxis2.range[0]'] !== undefined) {
+      }
+
+      if (hasX2Range) {
         setPerfXRange([event['xaxis2.range[0]'], event['xaxis2.range[1]']])
         const newRefRange = calculateRefRangeFromPerf(event['xaxis2.range[0]'], event['xaxis2.range[1]'])
         if (newRefRange) {
           setRefXRange(newRefRange)
           onXRangeChange?.(newRefRange)
         }
-      } else if (event['xaxis.autorange'] || event['xaxis2.autorange']) {
+      }
+
+      if (hasY1Range) {
+        if (mode === 'single') {
+          setRefYRange([event['yaxis.range[0]'], event['yaxis.range[1]']])
+        } else {
+          setSharedYRange([event['yaxis.range[0]'], event['yaxis.range[1]']])
+        }
+      }
+
+      if (hasY2Range) {
+        if (mode !== 'single') {
+          setSharedYRange([event['yaxis2.range[0]'], event['yaxis2.range[1]']])
+        }
+      }
+
+      if (hasXAutorange) {
         setRefXRange([refRange.xMin, refRange.xMax])
         setPerfXRange([perfRange.xMin, perfRange.xMax])
         onXRangeChange?.([refRange.xMin, refRange.xMax])
       }
+
+      if (hasYAutorange) {
+        if (mode === 'single') {
+          setRefYRange([refRange.yMin, refRange.yMax])
+        } else {
+          setSharedYRange([
+            Math.min(refRange.yMin, perfRange.yMin),
+            Math.max(refRange.yMax, perfRange.yMax),
+          ])
+        }
+      }
     }, 16)
-  }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange, onXRangeChange])
+  }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange, onXRangeChange, mode])
 
   const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
     if (!notes || notes.length === 0) {
@@ -195,36 +242,6 @@ const PianoRollPlot = React.memo(({
     }
   }, [])
 
-  const buildKeyShapes = React.useCallback((range, xref, yref) => {
-    const shapes = []
-    const blackSet = new Set([1, 3, 6, 8, 10]) // C#, D#, F#, G#, A#
-    const startPitch = Math.floor(range.yMin)
-    const endPitch = Math.ceil(range.yMax)
-    
-    // Limit number of shapes to prevent performance issues
-    const maxShapes = 40
-    const pitchCount = endPitch - startPitch + 1
-    const step = pitchCount > maxShapes ? Math.ceil(pitchCount / maxShapes) : 1
-    
-    for (let p = startPitch; p <= endPitch; p += step) {
-      const isBlack = blackSet.has(((p % 12) + 12) % 12)
-      shapes.push({
-        type: 'rect',
-        xref,
-        yref,
-        x0: range.xMin,
-        x1: range.xMax,
-        y0: p,
-        y1: p + step,
-        fillcolor: isBlack ? '#d4d4dd' : '#f8f4e6',
-        line: { width: 0 },
-        opacity: 0.35,
-        layer: 'below',
-      })
-    }
-    return shapes
-  }, [])
-
   const traces = React.useMemo(() => {
     const refTrace = traceFromNotes(referenceNotes, 'Reference', 'x', 'y')
     if (mode === 'single') {
@@ -234,56 +251,28 @@ const PianoRollPlot = React.memo(({
     return [refTrace, perfTrace].filter(Boolean)
   }, [performanceNotes, referenceNotes, traceFromNotes, mode])
 
-  const shapes = React.useMemo(() => {
-    const keyBackgrounds = mode === 'single'
-      ? buildKeyShapes(refRange, 'x', 'y')
+  const visibleRefRange = React.useMemo(() => ({
+    xMin: refXRange?.[0] ?? refRange.xMin,
+    xMax: refXRange?.[1] ?? refRange.xMax,
+    yMin: mode === 'single' ? (refYRange?.[0] ?? refRange.yMin) : (sharedYRange?.[0] ?? Math.min(refRange.yMin, perfRange.yMin)),
+    yMax: mode === 'single' ? (refYRange?.[1] ?? refRange.yMax) : (sharedYRange?.[1] ?? Math.max(refRange.yMax, perfRange.yMax)),
+  }), [refRange, perfRange, refXRange, refYRange, sharedYRange, mode])
+
+  const visiblePerfRange = React.useMemo(() => ({
+    xMin: perfXRange?.[0] ?? perfRange.xMin,
+    xMax: perfXRange?.[1] ?? perfRange.xMax,
+    yMin: mode === 'single' ? (refYRange?.[0] ?? perfRange.yMin) : (sharedYRange?.[0] ?? Math.min(refRange.yMin, perfRange.yMin)),
+    yMax: mode === 'single' ? (refYRange?.[1] ?? perfRange.yMax) : (sharedYRange?.[1] ?? Math.max(refRange.yMax, perfRange.yMax)),
+  }), [perfRange, refRange, perfXRange, refYRange, sharedYRange, mode])
+
+  const shapes = React.useMemo(() => (
+    mode === 'single'
+      ? buildPitchGuideShapes({ range: visibleRefRange, xref: 'x', yref: 'y' })
       : [
-          ...buildKeyShapes(refRange, 'x', 'y'),
-          ...buildKeyShapes(perfRange, 'x2', 'y2'),
+          ...buildPitchGuideShapes({ range: visibleRefRange, xref: 'x', yref: 'y' }),
+          ...buildPitchGuideShapes({ range: visiblePerfRange, xref: 'x2', yref: 'y2' }),
         ]
-    
-    if (!Number.isFinite(currentTime)) {
-      return keyBackgrounds
-    }
-    
-    const currentTimeShapes = mode === 'single'
-      ? [
-          {
-            type: 'line',
-            x0: currentTime,
-            x1: currentTime,
-            y0: refRange.yMin,
-            y1: refRange.yMax,
-            xref: 'x',
-            yref: 'y',
-            line: { color: '#ff4136', width: 2, dash: 'dash' },
-          },
-        ]
-      : [
-          {
-            type: 'line',
-            x0: currentTime,
-            x1: currentTime,
-            y0: refRange.yMin,
-            y1: refRange.yMax,
-            xref: 'x',
-            yref: 'y',
-            line: { color: '#ff4136', width: 2, dash: 'dash' },
-          },
-          {
-            type: 'line',
-            x0: currentTime,
-            x1: currentTime,
-            y0: perfRange.yMin,
-            y1: perfRange.yMax,
-            xref: 'x2',
-            yref: 'y2',
-            line: { color: '#ff4136', width: 2, dash: 'dash' },
-          },
-        ]
-    
-    return [...keyBackgrounds, ...currentTimeShapes]
-  }, [buildKeyShapes, currentTime, perfRange, refRange, mode])
+  ), [visibleRefRange, visiblePerfRange, mode])
 
   const buildTicks = React.useCallback((range) => {
     const start = Math.max(0, Math.floor(range.yMin))
@@ -301,8 +290,8 @@ const PianoRollPlot = React.memo(({
     return { vals, texts }
   }, [midiToNoteName])
 
-  const refTicks = React.useMemo(() => buildTicks(refRange), [buildTicks, refRange])
-  const perfTicks = React.useMemo(() => buildTicks(perfRange), [buildTicks, perfRange])
+  const refTicks = React.useMemo(() => buildTicks(visibleRefRange), [buildTicks, visibleRefRange])
+  const perfTicks = React.useMemo(() => buildTicks(visiblePerfRange), [buildTicks, visiblePerfRange])
 
   const legendTraces = React.useMemo(() => {
     const base = [
@@ -366,7 +355,7 @@ const PianoRollPlot = React.memo(({
         xaxis: { title: 'Time (s)', range: refXRange || [refRange.xMin, refRange.xMax] },
         yaxis: {
           title: 'Note',
-          range: [refRange.yMin, refRange.yMax],
+          range: visibleRefRange.yMin <= visibleRefRange.yMax ? [visibleRefRange.yMin, visibleRefRange.yMax] : [refRange.yMin, refRange.yMax],
           tickmode: 'array',
           tickvals: refTicks.vals,
           ticktext: refTicks.texts,
@@ -388,7 +377,7 @@ const PianoRollPlot = React.memo(({
       xaxis: { title: 'Time (s)', range: refXRange || [refRange.xMin, refRange.xMax] },
       yaxis: {
         title: 'Note',
-        range: [refRange.yMin, refRange.yMax],
+        range: [visibleRefRange.yMin, visibleRefRange.yMax],
         tickmode: 'array',
         tickvals: refTicks.vals,
         ticktext: refTicks.texts,
@@ -396,7 +385,7 @@ const PianoRollPlot = React.memo(({
       xaxis2: { title: 'Time (s)', range: perfXRange || [perfRange.xMin, perfRange.xMax] },
       yaxis2: {
         title: 'Note',
-        range: [perfRange.yMin, perfRange.yMax],
+        range: [visiblePerfRange.yMin, visiblePerfRange.yMax],
         tickmode: 'array',
         tickvals: perfTicks.vals,
         ticktext: perfTicks.texts,
@@ -427,7 +416,7 @@ const PianoRollPlot = React.memo(({
       plot_bgcolor: '#ffffff',
       shapes,
     }
-  }, [mode, refXRange, refRange, refTicks, perfXRange, perfRange, perfTicks, shapes])
+  }, [mode, refXRange, refRange, refTicks, perfXRange, perfRange, perfTicks, shapes, visibleRefRange, visiblePerfRange])
 
   // Memoize config
   const config = React.useMemo(() => ({ displaylogo: false, responsive: true }), [])

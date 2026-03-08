@@ -28,6 +28,7 @@ from .db_manager import (
     get_reference_by_id,
     get_all_sessions,
     get_session_by_id,
+    get_session_span_by_index,
     get_session_by_filename,
     get_note_statistics,
     get_reference_statistics,
@@ -876,21 +877,19 @@ async def get_performance_visualization(
         viz_type: Visualization type (timing, dynamics, pitch).
     """
     try:
-        session = get_session_by_id(session_id, DB_PATH)
-        if not session:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Session {session_id} not found",
-            )
-
-        spans = session.get("spans") or []
-        if performance_id < 0 or performance_id >= len(spans):
+        span = get_session_span_by_index(session_id, performance_id, DB_PATH)
+        if not span:
+            # Distinguish missing session from out-of-range performance index.
+            session = get_session_by_id(session_id, DB_PATH)
+            if not session:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Session {session_id} not found",
+                )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Performance {performance_id} not found for session {session_id}",
             )
-
-        span = spans[performance_id]
         
         # Load reference notes dynamically if not present
         # Now uses database cache for fast access!

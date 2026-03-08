@@ -190,6 +190,7 @@ const PerformanceDetailPage = () => {
   const [vizError, setVizError] = React.useState(null)
   const [currentTime, setCurrentTime] = React.useState(0)
   const [audioUrl, setAudioUrl] = React.useState(null)
+  const [plotXRange, setPlotXRange] = React.useState(null)
 
   // Link analysisMode to vizType
   const analysisMode = vizType
@@ -275,6 +276,41 @@ const PerformanceDetailPage = () => {
   const handleTimeUpdate = React.useCallback((time) => {
     setCurrentTime(time)
   }, [])
+
+  React.useEffect(() => {
+    setPlotXRange(null)
+  }, [sessionId, performanceId, vizType])
+
+  const defaultPlotXRange = React.useMemo(() => {
+    const allNotes = [
+      ...(vizData?.reference_notes || []),
+      ...(vizData?.performance_notes || []),
+    ]
+    if (allNotes.length === 0) return null
+
+    const starts = allNotes.map((n) => Number(n.start_time ?? 0))
+    const ends = allNotes.map((n) => Number(n.end_time ?? n.start_time ?? 0))
+    const minStart = Math.min(...starts)
+    const maxEnd = Math.max(...ends)
+    const span = Math.max(maxEnd - minStart, 0.01)
+    const margin = Math.max(span * 0.05, 0.25)
+    return [minStart - margin, maxEnd + margin]
+  }, [vizData])
+
+  React.useEffect(() => {
+    if (!plotXRange && defaultPlotXRange) {
+      setPlotXRange(defaultPlotXRange)
+    }
+  }, [plotXRange, defaultPlotXRange])
+
+  const cursorLeftPercent = React.useMemo(() => {
+    if (!plotXRange || !Number.isFinite(currentTime)) return null
+    const [xMin, xMax] = plotXRange
+    const span = xMax - xMin
+    if (!Number.isFinite(span) || span <= 0) return null
+    if (currentTime < xMin || currentTime > xMax) return null
+    return ((currentTime - xMin) / span) * 100
+  }, [currentTime, plotXRange])
 
   // Derived analysis data (must run every render to keep Hook order stable)
   const analysisResults = performanceData?.analysis_results || {}
@@ -553,8 +589,8 @@ const PerformanceDetailPage = () => {
               key={`pianoroll-${sessionId}-${performanceId}`}
               referenceNotes={vizData.reference_notes || []}
               performanceNotes={vizData.performance_notes || []}
-              currentTime={currentTime}
               vizType={vizType}
+              onXRangeChange={setPlotXRange}
             />
           ) : (
             !vizLoading && (
@@ -562,6 +598,21 @@ const PerformanceDetailPage = () => {
                 No visualization available yet.
               </Typography>
             )
+          )}
+          {cursorLeftPercent !== null && (
+            <Box
+              sx={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: `${cursorLeftPercent}%`,
+                width: '2px',
+                bgcolor: '#ff4136',
+                opacity: 0.85,
+                pointerEvents: 'none',
+                zIndex: 5,
+              }}
+            />
           )}
         </Box>
       </Paper>

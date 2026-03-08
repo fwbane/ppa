@@ -1,5 +1,6 @@
 import * as React from 'react'
 import Plot from 'react-plotly.js'
+import { buildPitchGuideShapes } from './pianoRollGuides.js'
 
 /**
  * SessionPianoRoll: Full-session performance piano roll with WebGL rendering.
@@ -15,6 +16,7 @@ import Plot from 'react-plotly.js'
  */
 const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange, onRangeSelected }) => {
   const [shiftPressed, setShiftPressed] = React.useState(false)
+  const [yRange, setYRange] = React.useState(null)
 
   // Track shift key state
   React.useEffect(() => {
@@ -73,8 +75,12 @@ const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange
       handleRelayoutThrottled.current = setTimeout(() => {
         if (event?.['xaxis.range[0]'] !== undefined) {
           onXRangeChange?.([event['xaxis.range[0]'], event['xaxis.range[1]']])
+        } else if (event?.['yaxis.range[0]'] !== undefined) {
+          setYRange([event['yaxis.range[0]'], event['yaxis.range[1]']])
         } else if (event?.['xaxis.autorange']) {
           onXRangeChange?.([sessionRange.xMin, sessionRange.xMax])
+        } else if (event?.['yaxis.autorange']) {
+          setYRange([sessionRange.yMin, sessionRange.yMax])
         }
       }, 16)
     },
@@ -124,36 +130,6 @@ const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange
     }
   }, [])
 
-  const buildKeyShapes = React.useCallback((range) => {
-    const shapes = []
-    const blackSet = new Set([1, 3, 6, 8, 10]) // C#, D#, F#, G#, A#
-    const startPitch = Math.floor(range.yMin)
-    const endPitch = Math.ceil(range.yMax)
-    
-    // Limit number of shapes to prevent performance issues
-    const maxShapes = 50
-    const pitchCount = endPitch - startPitch + 1
-    const step = pitchCount > maxShapes ? Math.ceil(pitchCount / maxShapes) : 1
-    
-    for (let p = startPitch; p <= endPitch; p += step) {
-      const isBlack = blackSet.has(((p % 12) + 12) % 12)
-      shapes.push({
-        type: 'rect',
-        xref: 'x',
-        yref: 'y',
-        x0: range.xMin,
-        x1: range.xMax,
-        y0: p,
-        y1: p + step,
-        fillcolor: isBlack ? '#d4d4dd' : '#f8f4e6',
-        line: { width: 0 },
-        opacity: 0.35,
-        layer: 'below',
-      })
-    }
-    return shapes
-  }, [])
-
   const buildTicks = React.useCallback(
     (range) => {
       const start = Math.max(0, Math.floor(range.yMin))
@@ -178,9 +154,19 @@ const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange
     return [sessionTrace].filter(Boolean)
   }, [sessionNotes, traceFromSessionNotes])
 
-  const shapes = React.useMemo(() => buildKeyShapes(sessionRange), [buildKeyShapes, sessionRange])
+  const visibleRange = React.useMemo(() => ({
+    xMin: xRange?.[0] ?? sessionRange.xMin,
+    xMax: xRange?.[1] ?? sessionRange.xMax,
+    yMin: yRange?.[0] ?? sessionRange.yMin,
+    yMax: yRange?.[1] ?? sessionRange.yMax,
+  }), [xRange, yRange, sessionRange])
 
-  const sessionTicks = React.useMemo(() => buildTicks(sessionRange), [buildTicks, sessionRange])
+  const shapes = React.useMemo(
+    () => buildPitchGuideShapes({ range: visibleRange, xref: 'x', yref: 'y' }),
+    [visibleRange],
+  )
+
+  const sessionTicks = React.useMemo(() => buildTicks(visibleRange), [buildTicks, visibleRange])
 
   // Memoize layout to prevent unnecessary Plotly updates
   const layout = React.useMemo(() => ({
@@ -195,7 +181,7 @@ const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange
     },
     yaxis: {
       title: 'MIDI Pitch',
-      range: [sessionRange.yMin, sessionRange.yMax],
+      range: yRange || [sessionRange.yMin, sessionRange.yMax],
       tickmode: 'array',
       tickvals: sessionTicks.vals,
       ticktext: sessionTicks.texts,
@@ -204,7 +190,7 @@ const SessionPianoRoll = React.memo(({ sessionNotes = [], xRange, onXRangeChange
     paper_bgcolor: '#ffffff',
     plot_bgcolor: '#ffffff',
     shapes,
-  }), [shiftPressed, xRange, sessionRange, sessionTicks, shapes])
+  }), [shiftPressed, xRange, yRange, sessionRange, sessionTicks, shapes])
 
   // Memoize config
   const config = React.useMemo(() => ({ displaylogo: false, responsive: true }), [])

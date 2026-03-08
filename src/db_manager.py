@@ -1347,6 +1347,169 @@ def get_session_by_id(
             conn.close()
 
 
+def get_session_span_by_index(
+    session_id: int,
+    span_index: int,
+    db_path: str = DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    """
+    Retrieve a single span by its 0-based index within a session.
+
+    This avoids reconstructing all spans/notes when only one performance
+    visualization payload is needed.
+    """
+    if span_index < 0:
+        return None
+
+    conn = None
+    try:
+        conn = sqlite3.connect(db_path)
+        cursor = conn.cursor()
+
+        # Verify session exists first
+        cursor.execute(
+            f"SELECT id FROM {SESSION_TABLE} WHERE id = ?",
+            (session_id,),
+        )
+        if not cursor.fetchone():
+            return None
+
+        # Fetch only the requested span in session order
+        cursor.execute(
+            f"""
+            SELECT id, reference_id, span_uuid, start_note_index, end_note_index,
+                   start_time, end_time, dtw_cost, ref_title,
+                   num_right_notes, percent_right_notes, num_wrong_notes, num_extra_notes,
+                   num_missed_notes, notes_per_second, avg_absolute_duration_error,
+                   avg_absolute_tempo_evenness, avg_absolute_dynamic_jerkiness, togetherness_score, average_onset_error,
+                   num_notes, normalized_dtw_cost, detailed_stats
+            FROM {SPANS_TABLE}
+            WHERE session_id = ?
+            ORDER BY start_time
+            LIMIT 1 OFFSET ?
+            """,
+            (session_id, span_index),
+        )
+        span_row = cursor.fetchone()
+        if not span_row:
+            return None
+
+        span_columns = [col[0] for col in cursor.description]
+        row_dict = dict(zip(span_columns, span_row))
+        span_id_db = row_dict["id"]
+
+        cursor.execute(
+            f"""
+            SELECT ref_note_index, pitch, start_time, end_time, duration, velocity,
+                   cluster_id, match_type, error_category, signed_timing_error, pitch_mismatch_error,
+                   duration_error, tempo_evenness, dynamic_jerkiness, timing_error_category,
+                   pitch_error_category, duration_error_category, dynamic_jerkiness_category,
+                   tempo_evenness_category, error_cost, mapped_start_time, previous_time_offset,
+                   next_time_offset
+            FROM {NOTES_TABLE}
+            WHERE span_id = ?
+            ORDER BY start_time
+            """,
+            (span_id_db,),
+        )
+
+        note_columns = [col[0] for col in cursor.description]
+        note_rows = cursor.fetchall()
+        notes: List[Dict[str, Any]] = []
+        for note_row in note_rows:
+            nr = dict(zip(note_columns, note_row))
+            notes.append(
+                {
+                    "ref_note_index": _safe_int(nr.get("ref_note_index"), -1),
+                    "pitch": _safe_int(nr.get("pitch"), 0),
+                    "start_time": _safe_float(nr.get("start_time"), 0.0),
+                    "end_time": _safe_float(nr.get("end_time"), 0.0),
+                    "duration": _safe_float(nr.get("duration"), 0.0),
+                    "velocity": _safe_int(nr.get("velocity"), 0),
+                    "cluster_id": _safe_int(nr.get("cluster_id"), -1),
+                    "match_type": _safe_str(nr.get("match_type"), "unaligned"),
+                    "error_category": _safe_str(nr.get("error_category"), "0"),
+                    "signed_timing_error": _safe_float(nr.get("signed_timing_error"), 0.0),
+                    "pitch_mismatch_error": _safe_int(nr.get("pitch_mismatch_error"), 0),
+                    "duration_error": _safe_float(nr.get("duration_error"), 0.0),
+                    "tempo_evenness": _safe_float(nr.get("tempo_evenness"), 0.0),
+                    "dynamic_jerkiness": _safe_float(nr.get("dynamic_jerkiness"), 0.0),
+                    "timing_error_category": _safe_str(nr.get("timing_error_category"), "0"),
+                    "pitch_error_category": _safe_str(nr.get("pitch_error_category"), "0"),
+                    "duration_error_category": _safe_str(nr.get("duration_error_category"), "0"),
+                    "dynamic_jerkiness_category": _safe_str(nr.get("dynamic_jerkiness_category"), "0"),
+                    "tempo_evenness_category": _safe_str(nr.get("tempo_evenness_category"), "0"),
+                    "error_cost": _safe_float(nr.get("error_cost"), 0.0),
+                    "mapped_start_time": _safe_float(nr.get("mapped_start_time"), 0.0),
+                    "previous_time_offset": _safe_float(nr.get("previous_time_offset"), 0.0),
+                    "next_time_offset": _safe_float(nr.get("next_time_offset"), 0.0),
+                }
+            )
+
+        matched_count = sum(1 for n in notes if n.get("match_type") == "matched")
+        missed_count = sum(1 for n in notes if n.get("match_type") == "missed")
+        additional_count = sum(1 for n in notes if n.get("match_type") == "additional")
+
+        num_notes_val = _safe_int(row_dict.get("num_notes"), 0)
+        dtw_cost_val = _safe_float(row_dict.get("dtw_cost"), 0.0)
+        if num_notes_val == 0 and notes:
+            num_notes_val = len(notes)
+
+        normalized_dtw_cost_val = _safe_float(row_dict.get("normalized_dtw_cost"), 0.0)
+        if normalized_dtw_cost_val == 0.0 and num_notes_val > 0:
+            normalized_dtw_cost_val = dtw_cost_val / num_notes_val
+
+        detailed_stats = {}
+        if row_dict.get("detailed_stats"):
+            try:
+                detailed_stats = json.loads(row_dict["detailed_stats"])
+            except (json.JSONDecodeError, TypeError):
+                detailed_stats = {}
+
+        return {
+            "span_id": _safe_str(row_dict.get("span_uuid"), ""),
+            "ref_id": _safe_int(row_dict.get("reference_id"), 0),
+            "ref_title": _safe_str(row_dict.get("ref_title"), ""),
+            "start_note_index": _safe_int(row_dict.get("start_note_index")),
+            "end_note_index": _safe_int(row_dict.get("end_note_index")),
+            "start_time": _safe_float(row_dict.get("start_time"), 0.0),
+            "end_time": _safe_float(row_dict.get("end_time"), 0.0),
+            "analysis_results": {
+                "dtw_cost": dtw_cost_val,
+                "avg_tempo_ratio": 1.0,
+                "matched_count": matched_count,
+                "missed_count": missed_count,
+                "additional_count": additional_count,
+                "num_right_notes": _safe_int(row_dict.get("num_right_notes"), 0),
+                "percent_right_notes": _safe_float(row_dict.get("percent_right_notes"), 0.0),
+                "num_wrong_notes": _safe_int(row_dict.get("num_wrong_notes"), 0),
+                "num_extra_notes": _safe_int(row_dict.get("num_extra_notes"), 0),
+                "num_missed_notes": _safe_int(row_dict.get("num_missed_notes"), 0),
+                "notes_per_second": _safe_float(row_dict.get("notes_per_second"), 0.0),
+                "avg_absolute_duration_error": _safe_float(row_dict.get("avg_absolute_duration_error"), 0.0),
+                "avg_absolute_tempo_evenness": _safe_float(row_dict.get("avg_absolute_tempo_evenness"), 0.0),
+                "avg_absolute_dynamic_jerkiness": _safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
+                "togetherness_score": _safe_float(row_dict.get("togetherness_score"), 0.0),
+                "average_onset_error": _safe_float(row_dict.get("average_onset_error"), 0.0),
+                "num_notes": num_notes_val,
+                "normalized_dtw_cost": normalized_dtw_cost_val,
+                "timing_stats": detailed_stats.get("timing_stats", {}),
+                "dynamics_stats": detailed_stats.get("dynamics_stats", {}),
+                "evenness_stats": detailed_stats.get("evenness_stats", {}),
+                "velocity_stats": detailed_stats.get("velocity_stats", {}),
+                "duration_stats": detailed_stats.get("duration_stats", {}),
+                "notes": notes,
+                "reference_notes": [],
+            },
+        }
+    except sqlite3.Error as e:
+        logger.error("Error retrieving session span by index: %s", e)
+        return None
+    finally:
+        if conn:
+            conn.close()
+
+
 def update_session_spans(
     session_id: int,
     spans_analysis: List[Dict[str, Any]],
