@@ -11,6 +11,7 @@ Provides REST API endpoints for:
 import os
 import shutil
 import tempfile
+import traceback
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -53,6 +54,7 @@ from .visualization import (
     VisualizationResponse, 
 )
 from .dtw import get_refined_threshold
+from .version import __version__
 
 logger = get_logger(__name__)
 
@@ -134,7 +136,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Piano Practice Analyzer API",
     description="API for analyzing piano practice sessions",
-    version="1.0.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
@@ -156,7 +158,7 @@ app.add_middleware(
 @app.get("/")
 async def root():
     """Root endpoint."""
-    return {"message": "Piano Practice Analyzer API", "version": "1.0.0"}
+    return {"message": "Piano Practice Analyzer API", "version": __version__}
 
 
 @app.get("/api/sessions")
@@ -320,8 +322,6 @@ async def add_session_span_endpoint(
         start_time = request.start_time
         end_time = request.end_time
 
-        # Get reference data
-        #TODO: Lol why do we not just have a get_reference_by_id function
         ref_data = get_reference_by_id(id=ref_id, db_path=DB_PATH)
         if not ref_data:
             raise HTTPException(
@@ -474,7 +474,6 @@ async def add_session_span_endpoint(
         raise
     except Exception as e:
         logger.error(f"Error adding span: {e}")
-        import traceback
         traceback.print_exc()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1037,19 +1036,6 @@ async def upload_and_analyze_session(file: UploadFile = File(...)):
         raise
     except Exception as e:
         logger.error(f"Error processing session: {e}")
-        import traceback
-
-        traceback.print_exc()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error processing session: {str(e)}",
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error processing session: {e}")
-        import traceback
-
         traceback.print_exc()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1344,17 +1330,6 @@ async def add_reference(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Error adding reference: {str(e)}",
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error processing session: {e}")
-        import traceback
-
-        traceback.print_exc()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error processing session: {str(e)}",
         )
 
 

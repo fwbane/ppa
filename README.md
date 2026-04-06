@@ -1,5 +1,5 @@
 <!---
-Copyright 2025 
+Copyright 2025-2026
 -->
 
 <h1 align="center">🎹 Piano Practice Analyzer</h1> 
@@ -151,31 +151,16 @@ The built files will be in `frontend/dist/`.
 
 - **Note Detection**: The system relies on MIDI note data. Very subtle timing nuances or dynamics may not be captured accurately depending on the MIDI recording quality.
 
-# 👷 TODOs
+# 👷 Roadmap
 
 - [ ] Add support for audio file analysis (convert to MIDI)
 - [ ] Implement user authentication and multi-user support
 - [ ] Add sheet music visualization with error highlighting
-- [ ] Implement practice trend analysis and progress tracking
 - [ ] Add export functionality for analysis reports
 - [ ] Improve DTW algorithm performance for long pieces
-- [ ] Add support for polyphonic error detection improvements
 - [ ] Implement real-time MIDI input analysis
 - [ ] Implement trill detection and handling
-- [ ] Add multiple analysis modes (timing, dynamics, evenness/smoothness)
 - [ ] Support audio playback in app
-- [ ] Fix layout only taking up 1/3 of the screen lolz #BUG
-- [x] Also the add span part is not working lololz #BUG
-- [ ] Span table in database, class in backend code
-- [ ] Replace all span tuples/lists etc. with span objects
-- [ ] Bayesian optimization for best dtw loss values 
-- [x] Add zoom and scroll to piano roll
-"Togetherness": Notes that appear in a cluster, what is the average time distance between them, and variance?
-"Accuracy": Just collapse into "note right or not"
-Refine alignment: If reference note is missing, look before and after aligned notes of neighboring references for extra performance notes, if pitch is the same, add a link
-
-
-
 
 # 📖 Citation
 

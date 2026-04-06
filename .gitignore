@@ -219,3 +219,9 @@ __marimo__/
 .streamlit/secrets.toml
 data/
 visualizations
+
+# Logs and profiling output
+logs/
+
+# Jupyter notebooks (tests live in tests/ as .py files)
+*.ipynb
