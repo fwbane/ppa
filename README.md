@@ -81,7 +81,7 @@ The backend API is built with FastAPI and provides REST endpoints for session ma
 Start the API server:
 
 ```bash
-python api_server.py
+uv run python api_server.py
 ```
 
 The API will be available at `http://localhost:5000`. API documentation is available at `http://localhost:5000/docs` (Swagger UI) or `http://localhost:5000/redoc`.
@@ -99,14 +99,13 @@ The API will be available at `http://localhost:5000`. API documentation is avail
 - `PUT /api/v1/references/{reference_id}` - Update reference metadata
 - `GET /health` - Health check endpoint
 
-### Docker Deployment
+### Environment Configuration
 
-A `Dockerfile` is provided for containerized deployment. Build and run:
+The backend reads runtime settings from environment variables:
 
-```bash
-docker build -t piano-practice-analyzer .
-docker run -p 5000:5000 piano-practice-analyzer
-```
+- `PPA_DB_PATH`: Override SQLite database path (default: `./data/reference_library.db`)
+- `PPA_PERFORMANCE_DATA_DIR`: Directory where uploaded performance MIDIs are stored
+- `PPA_CORS_ORIGINS`: Comma-separated allowed CORS origins
 
 ## 🎨 UI Usage
 
@@ -181,7 +180,7 @@ Contributions are welcome! Please follow these guidelines:
 
 - Install and use the dev-tools for correctly formatting the code when contributing to this repo
 - Run `dev-tools/format.sh` (or `format.bat` on Windows) before submitting
-- Run `dev-tools/lint.sh` (or `lint.bat` on Windows) to check for linting issues
+- Run `dev-tools/lint.sh` (or `lint.bat` on Windows) to check lint, formatting, and typing
 - Follow the existing code style and conventions
 - Write tests for new features
 - Update documentation as needed
@@ -193,7 +192,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 The project includes development tools for code formatting and linting:
 
 - **Formatting**: Uses `ruff` for Python code formatting
-- **Linting**: Uses `mypy` for type checking and `ruff` for linting
+- **Linting**: Uses `ruff` for linting and formatting checks
+- **Typing**: Uses `mypy` for backend static type checks
 - **Frontend**: Uses ESLint for JavaScript/React code
 
 Run the formatting and linting scripts from the project root:
@@ -202,8 +202,10 @@ Run the formatting and linting scripts from the project root:
 # On Linux/Mac
 ./dev-tools/format.sh
 ./dev-tools/lint.sh
+cd frontend && npm run lint && npm run test:ci && npm run build
 
 # On Windows
 dev-tools\format.bat
 dev-tools\lint.bat
+cd frontend && npm run lint && npm run test:ci && npm run build
 ```

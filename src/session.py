@@ -11,7 +11,6 @@ from .performance import Performance
 from .session_analysis import scan_performance, refine_match
 from .dtw import preprocess_sort_chords, preprocess_sort_chords_with_map, get_refined_threshold
 from .alignmentResult import AlignmentResult
-from .library_manager import get_reference_by_id # TODO: Change to DB method? This is confusing
 
 logger = get_logger(__name__)
 
@@ -40,7 +39,7 @@ class Session:
             int, List[Performance]
         ] = {}  # ref_id -> list of Performance objects
         self.reference_library: List[
-            Dict
+            Dict[str, Any]
         ] = []  # Store reference library for later use
         # Prefer MIDI file modified time for session timestamp; fall back to now if unavailable
         try:
@@ -67,7 +66,7 @@ class Session:
 
     def scan_and_identify(
         self,
-        reference_library: List[Dict],
+        reference_library: List[Dict[str, Any]],
     ) -> None:
         """
         Scan the performance against all references and identify matching spans.
@@ -86,9 +85,13 @@ class Session:
             reference_library,
         )
         
+        ref_lookup = {int(ref["id"]): ref for ref in reference_library if "id" in ref}
         refined_matches = []
         for match in detected_spans:
-            ref = get_reference_by_id(reference_library, match.ref_id)
+            ref = ref_lookup.get(match.ref_id)
+            if not ref:
+                logger.warning("Reference ID %s missing in lookup during refine", match.ref_id)
+                continue
             reference_notes = load_midi_notes(ref['filename'])
             refined_threshold = get_refined_threshold(ref['filename'])
             
@@ -112,7 +115,7 @@ class Session:
         self.detected_spans = refined_matches
     
 
-    def create_performances(self, reference_library: List[Dict]) -> None:
+    def create_performances(self, reference_library: List[Dict[str, Any]]) -> None:
         """
         Create Performance objects for each detected span.
 
@@ -197,7 +200,7 @@ class Session:
 
         for ref_id, performance_list in self.performances.items():
             # Get reference title from reference library
-            ref_data = get_reference_by_id(self.reference_library, ref_id)
+            ref_data = next((ref for ref in self.reference_library if ref.get("id") == ref_id), None)
             ref_title = ref_data.get("title", f"Reference {ref_id}") if ref_data else f"Reference {ref_id}"
 
             # Get all spans for this ref_id, sorted by start_idx to match performance order
