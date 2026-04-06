@@ -19,7 +19,11 @@ logger = get_logger(__name__)
 class ReferenceService:
     """Service for reference CRUD and analytics views."""
 
-    def __init__(self, reference_repo: ReferenceRepository, session_repo: SessionRepository) -> None:
+    def __init__(
+        self,
+        reference_repo: ReferenceRepository,
+        session_repo: SessionRepository,
+    ) -> None:
         self.reference_repo = reference_repo
         self.session_repo = session_repo
 
@@ -70,7 +74,9 @@ class ReferenceService:
                 for n in notes
             ]
         except Exception as exc:
-            logger.warning("Could not load notes for reference %s: %s", reference_id, exc)
+            logger.warning(
+                "Could not load notes for reference %s: %s", reference_id, exc
+            )
             ref["notes"] = []
         return ref
 
@@ -126,7 +132,11 @@ class ReferenceService:
 
         midi_files = scan_directory_for_references(directory_path)
         if not midi_files:
-            return {"message": "No MIDI files found in directory", "added_count": 0, "references": []}
+            return {
+                "message": "No MIDI files found in directory",
+                "added_count": 0,
+                "references": [],
+            }
 
         added_references: list[dict[str, Any]] = []
         for filepath in midi_files:
@@ -141,7 +151,9 @@ class ReferenceService:
                     performer="Unknown",
                 )
                 if ref_id:
-                    added_references.append({"id": ref_id, "title": title, "filename": filepath})
+                    added_references.append(
+                        {"id": ref_id, "title": title, "filename": filepath}
+                    )
             except Exception as exc:
                 logger.warning("Failed to add reference from %s: %s", filepath, exc)
         return {
@@ -150,14 +162,23 @@ class ReferenceService:
             "references": added_references,
         }
 
-    def update_reference(self, reference_id: int, title: str | None, composer: str | None, performer: str | None) -> dict[str, Any]:
+    def update_reference(
+        self,
+        reference_id: int,
+        title: str | None,
+        composer: str | None,
+        performer: str | None,
+    ) -> dict[str, Any]:
         success = self.reference_repo.update(reference_id, title, composer, performer)
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Reference {reference_id} not found",
             )
-        return {"message": "Reference updated successfully", "reference_id": reference_id}
+        return {
+            "message": "Reference updated successfully",
+            "reference_id": reference_id,
+        }
 
     def reference_history(self, reference_id: int) -> list[dict[str, Any]]:
         ref = self.reference_repo.get(reference_id)
@@ -188,7 +209,9 @@ class ReferenceService:
                         "span_id": span.get("span_id"),
                         "span_index": span_index,
                         "date": date,
-                        "alignment_score": round(float(analysis_results.get("dtw_cost", 0)), 1),
+                        "alignment_score": round(
+                            float(analysis_results.get("dtw_cost", 0)), 1
+                        ),
                         "session_id": session_id,
                         "analysis_results": analysis_results,
                     }

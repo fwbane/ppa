@@ -2,8 +2,8 @@
 
 import json
 from pathlib import Path
-import pretty_midi
 
+import pretty_midi
 
 
 def load_midi(path: str | Path) -> pretty_midi.PrettyMIDI:
@@ -22,7 +22,7 @@ def load_json(path: str | Path) -> dict:
         dict: a dictionary.
 
     """
-    with open(path, "r") as fr:
+    with open(path) as fr:
         return json.load(fr)
 
 
@@ -50,7 +50,7 @@ def load_txt(path: str | Path) -> str:
         str: the raw text.
 
     """
-    with open(path, "r") as fr:
+    with open(path) as fr:
         return fr.read()
 
 

@@ -6,12 +6,12 @@ from typing import Any
 from fastapi import HTTPException, status
 
 from ..common import get_logger
+from ..dtw import get_refined_threshold
 from ..load_midi import load_midi_notes
 from ..note import serialize_notes
 from ..performance import Performance
 from ..repositories import ReferenceRepository, SessionRepository
 from ..session import Session
-from ..dtw import get_refined_threshold
 from ..session_analysis import refine_match
 from .path_service import resolve_session_file_path
 
@@ -31,11 +31,17 @@ def ensure_spans_have_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
 class SpanService:
     """Handles span add/update workflows and keeps API routes thin."""
 
-    def __init__(self, session_repo: SessionRepository, reference_repo: ReferenceRepository) -> None:
+    def __init__(
+        self,
+        session_repo: SessionRepository,
+        reference_repo: ReferenceRepository,
+    ) -> None:
         self.session_repo = session_repo
         self.reference_repo = reference_repo
 
-    def add_span(self, session_id: int, ref_id: int, start_time: float, end_time: float) -> dict[str, Any]:
+    def add_span(
+        self, session_id: int, ref_id: int, start_time: float, end_time: float
+    ) -> dict[str, Any]:
         existing_session = self.session_repo.get(session_id)
         if not existing_session:
             raise HTTPException(
@@ -127,7 +133,9 @@ class SpanService:
         performance = Performance(
             ref_id=ref_id,
             session_id=session_id,
-            perf_notes=session.performance_notes[result.perf_start : result.perf_end + 1],
+            perf_notes=session.performance_notes[
+                result.perf_start : result.perf_end + 1
+            ],
             reference_notes=reference_notes,
             alignment_result=result,
         )
@@ -197,7 +205,9 @@ class SpanService:
                 return i
         return 0
 
-    def update_spans(self, session_id: int, spans: list[dict[str, Any]]) -> dict[str, Any]:
+    def update_spans(
+        self, session_id: int, spans: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         existing_session = self.session_repo.get(session_id)
         if not existing_session:
             raise HTTPException(
@@ -212,4 +222,7 @@ class SpanService:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to update session spans",
             )
-        return {"message": "Session spans updated successfully", "session_id": session_id}
+        return {
+            "message": "Session spans updated successfully",
+            "session_id": session_id,
+        }

@@ -1,13 +1,11 @@
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
+from .alignmentResult import AlignmentResult
 from .common import get_logger
 from .note import Note
-from .alignmentResult import AlignmentResult
-
 
 try:
     import plotly.graph_objects as go
@@ -35,7 +33,6 @@ class Performance:
         "+++": 0.40,
     }
 
-
     PITCH_THRESHOLDS = {
         "---": 3,
         "--": 2,
@@ -52,10 +49,10 @@ class Performance:
         self,
         ref_id: int = None,
         session_id: int = None,
-        perf_notes: List[Note] = None,
+        perf_notes: list[Note] = None,
         start_idx: int = None,
         end_idx: int = None,
-        reference_notes: List[Note] = None,
+        reference_notes: list[Note] = None,
         alignment_result: AlignmentResult = None,
     ) -> None:
         """
@@ -73,78 +70,116 @@ class Performance:
         elif alignment_result is not None:
             self.ref_id = alignment_result.ref_id
         else:
-            raise ValueError(
-                "Must provide ref_id or alignment_result"
-            )
-        
-        if perf_notes is not None:
-            self.performance_notes: List[Note] = perf_notes
-        else:
-            raise ValueError(
-                "Must provide perf_notes"
-            )
-            
-        if reference_notes is not None:
-            self.reference_notes: List[Note] = reference_notes
+            raise ValueError("Must provide ref_id or alignment_result")
 
-        self.start_idx = start_idx if start_idx is not None else (alignment_result.perf_start if alignment_result else -1)
-        self.end_idx = end_idx if end_idx is not None else (alignment_result.perf_end if alignment_result else -1)
+        if perf_notes is not None:
+            self.performance_notes: list[Note] = perf_notes
+        else:
+            raise ValueError("Must provide perf_notes")
+
+        if reference_notes is not None:
+            self.reference_notes: list[Note] = reference_notes
+
+        self.start_idx = (
+            start_idx
+            if start_idx is not None
+            else (alignment_result.perf_start if alignment_result else -1)
+        )
+        self.end_idx = (
+            end_idx
+            if end_idx is not None
+            else (alignment_result.perf_end if alignment_result else -1)
+        )
 
         self.alignment_result = alignment_result or AlignmentResult.invalid()
-        
-        self.weights: Dict[str, float] = {
-        "pitch_mismatch": 2.0,
-        "timing_mismatch": 0.2,
-        "duration_mismatch": 0.5,
-        "velocity_mismatch": 0.1,
-        "deletion_penalty": 10.0,   # Missed Reference (Vertical)
-        "insertion_penalty": 0.5,   # Extra Performance (Horizontal)
-    }
+
+        self.weights: dict[str, float] = {
+            "pitch_mismatch": 2.0,
+            "timing_mismatch": 0.2,
+            "duration_mismatch": 0.5,
+            "velocity_mismatch": 0.1,
+            "deletion_penalty": 10.0,  # Missed Reference (Vertical)
+            "insertion_penalty": 0.5,  # Extra Performance (Horizontal)
+        }
 
     @property
     def alignment_score(self) -> float:
         return self.alignment_result.cost
 
     @property
-    def alignment_path(self) -> List[Tuple[int, int]]:
-        return self.alignment_result.translate_path_to_slice() if self.alignment_result.path else None
+    def alignment_path(self) -> list[tuple[int, int]]:
+        return (
+            self.alignment_result.translate_path_to_slice()
+            if self.alignment_result.path
+            else None
+        )
 
     # Forwarding properties for statistics stored in alignment_result
     @property
-    def num_right_notes(self) -> int: return self.alignment_result.num_right_notes
-    @property
-    def percent_right_notes(self) -> float: return self.alignment_result.percent_right_notes
-    @property
-    def num_wrong_notes(self) -> int: return self.alignment_result.num_wrong_notes
-    @property
-    def num_extra_notes(self) -> int: return self.alignment_result.num_extra_notes
-    @property
-    def num_missed_notes(self) -> int: return self.alignment_result.num_missed_notes
-    @property
-    def notes_per_second(self) -> float: return self.alignment_result.notes_per_second
-    @property
-    def togetherness_score(self) -> float: return self.alignment_result.togetherness_score
-    @property
-    def avg_absolute_duration_error(self) -> float: return self.alignment_result.avg_absolute_duration_error
-    @property
-    def avg_absolute_tempo_evenness(self) -> float: return self.alignment_result.avg_absolute_tempo_evenness
-    @property
-    def avg_absolute_dynamic_jerkiness(self) -> float: return self.alignment_result.avg_absolute_dynamic_jerkiness
-    @property
-    def average_onset_error(self) -> float: return self.alignment_result.average_onset_error
-    @property
-    def timing_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("timing_stats", {})
-    @property
-    def dynamics_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("dynamics_stats", {})
-    @property
-    def evenness_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("evenness_stats", {})
-    @property
-    def velocity_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("velocity_stats", {})
-    @property
-    def duration_stats(self) -> Dict[str, float]: return self.alignment_result.detailed_stats.get("duration_stats", {})
+    def num_right_notes(self) -> int:
+        return self.alignment_result.num_right_notes
 
+    @property
+    def percent_right_notes(self) -> float:
+        return self.alignment_result.percent_right_notes
 
-    def _calculate_detailed_stats(self, values: List[float]) -> Dict[str, float]:
+    @property
+    def num_wrong_notes(self) -> int:
+        return self.alignment_result.num_wrong_notes
+
+    @property
+    def num_extra_notes(self) -> int:
+        return self.alignment_result.num_extra_notes
+
+    @property
+    def num_missed_notes(self) -> int:
+        return self.alignment_result.num_missed_notes
+
+    @property
+    def notes_per_second(self) -> float:
+        return self.alignment_result.notes_per_second
+
+    @property
+    def togetherness_score(self) -> float:
+        return self.alignment_result.togetherness_score
+
+    @property
+    def avg_absolute_duration_error(self) -> float:
+        return self.alignment_result.avg_absolute_duration_error
+
+    @property
+    def avg_absolute_tempo_evenness(self) -> float:
+        return self.alignment_result.avg_absolute_tempo_evenness
+
+    @property
+    def avg_absolute_dynamic_jerkiness(self) -> float:
+        return self.alignment_result.avg_absolute_dynamic_jerkiness
+
+    @property
+    def average_onset_error(self) -> float:
+        return self.alignment_result.average_onset_error
+
+    @property
+    def timing_stats(self) -> dict[str, float]:
+        return self.alignment_result.detailed_stats.get("timing_stats", {})
+
+    @property
+    def dynamics_stats(self) -> dict[str, float]:
+        return self.alignment_result.detailed_stats.get("dynamics_stats", {})
+
+    @property
+    def evenness_stats(self) -> dict[str, float]:
+        return self.alignment_result.detailed_stats.get("evenness_stats", {})
+
+    @property
+    def velocity_stats(self) -> dict[str, float]:
+        return self.alignment_result.detailed_stats.get("velocity_stats", {})
+
+    @property
+    def duration_stats(self) -> dict[str, float]:
+        return self.alignment_result.detailed_stats.get("duration_stats", {})
+
+    def _calculate_detailed_stats(self, values: list[float]) -> dict[str, float]:
         """Calculates mean, median, std, min, and max for a list of values."""
         if not values:
             return {
@@ -154,7 +189,7 @@ class Performance:
                 "min": 0.0,
                 "max": 0.0,
             }
-        
+
         return {
             "mean": float(np.mean(values)),
             "median": float(np.median(values)),
@@ -165,9 +200,9 @@ class Performance:
 
     def _get_local_tempo_ratio(
         self,
-        matched_notes: List[Union[Tuple[Note, Note], None]],
+        matched_notes: list[tuple[Note, Note] | None],
         current_index: int,
-    ) -> Tuple[float, float]: # <--- Returns (Prediction Mean, Evenness Std)
+    ) -> tuple[float, float]:  # <--- Returns (Prediction Mean, Evenness Std)
         """
         Returns:
             mean_ratio: The filtered average ratio (for prediction).
@@ -187,16 +222,16 @@ class Performance:
             return 1.0, 0.0
 
         ratios = []
-        
+
         # --- SAME LOGIC AS BEFORE ---
         for ref_note, perf_note in history:
             # Use simple duration ratio or IOI ratio
             ref_val = ref_note.duration if ref_note.duration > 1e-6 else 1e-6
             ratios.append(perf_note.duration / ref_val)
-            
+
             # Note: If you want to be more robust, include next_time_offset ratios here too
             # as you did in your original code.
-        
+
         if len(ratios) < 2:
             return np.mean(ratios) if ratios else 1.0, 0.0
 
@@ -207,13 +242,13 @@ class Performance:
         # 2. Calculate Prediction (Filtered Mean)
         # Same outlier removal logic as you had
         mean_ratio = np.mean(ratios)
-        std_ratio = raw_std # Local var for filtering logic
+        std_ratio = raw_std  # Local var for filtering logic
 
         filtered_ratios = ratios.copy()
         if std_ratio > 1e-6:
             max_ratio = max(filtered_ratios)
             min_ratio = min(filtered_ratios)
-            
+
             if max_ratio > mean_ratio + 2 * std_ratio:
                 filtered_ratios.remove(max_ratio)
             if filtered_ratios and min_ratio < mean_ratio - 2 * std_ratio:
@@ -226,7 +261,7 @@ class Performance:
 
     def _get_local_dynamics_jerk(
         self,
-        matched_notes: List[Union[Tuple[Note, Note], None]],
+        matched_notes: list[tuple[Note, Note] | None],
         current_index: int,
     ) -> float:
         """
@@ -234,14 +269,16 @@ class Performance:
         Collapses chords in the history to single velocity averages.
         """
         start_index = max(0, current_index - self.LOCAL_PRED_WINDOW)
-        
+
         # We only need the Performance notes from history
         perf_history = [
-            pair[1] 
-            for pair in matched_notes[start_index : current_index + 1] # Include CURRENT note
+            pair[1]
+            for pair in matched_notes[
+                start_index : current_index + 1
+            ]  # Include CURRENT note
             if pair is not None
         ]
-        
+
         if len(perf_history) < 3:
             return 0.0
 
@@ -250,7 +287,7 @@ class Performance:
         time_series = []
         current_group = []
         current_start = -1.0
-        
+
         for note in perf_history:
             # If this note is simultaneous with the previous one (tolerance check)
             if abs(note.start_time - current_start) < 0.05:
@@ -262,30 +299,28 @@ class Performance:
                 # Start new group
                 current_start = note.start_time
                 current_group = [note.velocity]
-                
+
         # Append final group
         if current_group:
             time_series.append(np.mean(current_group))
-            
+
         if len(time_series) < 3:
             return 0.0
-            
+
         # 2. Calculate 2nd Derivative on the last 3 data points
         # Jerk = (Vel_current - Vel_last) - (Vel_last - Vel_2nd_last)
         v_curr = time_series[-1]
         v_last = time_series[-2]
         v_prev = time_series[-3]
-        
+
         velocity_jerk = abs((v_curr - v_last) - (v_last - v_prev))
-        
+
         return velocity_jerk
 
-    def process_dtw_results(self) -> None:
+    def process_dtw_results(self) -> None:  # noqa: C901
         """Calculates tempo-relative errors using a local, predictive model."""
         if self.alignment_path is None:
-            logger.warning(
-                "No alignment path found, skipping local tempo analysis."
-            )
+            logger.warning("No alignment path found, skipping local tempo analysis.")
             return
 
         # --- 1. Filter and Prepare Matched Data ---
@@ -323,9 +358,13 @@ class Performance:
 
                 for p_idx in perf_indices:
                     if p_idx > len(self.performance_notes):
-                        print(f"Performance note index {p_idx} out of range for performance notes length {len(self.performance_notes)}")
-                        #throw an error
-                        raise ValueError(f"Performance note index {p_idx} out of range for performance notes length {len(self.performance_notes)}")
+                        print(
+                            f"Performance note index {p_idx} out of range for performance notes length {len(self.performance_notes)}"
+                        )
+                        # throw an error
+                        raise ValueError(
+                            f"Performance note index {p_idx} out of range for performance notes length {len(self.performance_notes)}"
+                        )
                     perf_note = self.performance_notes[p_idx]
                     # Calculate alignment cost (similar to DTW distance calculation)
                     cost = (
@@ -373,9 +412,6 @@ class Performance:
         # Last successfully matched performance note start time, used as anchor
         T_perf_last_matched_start = 0.0
 
-        # Reference duration of the last note (Ref_n-1), used in the prediction formula
-        D_ref_last_matched = 0.0
-
         for i, ref_note in enumerate(self.reference_notes):
             if i in ref_to_perf:
                 # --- Matched Note ---
@@ -387,21 +423,25 @@ class Performance:
                 perf_note.match_type = "matched"
                 perf_note.ref_note_index = i
                 perf_note.cluster_id = ref_note.cluster_id
-                perf_note.pitch_mismatch_error = abs(
-                    ref_note.pitch - perf_note.pitch
+                perf_note.pitch_mismatch_error = abs(ref_note.pitch - perf_note.pitch)
+                perf_note.pitch_error_category = self._assign_pitch_error_category(
+                    perf_note, attribute="pitch_mismatch_error"
                 )
-                perf_note.pitch_error_category = self._assign_pitch_error_category(perf_note, attribute="pitch_mismatch_error")
                 alpha_avg, tempo_std_dev = self._get_local_tempo_ratio(
                     matched_notes_data, i
                 )
 
                 perf_note.tempo_evenness = tempo_std_dev
-                perf_note.tempo_evenness_category = self._assign_tempo_error_category(tempo_std_dev)
-                
+                perf_note.tempo_evenness_category = self._assign_tempo_error_category(
+                    tempo_std_dev
+                )
+
                 dyn_jerk = self._get_local_dynamics_jerk(matched_notes_data, i)
 
                 perf_note.dynamic_jerkiness = dyn_jerk
-                perf_note.dynamic_jerkiness_category = self._assign_dynamics_category(dyn_jerk)                
+                perf_note.dynamic_jerkiness_category = self._assign_dynamics_category(
+                    dyn_jerk
+                )
 
                 # --- Calculation ---
                 if T_perf_predicted_next is None:
@@ -410,28 +450,24 @@ class Performance:
                     # use the raw start time difference if you want to penalize global offset.
                     # For rubato analysis, setting the first error to 0 is common.
                     T_expected_start = perf_note.start_time
-                    D_expected = (
-                        ref_note.duration
-                    )  # Use raw duration for the first one
-                    O_expected = ref_note.previous_time_offset
+                    D_expected = ref_note.duration  # Use raw duration for the first one
                 else:
                     # Case 2: Notes n > 1
                     T_expected_start = T_perf_predicted_next
 
                     # Expected duration is simply the Ref duration scaled by the average alpha
-                    D_expected = ref_note.duration  * alpha_avg
-                    O_expected = ref_note.previous_time_offset * alpha_avg
+                    D_expected = ref_note.duration * alpha_avg
 
                 # Errors
                 # This is the deviation from the local prediction
-                perf_note.signed_timing_error = (
-                    perf_note.start_time - T_expected_start
-                )
+                perf_note.signed_timing_error = perf_note.start_time - T_expected_start
                 D_expected = max(D_expected, 0.05)  # Min 50ms to prevent div/0
 
                 # Assign Bucket and Cost (Cost calculation needs to be fully present here!)
-                #TODO: remove error_category entirely once this update is done
-                perf_note.error_category = self._assign_timing_error_category(perf_note, D_expected)
+                # TODO: remove error_category entirely once this update is done
+                perf_note.error_category = self._assign_timing_error_category(
+                    perf_note, D_expected
+                )
                 perf_note.timing_error_category = perf_note.error_category
 
                 # Final Cost Calculation (Ensuring cost isn't 0.00 bug returns)
@@ -441,37 +477,33 @@ class Performance:
                     * self.weights["timing_mismatch"]
                 )
                 pitch_cost = (
-                    perf_note.pitch_mismatch_error
-                    * self.weights["pitch_mismatch"]
+                    perf_note.pitch_mismatch_error * self.weights["pitch_mismatch"]
                 )
                 duration_error = perf_note.duration - D_expected
                 duration_cost = (
-                    duration_error
-                    / D_expected
-                    * self.weights["duration_mismatch"]
+                    duration_error / D_expected * self.weights["duration_mismatch"]
                 )
-                #TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
+                # TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
                 # TODO: Do we also need to be calculating this cost twice!?!?
 
-                perf_note.duration_error = duration_error  # Store absolute error (not normalized)
-                perf_note.duration_error_category = self._assign_timing_error_category(perf_note, D_expected, attribute="duration_error")
+                perf_note.duration_error = (
+                    duration_error  # Store absolute error (not normalized)
+                )
+                perf_note.duration_error_category = self._assign_timing_error_category(
+                    perf_note, D_expected, attribute="duration_error"
+                )
 
                 perf_note.error_cost = timing_cost + pitch_cost + duration_cost
                 ref_note.mapped_start_time = perf_note.start_time
-                
-
 
                 # --- Update Prediction for the NEXT matched note (n+1) ---
                 T_perf_last_matched_start = perf_note.start_time
-                D_ref_last_matched = ref_note.duration
                 O_ref_last_matched = ref_note.next_time_offset
 
                 # Calculate new alpha based on the history *including* the current note
-                alpha_next, _ = self._get_local_tempo_ratio(
-                    matched_notes_data, i + 1
-                )
+                alpha_next, _ = self._get_local_tempo_ratio(matched_notes_data, i + 1)
 
-                # 
+                #
                 T_perf_predicted_next = (
                     T_perf_last_matched_start + O_ref_last_matched * alpha_next
                 )
@@ -518,36 +550,50 @@ class Performance:
             return
 
         right_notes = [
-            n for n in self.performance_notes 
+            n
+            for n in self.performance_notes
             if n.match_type == "matched" and n.pitch_mismatch_error == 0
         ]
         wrong_notes = [
-            n for n in self.performance_notes 
+            n
+            for n in self.performance_notes
             if n.match_type == "matched" and n.pitch_mismatch_error > 0
         ]
         extra_notes = [
-            n for n in self.performance_notes 
-            if n.match_type == "additional"
+            n for n in self.performance_notes if n.match_type == "additional"
         ]
         missed_notes = [
-            n for n in self.reference_notes 
+            n
+            for n in self.reference_notes
             if getattr(n, "match_type", None) == "missed"
         ]
 
         self.alignment_result.num_right_notes = len(right_notes)
-        self.alignment_result.percent_right_notes = (self.alignment_result.num_right_notes / (num_perf + len(missed_notes))) * 100.0 if num_perf > 0 else 0.0
+        self.alignment_result.percent_right_notes = (
+            (self.alignment_result.num_right_notes / (num_perf + len(missed_notes)))
+            * 100.0
+            if num_perf > 0
+            else 0.0
+        )
         self.alignment_result.num_wrong_notes = len(wrong_notes)
         self.alignment_result.num_extra_notes = len(extra_notes)
         self.alignment_result.num_missed_notes = len(missed_notes)
-        
+
         # Helper counts for API
-        self.alignment_result.matched_count = self.alignment_result.num_right_notes + self.alignment_result.num_wrong_notes
+        self.alignment_result.matched_count = (
+            self.alignment_result.num_right_notes
+            + self.alignment_result.num_wrong_notes
+        )
         self.alignment_result.missed_count = self.alignment_result.num_missed_notes
         self.alignment_result.additional_count = self.alignment_result.num_extra_notes
 
-        duration = self.performance_notes[-1].end_time - self.performance_notes[0].start_time
-        self.alignment_result.notes_per_second = num_perf / duration if duration > 0.05 else 0.0
-        
+        duration = (
+            self.performance_notes[-1].end_time - self.performance_notes[0].start_time
+        )
+        self.alignment_result.notes_per_second = (
+            num_perf / duration if duration > 0.05 else 0.0
+        )
+
         # Set time boundaries
         self.alignment_result.start_time = float(self.performance_notes[0].start_time)
         self.alignment_result.end_time = float(self.performance_notes[-1].end_time)
@@ -558,47 +604,75 @@ class Performance:
         for n in self.performance_notes:
             if n.match_type == "matched" and n.cluster_id >= 0:
                 clusters[n.cluster_id].append(n.start_time)
-        
+
         all_diffs = []
         for start_times in clusters.values():
             if len(start_times) > 1:
                 mean_start = np.mean(start_times)
                 for st in start_times:
                     all_diffs.append(abs(st - mean_start))
-        
-        self.alignment_result.togetherness_score = float(np.mean(all_diffs)) if all_diffs else 0.0
+
+        self.alignment_result.togetherness_score = (
+            float(np.mean(all_diffs)) if all_diffs else 0.0
+        )
 
         # 3. Aligned Statistics (Only Aligned Performance Notes)
         aligned_notes = [n for n in self.performance_notes if n.match_type == "matched"]
         if aligned_notes:
-            self.alignment_result.avg_absolute_duration_error = float(np.mean([abs(n.duration_error) for n in aligned_notes]))
-            self.alignment_result.avg_absolute_tempo_evenness = float(np.mean([abs(n.tempo_evenness) for n in aligned_notes]))
-            self.alignment_result.avg_absolute_dynamic_jerkiness = float(np.mean([abs(n.dynamic_jerkiness) for n in aligned_notes]))
-            self.alignment_result.average_onset_error = float(np.mean([abs(n.signed_timing_error) for n in aligned_notes]))
+            self.alignment_result.avg_absolute_duration_error = float(
+                np.mean([abs(n.duration_error) for n in aligned_notes])
+            )
+            self.alignment_result.avg_absolute_tempo_evenness = float(
+                np.mean([abs(n.tempo_evenness) for n in aligned_notes])
+            )
+            self.alignment_result.avg_absolute_dynamic_jerkiness = float(
+                np.mean([abs(n.dynamic_jerkiness) for n in aligned_notes])
+            )
+            self.alignment_result.average_onset_error = float(
+                np.mean([abs(n.signed_timing_error) for n in aligned_notes])
+            )
 
             # Detailed stats
-            timing_stats = self._calculate_detailed_stats([n.signed_timing_error for n in aligned_notes])
-            dynamics_stats = self._calculate_detailed_stats([n.dynamic_jerkiness for n in aligned_notes])
-            evenness_stats = self._calculate_detailed_stats([n.tempo_evenness for n in aligned_notes])
-            duration_stats = self._calculate_detailed_stats([n.duration_error for n in aligned_notes])
+            timing_stats = self._calculate_detailed_stats(
+                [n.signed_timing_error for n in aligned_notes]
+            )
+            dynamics_stats = self._calculate_detailed_stats(
+                [n.dynamic_jerkiness for n in aligned_notes]
+            )
+            evenness_stats = self._calculate_detailed_stats(
+                [n.tempo_evenness for n in aligned_notes]
+            )
+            duration_stats = self._calculate_detailed_stats(
+                [n.duration_error for n in aligned_notes]
+            )
         else:
             self.alignment_result.avg_absolute_duration_error = 0.0
             self.alignment_result.avg_absolute_tempo_evenness = 0.0
             self.alignment_result.avg_absolute_dynamic_jerkiness = 0.0
             self.alignment_result.average_onset_error = 0.0
-            
-            empty_stats = {"mean": 0.0, "median": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
+
+            empty_stats = {
+                "mean": 0.0,
+                "median": 0.0,
+                "std": 0.0,
+                "min": 0.0,
+                "max": 0.0,
+            }
             timing_stats = empty_stats
             dynamics_stats = empty_stats
             evenness_stats = empty_stats
             duration_stats = empty_stats
 
         # Velocity stats (all performance notes)
-        velocity_stats = self._calculate_detailed_stats([n.velocity for n in self.performance_notes])
+        velocity_stats = self._calculate_detailed_stats(
+            [n.velocity for n in self.performance_notes]
+        )
 
         # Update AlignmentResult
         self.alignment_result.num_notes = num_perf
-        self.alignment_result.normalized_dtw_cost = self.alignment_result.normalized_cost
+        self.alignment_result.normalized_dtw_cost = (
+            self.alignment_result.normalized_cost
+        )
         self.alignment_result.detailed_stats = {
             "timing_stats": timing_stats,
             "dynamics_stats": dynamics_stats,
@@ -643,8 +717,7 @@ class Performance:
                 cat = "++"
             elif dyn_jerk > 25:
                 cat = "+++"
-        return cat            
-
+        return cat
 
     def _assign_pitch_error_category(
         self, note: Note, attribute: str = "pitch_mismatch_error"
@@ -675,7 +748,10 @@ class Performance:
         return cat
 
     def _assign_timing_error_category(
-        self, note: Note, expected_duration: float, attribute: str = "signed_timing_error"
+        self,
+        note: Note,
+        expected_duration: float,
+        attribute: str = "signed_timing_error",
     ) -> str:
         """Categorizes the timing error into buckets."""
 
@@ -702,11 +778,11 @@ class Performance:
 
         return cat
 
-    def visualize(
+    def visualize(  # noqa: C901
         self,
-        figsize: Tuple[int, int] = (16, 10),
+        figsize: tuple[int, int] = (16, 10),
         resolution: int = 24,
-        save_path: Optional[str] = None,
+        save_path: str | None = None,
     ) -> None:
         """
         Visualize the analyzed performance using Plotly (interactive piano-roll).
@@ -725,23 +801,22 @@ class Performance:
         """
         if not PLOTLY_AVAILABLE:
             raise ImportError(
-                "plotly is required for visualization. "
-                "Install with: pip install plotly"
+                "plotly is required for visualization. Install with: pip install plotly"
             )
 
         # Color mapping for error categories (colorblind-friendly)
         palette = qualitative.Safe
         error_colors = {
-            "---": palette[0],   # navy
-            "--": palette[1],      # blue
-            "-": palette[2],      # teal
-            "0": palette[3],      # green
-            "+": palette[5],       # orange
-            "++": palette[6],       # red
-            "+++": palette[7],    # dark red
-            "missed": "#7f7f7f",        # gray
-            "additional": palette[4],   # gold
-            "unaligned": "#c0c0c0",     # light gray
+            "---": palette[0],  # navy
+            "--": palette[1],  # blue
+            "-": palette[2],  # teal
+            "0": palette[3],  # green
+            "+": palette[5],  # orange
+            "++": palette[6],  # red
+            "+++": palette[7],  # dark red
+            "missed": "#7f7f7f",  # gray
+            "additional": palette[4],  # gold
+            "unaligned": "#c0c0c0",  # light gray
         }
 
         # Early exit if nothing to draw
@@ -751,15 +826,25 @@ class Performance:
             return
 
         # Align times: subtract starting offsets for cleaner display
-        perf_time_offset = self.performance_notes[0].start_time if self.performance_notes else 0.0
-        ref_time_offset = self.reference_notes[0].start_time if self.reference_notes else 0.0
+        perf_time_offset = (
+            self.performance_notes[0].start_time if self.performance_notes else 0.0
+        )
+        ref_time_offset = (
+            self.reference_notes[0].start_time if self.reference_notes else 0.0
+        )
 
         aligned_ref_times = [
-            (note.start_time - ref_time_offset, note.end_time - ref_time_offset)
+            (
+                note.start_time - ref_time_offset,
+                note.end_time - ref_time_offset,
+            )
             for note in self.reference_notes
         ]
         aligned_perf_times = [
-            (note.start_time - perf_time_offset, note.end_time - perf_time_offset)
+            (
+                note.start_time - perf_time_offset,
+                note.end_time - perf_time_offset,
+            )
             for note in self.performance_notes
         ]
 
@@ -779,9 +864,11 @@ class Performance:
         suggested_dtick = max(seconds_per_tick * resolution, 0.1)
 
         # Helper to build polyline data per trace (None separates segments)
-        def _segmentize(notes: List[Note], aligned_times: List[Tuple[float, float]]):
+        def _segmentize(
+            notes: list[Note], aligned_times: list[tuple[float, float]]
+        ) -> tuple[list[float | None], list[float | None]]:
             xs, ys = [], []
-            for note, (start, end) in zip(notes, aligned_times):
+            for note, (start, end) in zip(notes, aligned_times, strict=False):
                 xs.extend([start, end, None])
                 ys.extend([note.pitch, note.pitch, None])
             return xs, ys
@@ -790,10 +877,12 @@ class Performance:
         ref_x, ref_y = _segmentize(self.reference_notes, aligned_ref_times)
 
         # Performance traces grouped by error category for a clearer legend
-        category_traces: Dict[str, Dict[str, List[float]]] = defaultdict(
+        category_traces: dict[str, dict[str, list[float | None]]] = defaultdict(
             lambda: {"x": [], "y": []}
         )
-        for note, (start, end) in zip(self.performance_notes, aligned_perf_times):
+        for note, (start, end) in zip(
+            self.performance_notes, aligned_perf_times, strict=False
+        ):
             category = (
                 "additional"
                 if note.match_type == "additional"
@@ -807,7 +896,10 @@ class Performance:
             rows=2,
             cols=1,
             shared_xaxes=True,
-            subplot_titles=("Reference Score", "Performance (Colored by Error Category)"),
+            subplot_titles=(
+                "Reference Score",
+                "Performance (Colored by Error Category)",
+            ),
         )
 
         fig.add_trace(
@@ -849,9 +941,18 @@ class Performance:
             margin=dict(t=80, b=40, l=60, r=30),
         )
 
-        fig.update_xaxes(title_text="Time (seconds)", row=2, col=1, range=[0, max_time * 1.05])
-        fig.update_yaxes(title_text="MIDI Pitch", range=[min_pitch, max_pitch], row=1, col=1)
-        fig.update_yaxes(title_text="MIDI Pitch", range=[min_pitch, max_pitch], row=2, col=1)
+        fig.update_xaxes(
+            title_text="Time (seconds)",
+            row=2,
+            col=1,
+            range=[0, max_time * 1.05],
+        )
+        fig.update_yaxes(
+            title_text="MIDI Pitch", range=[min_pitch, max_pitch], row=1, col=1
+        )
+        fig.update_yaxes(
+            title_text="MIDI Pitch", range=[min_pitch, max_pitch], row=2, col=1
+        )
         fig.update_xaxes(dtick=suggested_dtick, row=1, col=1)
         fig.update_xaxes(dtick=suggested_dtick, row=2, col=1)
 

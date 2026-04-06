@@ -62,7 +62,9 @@ async def get_session_notes_endpoint(
 
 
 @router.post("/api/v1/sessions/{session_id}/spans/add")
-async def add_session_span_endpoint(session_id: int, request: AddSpanRequest) -> dict[str, Any]:
+async def add_session_span_endpoint(
+    session_id: int, request: AddSpanRequest
+) -> dict[str, Any]:
     return span_service.add_span(
         session_id=session_id,
         ref_id=request.ref_id,
@@ -72,7 +74,9 @@ async def add_session_span_endpoint(session_id: int, request: AddSpanRequest) ->
 
 
 @router.put("/api/v1/sessions/{session_id}/spans")
-async def update_session_spans_endpoint(session_id: int, spans: list[SpanPayload]) -> dict[str, Any]:
+async def update_session_spans_endpoint(
+    session_id: int, spans: list[SpanPayload]
+) -> dict[str, Any]:
     return span_service.update_spans(
         session_id=session_id,
         spans=[span.model_dump() for span in spans],
@@ -80,6 +84,8 @@ async def update_session_spans_endpoint(session_id: int, spans: list[SpanPayload
 
 
 @router.post("/api/v1/sessions", response_model=SessionUploadResponse)
-async def upload_and_analyze_session(file: UploadFile = File(...)) -> SessionUploadResponse:
+async def upload_and_analyze_session(
+    file: UploadFile = File(...),
+) -> SessionUploadResponse:
     payload = session_service.upload_and_analyze(file)
     return SessionUploadResponse(**payload)

@@ -27,7 +27,11 @@ logger = get_logger(__name__)
 class VisualizationService:
     """Builds visualization payloads from span/reference data."""
 
-    def __init__(self, session_repo: SessionRepository, reference_repo: ReferenceRepository) -> None:
+    def __init__(
+        self,
+        session_repo: SessionRepository,
+        reference_repo: ReferenceRepository,
+    ) -> None:
         self.session_repo = session_repo
         self.reference_repo = reference_repo
 
@@ -50,6 +54,7 @@ class VisualizationService:
                 detail=f"Performance {performance_id} not found for session {session_id}",
             )
         self._ensure_reference_notes(span)
+
         return self._dispatch(span, visualization_type)
 
     def build_reference_visualization(
@@ -118,7 +123,11 @@ class VisualizationService:
                         for n in midi_notes
                     ]
                 except Exception as exc:
-                    logger.warning("Could not load reference MIDI for ref_id %s: %s", ref_id, exc)
+                    logger.warning(
+                        "Could not load reference MIDI for ref_id %s: %s",
+                        ref_id,
+                        exc,
+                    )
         analysis_results["reference_notes"] = [
             {
                 "pitch": int(n.get("pitch", 0)),
@@ -137,11 +146,15 @@ class VisualizationService:
             if pn.get("ref_note_index", -1) >= 0 and pn.get("match_type") == "matched"
         }
         for idx, ref_note in enumerate(analysis_results["reference_notes"]):
-            ref_note["match_type"] = "matched" if idx in matched_ref_indices else "missed"
+            ref_note["match_type"] = (
+                "matched" if idx in matched_ref_indices else "missed"
+            )
         span["analysis_results"] = analysis_results
 
     @staticmethod
-    def _dispatch(span: dict[str, Any], visualization_type: VisualizationType) -> VisualizationResponse:
+    def _dispatch(
+        span: dict[str, Any], visualization_type: VisualizationType
+    ) -> VisualizationResponse:
         strategies = {
             VisualizationType.TIMING: _build_timing_viz,
             VisualizationType.DYNAMICS: _build_dynamics_viz,

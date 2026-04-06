@@ -4,14 +4,20 @@ from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 
-from ..models import DirectoryScanRequest, ReferenceCreateResponse, UpdateReferenceRequest
+from ..models import (
+    DirectoryScanRequest,
+    ReferenceCreateResponse,
+    UpdateReferenceRequest,
+)
 from .dependencies import reference_service
 
 router = APIRouter(tags=["references"])
 
 
 @router.get("/api/v1/references")
-async def get_references(include_stats: bool = Query(default=False)) -> list[dict[str, Any]]:
+async def get_references(
+    include_stats: bool = Query(default=False),
+) -> list[dict[str, Any]]:
     return reference_service.list_references(include_stats=include_stats)
 
 
@@ -67,7 +73,9 @@ async def get_reference_stats_endpoint(reference_id: int) -> dict[str, Any]:
 
 
 @router.get("/api/v1/references/{reference_id}/notes/{ref_note_index}/stats")
-async def get_note_stats_endpoint(reference_id: int, ref_note_index: int) -> dict[str, Any]:
+async def get_note_stats_endpoint(
+    reference_id: int, ref_note_index: int
+) -> dict[str, Any]:
     ref = reference_service.reference_repo.get(reference_id)
     if not ref:
         raise HTTPException(
@@ -94,12 +102,16 @@ async def get_note_stats_endpoint(reference_id: int, ref_note_index: int) -> dic
 
 
 @router.post("/api/v1/references/scan-directory")
-async def scan_directory_endpoint(request: DirectoryScanRequest) -> dict[str, Any]:
+async def scan_directory_endpoint(
+    request: DirectoryScanRequest,
+) -> dict[str, Any]:
     return reference_service.scan_directory(request.directory_path)
 
 
 @router.put("/api/v1/references/{reference_id}")
-async def update_reference_endpoint(reference_id: int, request: UpdateReferenceRequest) -> dict[str, Any]:
+async def update_reference_endpoint(
+    reference_id: int, request: UpdateReferenceRequest
+) -> dict[str, Any]:
     return reference_service.update_reference(
         reference_id=reference_id,
         title=request.title,

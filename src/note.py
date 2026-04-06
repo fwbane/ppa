@@ -1,13 +1,12 @@
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any
 
 from .common import get_logger
 
 logger = get_logger(__name__)
 
 
-
-def _build_note_serialization_payload(note: "Note") -> Dict[str, Any]:
+def _build_note_serialization_payload(note: "Note") -> dict[str, Any]:
     """Return a dict with every attribute that should be shared across the API and storage."""
     duration = note.duration
     return {
@@ -67,7 +66,6 @@ class Note:
     duration_error_category: str = "0"
     dynamic_jerkiness_category: str = "0"
     tempo_evenness_category: str = "0"
-    
 
     error_cost: float = 0.0  # Aggregated cost for coloring/scoring
 
@@ -82,20 +80,21 @@ class Note:
         return _build_note_serialization_payload(self)
 
 
-def serialize_note(note: "Note") -> Dict[str, Any]:
+def serialize_note(note: "Note") -> dict[str, Any]:
     """Return the complete serialized representation for a Note."""
     return _build_note_serialization_payload(note)
 
 
-def serialize_notes(notes: List["Note"]) -> List[Dict[str, Any]]:
+def serialize_notes(notes: list["Note"]) -> list[dict[str, Any]]:
     """Serialize a list of Note objects using ``serialize_note``."""
     return [serialize_note(note) for note in notes]
 
-def _coerce_notes(notes: list) -> List[Note]:
+
+def _coerce_notes(notes: list) -> list[Note]:
     """Ensure a list of dictionaries is converted into Note instances."""
     if not notes:
         return []
-    converted: List[Note] = []
+    converted: list[Note] = []
     for n in notes:
         if isinstance(n, Note):
             converted.append(n)
@@ -104,7 +103,7 @@ def _coerce_notes(notes: list) -> List[Note]:
     return converted
 
 
-def _normalized_time_fields(note: dict):
+def _normalized_time_fields(note: dict | Note) -> tuple[float, float]:
     """Extract start/end times with sensible fallbacks from Note or dict."""
     if isinstance(note, Note):
         return float(note.start_time), float(note.end_time)
@@ -141,9 +140,13 @@ def _dict_to_note(note_dict: dict) -> Note:
         timing_error_category=str(note_dict.get("timing_error_category", "0")),
         pitch_error_category=str(note_dict.get("pitch_error_category", "0")),
         duration_error_category=str(note_dict.get("duration_error_category", "0")),
-        dynamic_jerkiness_category=str(note_dict.get("dynamic_jerkiness_category", "0")),
+        dynamic_jerkiness_category=str(
+            note_dict.get("dynamic_jerkiness_category", "0")
+        ),
         tempo_evenness_category=str(note_dict.get("tempo_evenness_category", "0")),
         error_cost=float(note_dict.get("error_cost", 0.0) or 0.0),
         ref_note_index=int(note_dict.get("ref_note_index", -1) or -1),
-        mapped_start_time=float(note_dict.get("mapped_start_time", start_time) or start_time),
+        mapped_start_time=float(
+            note_dict.get("mapped_start_time", start_time) or start_time
+        ),
     )

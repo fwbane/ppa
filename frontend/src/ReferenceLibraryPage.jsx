@@ -81,13 +81,6 @@ const ReferenceLibraryPage = () => {
     }
   }, [references])
 
-  // Editable fields configuration - easily extensible
-  const editableFields = [
-    { field: 'title', headerName: 'Title', flex: 2, required: true },
-    { field: 'composer', headerName: 'Composer', flex: 1.5 },
-    { field: 'performer', headerName: 'Performer', flex: 1.5 },
-  ]
-
   const handleFieldChange = React.useCallback((refId, field, value) => {
     setEditedReferences((prev) => ({
       ...prev,
@@ -98,9 +91,9 @@ const ReferenceLibraryPage = () => {
     }))
   }, [])
 
-  const handleTitleClick = (refId) => {
+  const handleTitleClick = React.useCallback((refId) => {
     navigate(`/reference/${refId}`)
-  }
+  }, [navigate])
 
   const handleSave = async () => {
     setIsSaving(true)
@@ -152,8 +145,7 @@ const ReferenceLibraryPage = () => {
           }),
         }).then((response) => {
           if (!response.ok) {
-            const errorData = response.json().catch(() => ({ detail: response.statusText }))
-            throw new Error(`Failed to update reference ${update.refId}`)
+            throw new Error(`Failed to update reference ${update.refId}: ${response.statusText}`)
           }
           return response.json()
         })
@@ -201,7 +193,7 @@ const ReferenceLibraryPage = () => {
         throw new Error(errorData.detail || 'Failed to add reference')
       }
 
-      const result = await response.json()
+      await response.json()
       setAddSuccess(true)
       setTimeout(() => {
         setAddSuccess(false)
@@ -243,7 +235,7 @@ const ReferenceLibraryPage = () => {
         throw new Error(errorData.detail || 'Failed to scan directory')
       }
 
-      const result = await response.json()
+      await response.json()
       setAddSuccess(true)
       setTimeout(() => {
         setAddSuccess(false)
@@ -450,7 +442,7 @@ const ReferenceLibraryPage = () => {
         },
       },
     ],
-    [editedReferences, handleFieldChange],
+    [editedReferences, handleFieldChange, handleTitleClick],
   )
 
   // Transform references for DataGrid

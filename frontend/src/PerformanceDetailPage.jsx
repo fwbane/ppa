@@ -18,7 +18,7 @@ import AudioPlayer from './AudioPlayer.jsx'
 import PianoRollPlot from './PianoRollPlot.jsx'
 
 // Create histogram buckets from data
-const createHistogram = (values, bucketSize, unit = '') => {
+const createHistogram = (values, bucketSize) => {
   if (!values || values.length === 0) return []
   
   const min = Math.min(...values)
@@ -60,7 +60,7 @@ const Histogram = ({ values, color = '#1976d2', label = "", unit = "", bucketSiz
     )
   }
 
-  const buckets = createHistogram(values, bucketSize, unit)
+  const buckets = createHistogram(values, bucketSize)
   const maxCount = Math.max(...buckets.map(b => b.count), 1)
 
   return (
@@ -189,12 +189,11 @@ const PerformanceDetailPage = () => {
   const [vizLoading, setVizLoading] = React.useState(false)
   const [vizError, setVizError] = React.useState(null)
   const [currentTime, setCurrentTime] = React.useState(0)
-  const [audioUrl, setAudioUrl] = React.useState(null)
+  const [audioUrl] = React.useState(null)
   const [plotXRange, setPlotXRange] = React.useState(null)
 
   // Link analysisMode to vizType
   const analysisMode = vizType
-  const setAnalysisMode = setVizType
 
   // Fetch session and performance data
   React.useEffect(() => {
@@ -234,7 +233,7 @@ const PerformanceDetailPage = () => {
     }
 
     fetchPerformance()
-  }, [sessionId, performanceId, navigate])
+  }, [sessionId, performanceId, navigate, numericSessionId])
 
   // Fetch backend-driven visualization data when selection changes
   React.useEffect(() => {
@@ -313,7 +312,10 @@ const PerformanceDetailPage = () => {
   }, [currentTime, plotXRange])
 
   // Derived analysis data (must run every render to keep Hook order stable)
-  const analysisResults = performanceData?.analysis_results || {}
+  const analysisResults = React.useMemo(
+    () => performanceData?.analysis_results || {},
+    [performanceData],
+  )
   const notes = React.useMemo(() => analysisResults.notes || [], [analysisResults])
   const matchedNotes = React.useMemo(
     () => notes.filter((n) => n.match_type === 'matched'),

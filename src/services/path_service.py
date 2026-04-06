@@ -13,7 +13,9 @@ def resolve_session_file_path(session_filename: str) -> str:
     if os.path.exists(session_filename):
         return session_filename
 
-    performance_dir_path = os.path.join("data", "performance", os.path.basename(session_filename))
+    performance_dir_path = os.path.join(
+        "data", "performance", os.path.basename(session_filename)
+    )
     if os.path.exists(performance_dir_path):
         return performance_dir_path
 

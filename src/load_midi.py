@@ -1,15 +1,14 @@
 # import pretty_midi
-from typing import List
-import os
 
 from .common import get_logger
 from .common.io import load_midi
-from .note import Note
 from .dtw import preprocess_sort_chords
+from .note import Note
 
 logger = get_logger(__name__)
 
-def load_midi_notes(midi_file_path: str) -> List[Note]:
+
+def load_midi_notes(midi_file_path: str) -> list[Note]:  # noqa: C901
     """
     Loads a MIDI file and extracts essential note event data for DTW analysis.
 
@@ -31,7 +30,7 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
         logger.info(f"Error loading MIDI file: {e}")
         return []
 
-    note_events: List[Note] = []
+    note_events: list[Note] = []
 
     # Iterate through all instruments found in the MIDI file
     for instrument in midi_data.instruments:
@@ -53,9 +52,7 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
                 )
             )
 
-    note_events.sort(
-        key=lambda x: x.start_time
-    )  # Sort by start_time (index 1)
+    note_events.sort(key=lambda x: x.start_time)  # Sort by start_time (index 1)
 
     # Identify clusters (chords)
     tolerance = 0.05
@@ -66,11 +63,14 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
         window_start = note_events[i].start_time
         j = i
         chord_group = []
-        
-        while j < len(note_events) and (note_events[j].start_time - window_start) <= tolerance:
+
+        while (
+            j < len(note_events)
+            and (note_events[j].start_time - window_start) <= tolerance
+        ):
             chord_group.append(note_events[j])
             j += 1
-        
+
         # If there's more than one note in the group, it's a chord/cluster
         if len(chord_group) > 1:
             for n in chord_group:
@@ -97,7 +97,7 @@ def load_midi_notes(midi_file_path: str) -> List[Note]:
     return note_events
 
 
-def create_pitch_vector(midi_notes: List[Note], num_notes: int = 100) -> str:
+def create_pitch_vector(midi_notes: list[Note], num_notes: int = 100) -> str:
     """
     Creates the pitch sequence vector (V_R) for fast subsequence scanning.
 

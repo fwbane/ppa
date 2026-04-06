@@ -10,6 +10,38 @@ import {
   Legend,
 } from 'recharts'
 
+const HistoricalTooltip = ({
+  active,
+  payload,
+  label,
+  dataKey,
+  color,
+  lineName,
+  formatDate,
+  formatValue,
+}) => {
+  if (active && payload && payload.length > 0) {
+    const point = payload[0].payload
+    const value = Number.isFinite(point[dataKey]) ? point[dataKey] : payload[0].value
+
+    return (
+      <div
+        style={{
+          backgroundColor: 'white',
+          border: '1px solid #ccc',
+          borderRadius: '4px',
+          padding: '8px 12px',
+          boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+        }}
+      >
+        <p style={{ margin: '0 0 4px 0', fontWeight: 'bold' }}>{formatDate(label)}</p>
+        <p style={{ margin: 0, color: color }}>{`${lineName}: ${formatValue(value)}`}</p>
+      </div>
+    )
+  }
+  return null
+}
+
 /**
  * HistoricalLineChart component
  *
@@ -67,34 +99,6 @@ const HistoricalLineChart = ({
   }, [])
 
   const formatValue = valueFormatter || defaultFormatter
-
-  // Custom tooltip component
-  const CustomTooltip = ({ active, payload, label }) => {
-    if (active && payload && payload.length > 0) {
-      const data = payload[0].payload
-      const value = Number.isFinite(data[dataKey]) ? data[dataKey] : payload[0].value
-
-      return (
-        <div
-          style={{
-            backgroundColor: 'white',
-            border: '1px solid #ccc',
-            borderRadius: '4px',
-            padding: '8px 12px',
-            boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-          }}
-        >
-          <p style={{ margin: '0 0 4px 0', fontWeight: 'bold' }}>
-            {formatDate(label)}
-          </p>
-          <p style={{ margin: 0, color: color }}>
-            {`${lineName}: ${formatValue(value)}`}
-          </p>
-        </div>
-      )
-    }
-    return null
-  }
 
   // Prepare data - ensure dates are properly formatted
   const chartData = React.useMemo(() => {
@@ -185,7 +189,17 @@ const HistoricalLineChart = ({
           tick={{ fontSize: 12 }}
           tickFormatter={(v) => formatValue(Number(v))}
         />
-        <Tooltip content={<CustomTooltip />} />
+        <Tooltip
+          content={
+            <HistoricalTooltip
+              dataKey={dataKey}
+              color={color}
+              lineName={lineName}
+              formatDate={formatDate}
+              formatValue={formatValue}
+            />
+          }
+        />
         <Legend />
         <Line
           type="monotone"

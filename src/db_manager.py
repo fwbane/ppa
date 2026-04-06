@@ -1,30 +1,30 @@
-import os
 import json
+import os
 import sqlite3
 import uuid
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
+from src.alignmentResult import AlignmentResult
 from src.common import get_logger
 from src.load_midi import create_pitch_vector, load_midi_notes
-from src.alignmentResult import AlignmentResult
 
 logger = get_logger(__name__)
 
 
-def convert_numpy_types(obj: Any) -> Any:
+def convert_numpy_types(obj: object) -> object:
     """
     Recursively convert NumPy types to native Python types for JSON serialization.
-    
+
     Args:
         obj: Any object that may contain NumPy types
-        
+
     Returns:
         Object with NumPy types converted to native Python types
     """
     try:
         import numpy as np
-        
+
         if isinstance(obj, np.integer):
             return int(obj)
         elif isinstance(obj, np.floating):
@@ -33,7 +33,7 @@ def convert_numpy_types(obj: Any) -> Any:
             return obj.tolist()
         elif isinstance(obj, dict):
             return {key: convert_numpy_types(value) for key, value in obj.items()}
-        elif isinstance(obj, (list, tuple)):
+        elif isinstance(obj, list | tuple):
             return [convert_numpy_types(item) for item in obj]
         else:
             return obj
@@ -50,20 +50,20 @@ SPANS_TABLE = "practice_spans"
 NOTES_TABLE = "performance_notes"
 
 
-def _column_exists(cursor, table_name: str, column_name: str) -> bool:
+def _column_exists(cursor: sqlite3.Cursor, table_name: str, column_name: str) -> bool:
     """Check if a column exists in a table."""
     cursor.execute(f"PRAGMA table_info({table_name})")
     columns = [row[1] for row in cursor.fetchall()]
     return column_name in columns
 
 
-def init_db(db_path: str = DB_PATH):
+def init_db(db_path: str = DB_PATH) -> None:
     """Initializes the SQLite database and creates all tables with normalized schema."""
     conn = None
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
+
         # Enable foreign keys
         cursor.execute("PRAGMA foreign_keys = ON")
 
@@ -144,7 +144,9 @@ def init_db(db_path: str = DB_PATH):
         ]
         for col_name, col_def in new_columns:
             if not _column_exists(cursor, SPANS_TABLE, col_name):
-                cursor.execute(f"ALTER TABLE {SPANS_TABLE} ADD COLUMN {col_name} {col_def}")
+                cursor.execute(
+                    f"ALTER TABLE {SPANS_TABLE} ADD COLUMN {col_name} {col_def}"
+                )
                 logger.info(f"Added missing column {col_name} to {SPANS_TABLE}")
 
         # 4. Performance Notes Table (normalized from JSON)
@@ -195,7 +197,7 @@ def init_db(db_path: str = DB_PATH):
                 FOREIGN KEY(reference_id) REFERENCES {REF_TABLE}(id) ON DELETE CASCADE
             )
         """)
-        
+
         # 6. Session Notes Table (for caching raw session MIDI notes)
         cursor.execute(f"""
             CREATE TABLE IF NOT EXISTS session_notes (
@@ -214,14 +216,30 @@ def init_db(db_path: str = DB_PATH):
         """)
 
         # 7. Create indexes for performance
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_spans_session ON {SPANS_TABLE}(session_id)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_spans_reference ON {SPANS_TABLE}(reference_id)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_notes_span ON {NOTES_TABLE}(span_id)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_notes_ref_index ON {NOTES_TABLE}(ref_note_index, span_id)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_ref_notes_ref ON reference_notes(reference_id)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_ref_notes_time ON reference_notes(reference_id, start_time)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_session_notes_session ON session_notes(session_id)")
-        cursor.execute(f"CREATE INDEX IF NOT EXISTS idx_session_notes_time ON session_notes(session_id, start_time)")
+        cursor.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_spans_session ON {SPANS_TABLE}(session_id)"
+        )
+        cursor.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_spans_reference ON {SPANS_TABLE}(reference_id)"
+        )
+        cursor.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_notes_span ON {NOTES_TABLE}(span_id)"
+        )
+        cursor.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_notes_ref_index ON {NOTES_TABLE}(ref_note_index, span_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ref_notes_ref ON reference_notes(reference_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ref_notes_time ON reference_notes(reference_id, start_time)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_notes_session ON session_notes(session_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_notes_time ON session_notes(session_id, start_time)"
+        )
 
         conn.commit()
         print(f"Database initialized at {db_path}.")
@@ -236,23 +254,27 @@ def init_db(db_path: str = DB_PATH):
 # --- Reference MIDI Functions (Already updated, retaining here for completeness) ---
 
 
-def _store_reference_notes(cursor, reference_id: int, notes: List) -> None:
+def _store_reference_notes(
+    cursor: sqlite3.Cursor, reference_id: int, notes: list
+) -> None:
     """
     Store reference notes in the database for fast access.
-    
+
     Args:
         cursor: Database cursor
         reference_id: Reference ID to associate notes with
         notes: List of Note objects
     """
     # Delete any existing notes for this reference (in case of re-import)
-    cursor.execute("DELETE FROM reference_notes WHERE reference_id = ?", (reference_id,))
-    
+    cursor.execute(
+        "DELETE FROM reference_notes WHERE reference_id = ?", (reference_id,)
+    )
+
     # Insert notes
     for note in notes:
         cursor.execute(
             """
-            INSERT INTO reference_notes 
+            INSERT INTO reference_notes
             (reference_id, pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
@@ -266,15 +288,15 @@ def _store_reference_notes(cursor, reference_id: int, notes: List) -> None:
                 int(note.cluster_id),
                 float(note.previous_time_offset),
                 float(note.next_time_offset),
-            )
+            ),
         )
     logger.debug(f"Stored {len(notes)} reference notes for reference_id {reference_id}")
 
 
-def _store_session_notes(cursor, session_id: int, notes: List) -> None:
+def _store_session_notes(cursor: sqlite3.Cursor, session_id: int, notes: list) -> None:
     """
     Store raw session notes in the database for fast access.
-    
+
     Args:
         cursor: Database cursor
         session_id: Session ID to associate notes with
@@ -282,12 +304,12 @@ def _store_session_notes(cursor, session_id: int, notes: List) -> None:
     """
     # Delete any existing notes for this session (in case of re-analysis)
     cursor.execute("DELETE FROM session_notes WHERE session_id = ?", (session_id,))
-    
+
     # Insert notes
     for note in notes:
         cursor.execute(
             """
-            INSERT INTO session_notes 
+            INSERT INTO session_notes
             (session_id, pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
@@ -301,19 +323,19 @@ def _store_session_notes(cursor, session_id: int, notes: List) -> None:
                 int(note.cluster_id),
                 float(note.previous_time_offset),
                 float(note.next_time_offset),
-            )
+            ),
         )
     logger.debug(f"Stored {len(notes)} session notes for session_id {session_id}")
 
 
-def get_reference_notes(reference_id: int, db_path: str = DB_PATH) -> List[Dict]:
+def get_reference_notes(reference_id: int, db_path: str = DB_PATH) -> list[dict]:
     """
     Get reference notes from database (fast, no MIDI parsing).
-    
+
     Args:
         reference_id: Reference ID
         db_path: Path to database file
-        
+
     Returns:
         List of note dictionaries
     """
@@ -321,7 +343,7 @@ def get_reference_notes(reference_id: int, db_path: str = DB_PATH) -> List[Dict]
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
+
         cursor.execute(
             """
             SELECT pitch, start_time, end_time, duration, velocity, cluster_id, previous_time_offset, next_time_offset
@@ -329,23 +351,25 @@ def get_reference_notes(reference_id: int, db_path: str = DB_PATH) -> List[Dict]
             WHERE reference_id = ?
             ORDER BY start_time
             """,
-            (reference_id,)
+            (reference_id,),
         )
-        
+
         rows = cursor.fetchall()
         notes = []
         for row in rows:
-            notes.append({
-                "pitch": int(row[0]),
-                "start_time": float(row[1]),
-                "end_time": float(row[2]),
-                "duration": float(row[3]),
-                "velocity": int(row[4]),
-                "cluster_id": int(row[5]),
-                "previous_time_offset": float(row[6]),
-                "next_time_offset": float(row[7]),
-            })
-        
+            notes.append(
+                {
+                    "pitch": int(row[0]),
+                    "start_time": float(row[1]),
+                    "end_time": float(row[2]),
+                    "duration": float(row[3]),
+                    "velocity": int(row[4]),
+                    "cluster_id": int(row[5]),
+                    "previous_time_offset": float(row[6]),
+                    "next_time_offset": float(row[7]),
+                }
+            )
+
         return notes
     except sqlite3.Error as e:
         logger.error(f"Error retrieving reference notes: {e}")
@@ -355,17 +379,23 @@ def get_reference_notes(reference_id: int, db_path: str = DB_PATH) -> List[Dict]
             conn.close()
 
 
-def get_session_notes(session_id: int, start_time: Optional[float] = None, end_time: Optional[float] = None, padding: float = 0.5, db_path: str = DB_PATH) -> List[Dict]:
+def get_session_notes(
+    session_id: int,
+    start_time: float | None = None,
+    end_time: float | None = None,
+    padding: float = 0.5,
+    db_path: str = DB_PATH,
+) -> list[dict]:
     """
     Get session notes from database (fast, no MIDI parsing). Optionally filter by time window.
-    
+
     Args:
         session_id: Session ID
         start_time: Optional start time filter
         end_time: Optional end time filter
         padding: Time padding in seconds
         db_path: Path to database file
-        
+
     Returns:
         List of note dictionaries
     """
@@ -373,7 +403,7 @@ def get_session_notes(session_id: int, start_time: Optional[float] = None, end_t
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
-        
+
         if start_time is not None and end_time is not None:
             # Apply time window filter with padding
             s = start_time - padding
@@ -389,7 +419,7 @@ def get_session_notes(session_id: int, start_time: Optional[float] = None, end_t
                 )
                 ORDER BY start_time
                 """,
-                (session_id, s, e, s, e, s, e)
+                (session_id, s, e, s, e, s, e),
             )
         else:
             # Return all notes
@@ -400,23 +430,25 @@ def get_session_notes(session_id: int, start_time: Optional[float] = None, end_t
                 WHERE session_id = ?
                 ORDER BY start_time
                 """,
-                (session_id,)
+                (session_id,),
             )
-        
+
         rows = cursor.fetchall()
         notes = []
         for row in rows:
-            notes.append({
-                "pitch": int(row[0]),
-                "start_time": float(row[1]),
-                "end_time": float(row[2]),
-                "duration": float(row[3]),
-                "velocity": int(row[4]),
-                "cluster_id": int(row[5]),
-                "previous_time_offset": float(row[6]),
-                "next_time_offset": float(row[7]),
-            })
-        
+            notes.append(
+                {
+                    "pitch": int(row[0]),
+                    "start_time": float(row[1]),
+                    "end_time": float(row[2]),
+                    "duration": float(row[3]),
+                    "velocity": int(row[4]),
+                    "cluster_id": int(row[5]),
+                    "previous_time_offset": float(row[6]),
+                    "next_time_offset": float(row[7]),
+                }
+            )
+
         return notes
     except sqlite3.Error as e:
         logger.error(f"Error retrieving session notes: {e}")
@@ -432,7 +464,7 @@ def add_reference_midi(
     composer: str = "Unknown",
     performer: str = "Unknown",
     db_path: str = DB_PATH,
-) -> Optional[int]:
+) -> int | None:
     """
     Adds a new reference MIDI or returns the ID of the existing one.
     """
@@ -448,9 +480,7 @@ def add_reference_midi(
         cursor = conn.cursor()
 
         # Check for Existing Entry by filepath
-        cursor.execute(
-            f"SELECT id FROM {REF_TABLE} WHERE filename = ?", (filepath,)
-        )
+        cursor.execute(f"SELECT id FROM {REF_TABLE} WHERE filename = ?", (filepath,))
         existing = cursor.fetchone()
 
         if existing:
@@ -483,11 +513,11 @@ def add_reference_midi(
         conn.commit()
         new_id = cursor.lastrowid
         logger.debug("Added new reference '%s'. New ID: %s", title, new_id)
-        
+
         # Store reference notes in database for fast access
         _store_reference_notes(cursor, new_id, note_events)
         conn.commit()
-        
+
         return new_id
 
     except sqlite3.Error as e:
@@ -500,21 +530,21 @@ def add_reference_midi(
 
 def update_reference(
     reference_id: int,
-    title: Optional[str] = None,
-    composer: Optional[str] = None,
-    performer: Optional[str] = None,
+    title: str | None = None,
+    composer: str | None = None,
+    performer: str | None = None,
     db_path: str = DB_PATH,
 ) -> bool:
     """
     Updates metadata for an existing reference.
-    
+
     Args:
         reference_id: The reference ID to update
         title: Optional new title
         composer: Optional new composer
         performer: Optional new performer
         db_path: Path to database file
-        
+
     Returns:
         True if update was successful, False otherwise
     """
@@ -524,9 +554,7 @@ def update_reference(
         cursor = conn.cursor()
 
         # Check if reference exists
-        cursor.execute(
-            f"SELECT id FROM {REF_TABLE} WHERE id = ?", (reference_id,)
-        )
+        cursor.execute(f"SELECT id FROM {REF_TABLE} WHERE id = ?", (reference_id,))
         if not cursor.fetchone():
             logger.warning(f"Reference {reference_id} not found for update")
             return False
@@ -534,7 +562,7 @@ def update_reference(
         # Build update query dynamically based on provided fields
         updates = []
         values = []
-        
+
         if title is not None:
             updates.append("title = ?")
             values.append(title if title != "Unknown" else None)
@@ -551,7 +579,7 @@ def update_reference(
 
         values.append(reference_id)
         update_query = f"UPDATE {REF_TABLE} SET {', '.join(updates)} WHERE id = ?"
-        
+
         cursor.execute(update_query, values)
         conn.commit()
         logger.info(f"Updated reference {reference_id}")
@@ -565,7 +593,7 @@ def update_reference(
             conn.close()
 
 
-def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
+def get_all_references(db_path: str = DB_PATH) -> list[dict]:
     """Retrieves all references from the database."""
     # ... (function body remains the same) ...
     conn = None
@@ -582,10 +610,10 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
         cols = [column[0] for column in cursor.description]
 
         for row in rows:
-            ref_data = dict(zip(cols, row))
-            if ref_data['feature_vector']:
-                feature_vector = list(map(int, ref_data['feature_vector'].split(',')))
-                ref_data['feature_vector'] = feature_vector            
+            ref_data = dict(zip(cols, row, strict=False))
+            if ref_data["feature_vector"]:
+                feature_vector = list(map(int, ref_data["feature_vector"].split(",")))
+                ref_data["feature_vector"] = feature_vector
             references.append(ref_data)
 
         return references
@@ -597,10 +625,9 @@ def get_all_references(db_path: str = DB_PATH) -> List[Dict]:
             conn.close()
 
 
-def get_reference_by_id(id: int, db_path: str = DB_PATH) -> Dict:
+def get_reference_by_id(id: int, db_path: str = DB_PATH) -> dict:
     """Retrieves reference with corresponding id from the database."""
     conn = None
-    references = []
     try:
         conn = sqlite3.connect(db_path)
         cursor = conn.cursor()
@@ -616,10 +643,10 @@ def get_reference_by_id(id: int, db_path: str = DB_PATH) -> Dict:
         if not row:
             return None
 
-        ref_data = dict(zip(cols, row))
-        if ref_data['feature_vector']:
-            feature_vector = list(map(int, ref_data['feature_vector'].split(',')))
-            ref_data['feature_vector'] = feature_vector
+        ref_data = dict(zip(cols, row, strict=False))
+        if ref_data["feature_vector"]:
+            feature_vector = list(map(int, ref_data["feature_vector"].split(",")))
+            ref_data["feature_vector"] = feature_vector
 
         return ref_data
     except sqlite3.Error as e:
@@ -628,6 +655,7 @@ def get_reference_by_id(id: int, db_path: str = DB_PATH) -> Dict:
     finally:
         if conn:
             conn.close()
+
 
 # --- Practice Session Functions (NEW) ---
 
@@ -666,9 +694,9 @@ NOTE_SCHEMA_DEFAULTS = {
 }
 
 
-def _ensure_note_schema(note: Dict[str, Any]) -> Dict[str, Any]:
+def _ensure_note_schema(note: dict[str, Any]) -> dict[str, Any]:
     """Normalize a serialized note dictionary to include all expected attributes."""
-    sanitized: Dict[str, Any] = {}
+    sanitized: dict[str, Any] = {}
     for key, default in NOTE_SCHEMA_DEFAULTS.items():
         sanitized[key] = note.get(key, default)
 
@@ -710,7 +738,9 @@ def _ensure_note_schema(note: Dict[str, Any]) -> Dict[str, Any]:
     return sanitized
 
 
-def _sanitize_notes_list(notes: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+def _sanitize_notes_list(
+    notes: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
     """Ensure each note dict in the list contains the full schema."""
     if not notes:
         return []
@@ -721,7 +751,7 @@ def _sanitize_notes_list(notes: Optional[List[Dict[str, Any]]]) -> List[Dict[str
     return sanitized_notes
 
 
-def _sanitize_span(span: Dict[str, Any]) -> Dict[str, Any]:
+def _sanitize_span(span: dict[str, Any]) -> dict[str, Any]:
     """Normalize a span dictionary before storage or consumption."""
     span_copy = dict(span)
     analysis_results = span_copy.get("analysis_results") or {}
@@ -738,26 +768,70 @@ def _sanitize_span(span: Dict[str, Any]) -> Dict[str, Any]:
     return span_copy
 
 
-def _sanitize_spans(spans: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+def _sanitize_spans(
+    spans: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
     """Apply schema normalization to every span in a list."""
     if not spans:
         return []
     return [_sanitize_span(span) for span in spans]
 
 
+def _merge_span_update(
+    existing: dict[str, Any], incoming: dict[str, Any]
+) -> dict[str, Any]:
+    """Overlay time/metadata from incoming without dropping stored analysis/notes."""
+    merged = {k: v for k, v in existing.items() if k != "alignment_result"}
+    inc = {k: v for k, v in incoming.items() if k != "alignment_result"}
+
+    for key in (
+        "ref_id",
+        "ref_title",
+        "start_time",
+        "end_time",
+        "start_note_index",
+        "end_note_index",
+    ):
+        if key in inc and inc[key] is not None:
+            merged[key] = inc[key]
+    if inc.get("span_id"):
+        merged["span_id"] = inc["span_id"]
+
+    old_ar = merged.get("analysis_results")
+    if not isinstance(old_ar, dict):
+        old_ar = {}
+    inc_ar = inc.get("analysis_results")
+    if not isinstance(inc_ar, dict):
+        inc_ar = {}
+
+    inc_notes = inc_ar.get("notes") if isinstance(inc_ar.get("notes"), list) else []
+    old_notes = old_ar.get("notes") if isinstance(old_ar.get("notes"), list) else []
+
+    if len(inc_notes) > 0:
+        merged["analysis_results"] = inc_ar
+    elif len(old_notes) > 0 or int(old_ar.get("num_notes") or 0) > 0:
+        merged["analysis_results"] = old_ar
+    elif inc_ar:
+        merged["analysis_results"] = inc_ar
+    else:
+        merged["analysis_results"] = old_ar
+
+    return merged
+
+
 def _insert_span_and_notes(
-    cursor,
+    cursor: sqlite3.Cursor,
     session_id: int,
-    span: Union[Dict[str, Any], AlignmentResult],
+    span: dict[str, Any] | AlignmentResult,
 ) -> int:
     """
     Insert a single span and its notes into the database.
-    
+
     Args:
         cursor: Database cursor
         session_id: The parent session ID
         span: Span data dictionary or AlignmentResult object
-        
+
     Returns:
         The new span ID
     """
@@ -771,7 +845,7 @@ def _insert_span_and_notes(
         end_time = span.end_time
         ref_title = span.ref_title
         dtw_cost = span.cost
-        
+
         num_right_notes = span.num_right_notes
         percent_right_notes = span.percent_right_notes
         num_wrong_notes = span.num_wrong_notes
@@ -792,7 +866,7 @@ def _insert_span_and_notes(
         # Handle dictionary (backward compatibility)
         # Ensure span has UUID
         span = _ensure_span_id(span.copy())
-        
+
         # Extract span-level data
         reference_id = span.get("ref_id", 0)
         span_uuid = span.get("span_id")
@@ -809,11 +883,11 @@ def _insert_span_and_notes(
             ref_row = cursor.fetchone()
             if ref_row and ref_row[0]:
                 ref_title = _safe_str(ref_row[0], "")
-        
+
         # Get DTW cost from analysis_results if present
         analysis_results = span.get("analysis_results") or {}
         dtw_cost = analysis_results.get("dtw_cost", span.get("alignment_score", 0.0))
-        
+
         # Extract new statistics
         num_right_notes = analysis_results.get("num_right_notes", 0)
         percent_right_notes = analysis_results.get("percent_right_notes", 0.0)
@@ -821,9 +895,15 @@ def _insert_span_and_notes(
         num_extra_notes = analysis_results.get("num_extra_notes", 0)
         num_missed_notes = analysis_results.get("num_missed_notes", 0)
         notes_per_second = analysis_results.get("notes_per_second", 0.0)
-        avg_absolute_duration_error = analysis_results.get("avg_absolute_duration_error", 0.0)
-        avg_absolute_tempo_evenness = analysis_results.get("avg_absolute_tempo_evenness", 0.0)
-        avg_absolute_dynamic_jerkiness = analysis_results.get("avg_absolute_dynamic_jerkiness", 0.0)
+        avg_absolute_duration_error = analysis_results.get(
+            "avg_absolute_duration_error", 0.0
+        )
+        avg_absolute_tempo_evenness = analysis_results.get(
+            "avg_absolute_tempo_evenness", 0.0
+        )
+        avg_absolute_dynamic_jerkiness = analysis_results.get(
+            "avg_absolute_dynamic_jerkiness", 0.0
+        )
         togetherness_score = analysis_results.get("togetherness_score", 0.0)
         average_onset_error = analysis_results.get("average_onset_error", 0.0)
         num_notes = analysis_results.get("num_notes", 0)
@@ -850,8 +930,8 @@ def _insert_span_and_notes(
     # Insert span
     cursor.execute(
         f"""
-        INSERT INTO {SPANS_TABLE} 
-        (session_id, reference_id, span_uuid, start_note_index, end_note_index, 
+        INSERT INTO {SPANS_TABLE}
+        (session_id, reference_id, span_uuid, start_note_index, end_note_index,
          start_time, end_time, dtw_cost, ref_title,
          num_right_notes, percent_right_notes, num_wrong_notes, num_extra_notes,
          num_missed_notes, notes_per_second, avg_absolute_duration_error,
@@ -886,44 +966,46 @@ def _insert_span_and_notes(
         ),
     )
     span_id = cursor.lastrowid
-    
+
     # Prepare notes for bulk insert
     notes_data = []
     for note in notes:
         if isinstance(note, dict):
             sanitized = _ensure_note_schema(note)
-            notes_data.append((
-                span_id,
-                sanitized.get("ref_note_index", -1),
-                sanitized.get("pitch", 0),
-                sanitized.get("start_time", 0.0),
-                sanitized.get("end_time", 0.0),
-                sanitized.get("duration", 0.0),
-                sanitized.get("velocity", 0),
-                sanitized.get("cluster_id", -1),
-                sanitized.get("match_type", "unaligned"),
-                sanitized.get("error_category", "0"),
-                sanitized.get("signed_timing_error", 0.0),
-                sanitized.get("pitch_mismatch_error", 0),
-                sanitized.get("duration_error", 0.0),
-                sanitized.get("tempo_evenness", 0.0),
-                sanitized.get("dynamic_jerkiness", 0.0),
-                sanitized.get("timing_error_category", "0"),
-                sanitized.get("pitch_error_category", "0"),
-                sanitized.get("duration_error_category", "0"),
-                sanitized.get("dynamic_jerkiness_category", "0"),
-                sanitized.get("tempo_evenness_category", "0"),
-                sanitized.get("error_cost", 0.0),
-                sanitized.get("mapped_start_time", 0.0),
-                sanitized.get("previous_time_offset", 0.0),
-                sanitized.get("next_time_offset", 0.0),
-            ))
-    
+            notes_data.append(
+                (
+                    span_id,
+                    sanitized.get("ref_note_index", -1),
+                    sanitized.get("pitch", 0),
+                    sanitized.get("start_time", 0.0),
+                    sanitized.get("end_time", 0.0),
+                    sanitized.get("duration", 0.0),
+                    sanitized.get("velocity", 0),
+                    sanitized.get("cluster_id", -1),
+                    sanitized.get("match_type", "unaligned"),
+                    sanitized.get("error_category", "0"),
+                    sanitized.get("signed_timing_error", 0.0),
+                    sanitized.get("pitch_mismatch_error", 0),
+                    sanitized.get("duration_error", 0.0),
+                    sanitized.get("tempo_evenness", 0.0),
+                    sanitized.get("dynamic_jerkiness", 0.0),
+                    sanitized.get("timing_error_category", "0"),
+                    sanitized.get("pitch_error_category", "0"),
+                    sanitized.get("duration_error_category", "0"),
+                    sanitized.get("dynamic_jerkiness_category", "0"),
+                    sanitized.get("tempo_evenness_category", "0"),
+                    sanitized.get("error_cost", 0.0),
+                    sanitized.get("mapped_start_time", 0.0),
+                    sanitized.get("previous_time_offset", 0.0),
+                    sanitized.get("next_time_offset", 0.0),
+                )
+            )
+
     # Bulk insert notes
     if notes_data:
         cursor.executemany(
             f"""
-            INSERT INTO {NOTES_TABLE} 
+            INSERT INTO {NOTES_TABLE}
             (span_id, ref_note_index, pitch, start_time, end_time, duration, velocity,
              cluster_id, match_type, error_category, signed_timing_error, pitch_mismatch_error,
              duration_error, tempo_evenness, dynamic_jerkiness, timing_error_category,
@@ -934,27 +1016,27 @@ def _insert_span_and_notes(
             """,
             notes_data,
         )
-    
+
     return span_id
 
 
-def add_practice_session(
+def add_practice_session(  # noqa: C901
     timestamp: str,
     filename: str,
     duration: float,
-    spans_analysis: List[Dict[str, Any]],
+    spans_analysis: list[dict[str, Any]],
     db_path: str = DB_PATH,
     user_score: float = 0.0,
     audio_filepath: str = "",
-    session_id: Optional[int] = None,
-    session_notes: Optional[List] = None,
-) -> Optional[int]:
+    session_id: int | None = None,
+    session_notes: list | None = None,
+) -> int | None:
     """
     Adds a new practice session record with normalized relational storage.
-    
-    If session_id is provided, updates that session's spans. 
+
+    If session_id is provided, updates that session's spans.
     If a session with the same filename exists, updates it instead of creating a duplicate.
-    
+
     Args:
         timestamp: ISO format timestamp
         filename: Path to the performance MIDI file
@@ -965,7 +1047,7 @@ def add_practice_session(
         audio_filepath: Path to recorded audio file
         session_id: Optional existing session ID to update
         session_notes: Optional list of raw session Note objects to store in DB
-        
+
     Returns:
         Session ID if successful, None otherwise
     """
@@ -981,7 +1063,7 @@ def add_practice_session(
                 f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
             )
             existing = cursor.fetchone()
-            
+
             if existing:
                 logger.info(
                     "Updating existing practice session ID: %s with new data.",
@@ -1003,7 +1085,7 @@ def add_practice_session(
                 # Insert new spans and notes
                 for span in spans_analysis:
                     _insert_span_and_notes(cursor, session_id, span)
-                
+
                 conn.commit()
                 logger.info("Updated practice session: ID %s", session_id)
                 return session_id
@@ -1042,7 +1124,7 @@ def add_practice_session(
             # Insert new spans and notes
             for span in spans_analysis:
                 _insert_span_and_notes(cursor, existing_id, span)
-            
+
             conn.commit()
             logger.info("Updated practice session: ID %s", existing_id)
             return existing_id
@@ -1056,11 +1138,11 @@ def add_practice_session(
             (timestamp, filename, duration, user_score, audio_filepath),
         )
         new_session_id = cursor.lastrowid
-        
+
         # Store session notes if provided
         if session_notes:
             _store_session_notes(cursor, new_session_id, session_notes)
-        
+
         # Insert spans and notes
         for span in spans_analysis:
             _insert_span_and_notes(cursor, new_session_id, span)
@@ -1088,20 +1170,20 @@ def add_practice_session(
             conn.close()
 
 
-def _safe_str(value, default: str = "") -> str:
+def _safe_str(value: object, default: str = "") -> str:
     """Safely convert a value to string, handling bytes from SQLite."""
     if value is None:
         return default
     if isinstance(value, bytes):
         try:
-            return value.decode('utf-8')
+            return value.decode("utf-8")
         except UnicodeDecodeError:
             # If UTF-8 fails, try latin-1 which accepts any byte
-            return value.decode('latin-1')
+            return value.decode("latin-1")
     return str(value)
 
 
-def _safe_float(value, default: float = 0.0) -> float:
+def _safe_float(value: object, default: float = 0.0) -> float:
     """Safely convert a value to float."""
     if value is None:
         return default
@@ -1111,7 +1193,7 @@ def _safe_float(value, default: float = 0.0) -> float:
         return default
 
 
-def _safe_int(value, default: int = 0) -> int:
+def _safe_int(value: object, default: int = 0) -> int:
     """Safely convert a value to int."""
     if value is None:
         return default
@@ -1121,14 +1203,16 @@ def _safe_int(value, default: int = 0) -> int:
         return default
 
 
-def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
+def _reconstruct_spans_from_db(
+    cursor: sqlite3.Cursor, session_id: int
+) -> list[dict[str, Any]]:
     """
     Reconstruct spans and notes structure from normalized tables.
-    
+
     Args:
         cursor: Database cursor
         session_id: The session ID to fetch spans for
-        
+
     Returns:
         List of span dictionaries with analysis_results containing notes
     """
@@ -1147,21 +1231,21 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
         """,
         (session_id,),
     )
-    
+
     # Use column names for robustness
     span_columns = [col[0] for col in cursor.description]
     span_rows = cursor.fetchall()
-    
-    ref_title_map: Dict[int, str] = {}
+
+    ref_title_map: dict[int, str] = {}
     cursor.execute(f"SELECT id, title FROM {REF_TABLE}")
     for ref_id, title in cursor.fetchall():
         ref_title_map[_safe_int(ref_id, 0)] = _safe_str(title, "")
 
     spans = []
     for span_row in span_rows:
-        row_dict = dict(zip(span_columns, span_row))
+        row_dict = dict(zip(span_columns, span_row, strict=False))
         span_id_db = row_dict["id"]
-        
+
         # Fetch all notes for this span
         cursor.execute(
             f"""
@@ -1177,55 +1261,73 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
             """,
             (span_id_db,),
         )
-        
+
         note_columns = [col[0] for col in cursor.description]
         note_rows = cursor.fetchall()
-        
+
         # Build notes list with safe type conversions
         notes = []
         for note_row in note_rows:
-            nr = dict(zip(note_columns, note_row))
-            notes.append({
-                "ref_note_index": _safe_int(nr.get("ref_note_index"), -1),
-                "pitch": _safe_int(nr.get("pitch"), 0),
-                "start_time": _safe_float(nr.get("start_time"), 0.0),
-                "end_time": _safe_float(nr.get("end_time"), 0.0),
-                "duration": _safe_float(nr.get("duration"), 0.0),
-                "velocity": _safe_int(nr.get("velocity"), 0),
-                "cluster_id": _safe_int(nr.get("cluster_id"), -1),
-                "match_type": _safe_str(nr.get("match_type"), "unaligned"),
-                "error_category": _safe_str(nr.get("error_category"), "0"),
-                "signed_timing_error": _safe_float(nr.get("signed_timing_error"), 0.0),
-                "pitch_mismatch_error": _safe_int(nr.get("pitch_mismatch_error"), 0),
-                "duration_error": _safe_float(nr.get("duration_error"), 0.0),
-                "tempo_evenness": _safe_float(nr.get("tempo_evenness"), 0.0),
-                "dynamic_jerkiness": _safe_float(nr.get("dynamic_jerkiness"), 0.0),
-                "timing_error_category": _safe_str(nr.get("timing_error_category"), "0"),
-                "pitch_error_category": _safe_str(nr.get("pitch_error_category"), "0"),
-                "duration_error_category": _safe_str(nr.get("duration_error_category"), "0"),
-                "dynamic_jerkiness_category": _safe_str(nr.get("dynamic_jerkiness_category"), "0"),
-                "tempo_evenness_category": _safe_str(nr.get("tempo_evenness_category"), "0"),
-                "error_cost": _safe_float(nr.get("error_cost"), 0.0),
-                "mapped_start_time": _safe_float(nr.get("mapped_start_time"), 0.0),
-                "previous_time_offset": _safe_float(nr.get("previous_time_offset"), 0.0),
-                "next_time_offset": _safe_float(nr.get("next_time_offset"), 0.0),
-            })
-        
+            nr = dict(zip(note_columns, note_row, strict=False))
+            notes.append(
+                {
+                    "ref_note_index": _safe_int(nr.get("ref_note_index"), -1),
+                    "pitch": _safe_int(nr.get("pitch"), 0),
+                    "start_time": _safe_float(nr.get("start_time"), 0.0),
+                    "end_time": _safe_float(nr.get("end_time"), 0.0),
+                    "duration": _safe_float(nr.get("duration"), 0.0),
+                    "velocity": _safe_int(nr.get("velocity"), 0),
+                    "cluster_id": _safe_int(nr.get("cluster_id"), -1),
+                    "match_type": _safe_str(nr.get("match_type"), "unaligned"),
+                    "error_category": _safe_str(nr.get("error_category"), "0"),
+                    "signed_timing_error": _safe_float(
+                        nr.get("signed_timing_error"), 0.0
+                    ),
+                    "pitch_mismatch_error": _safe_int(
+                        nr.get("pitch_mismatch_error"), 0
+                    ),
+                    "duration_error": _safe_float(nr.get("duration_error"), 0.0),
+                    "tempo_evenness": _safe_float(nr.get("tempo_evenness"), 0.0),
+                    "dynamic_jerkiness": _safe_float(nr.get("dynamic_jerkiness"), 0.0),
+                    "timing_error_category": _safe_str(
+                        nr.get("timing_error_category"), "0"
+                    ),
+                    "pitch_error_category": _safe_str(
+                        nr.get("pitch_error_category"), "0"
+                    ),
+                    "duration_error_category": _safe_str(
+                        nr.get("duration_error_category"), "0"
+                    ),
+                    "dynamic_jerkiness_category": _safe_str(
+                        nr.get("dynamic_jerkiness_category"), "0"
+                    ),
+                    "tempo_evenness_category": _safe_str(
+                        nr.get("tempo_evenness_category"), "0"
+                    ),
+                    "error_cost": _safe_float(nr.get("error_cost"), 0.0),
+                    "mapped_start_time": _safe_float(nr.get("mapped_start_time"), 0.0),
+                    "previous_time_offset": _safe_float(
+                        nr.get("previous_time_offset"), 0.0
+                    ),
+                    "next_time_offset": _safe_float(nr.get("next_time_offset"), 0.0),
+                }
+            )
+
         # Count match types for summary
         matched_count = sum(1 for n in notes if n.get("match_type") == "matched")
         missed_count = sum(1 for n in notes if n.get("match_type") == "missed")
         additional_count = sum(1 for n in notes if n.get("match_type") == "additional")
-        
+
         # For backward compatibility, if num_notes is 0, calculate from notes list
         num_notes_val = _safe_int(row_dict.get("num_notes"), 0)
         dtw_cost_val = _safe_float(row_dict.get("dtw_cost"), 0.0)
         if num_notes_val == 0 and len(notes) > 0:
             num_notes_val = len(notes)
-            
+
         normalized_dtw_cost_val = _safe_float(row_dict.get("normalized_dtw_cost"), 0.0)
         if normalized_dtw_cost_val == 0.0 and num_notes_val > 0:
             normalized_dtw_cost_val = dtw_cost_val / num_notes_val
-        
+
         # Parse detailed stats if present
         detailed_stats = {}
         if row_dict.get("detailed_stats"):
@@ -1236,12 +1338,16 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
 
         ref_id = _safe_int(row_dict.get("reference_id"), 0)
         raw_ref_title = _safe_str(row_dict.get("ref_title"), "")
-        resolved_ref_title = raw_ref_title if raw_ref_title.strip() else _safe_str(ref_title_map.get(ref_id), "")
+        resolved_ref_title = (
+            raw_ref_title
+            if raw_ref_title.strip()
+            else _safe_str(ref_title_map.get(ref_id), "")
+        )
 
         # Build span dictionary with analysis_results structure for API compatibility
         span_obj = AlignmentResult(
             cost=dtw_cost_val,
-            path=[], # Path is not stored in DB currently
+            path=[],  # Path is not stored in DB currently
             perf_start=_safe_int(row_dict.get("start_note_index")),
             perf_end=_safe_int(row_dict.get("end_note_index")),
             ref_id=ref_id,
@@ -1253,20 +1359,26 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
             num_extra_notes=_safe_int(row_dict.get("num_extra_notes"), 0),
             num_missed_notes=_safe_int(row_dict.get("num_missed_notes"), 0),
             notes_per_second=_safe_float(row_dict.get("notes_per_second"), 0.0),
-            avg_absolute_duration_error=_safe_float(row_dict.get("avg_absolute_duration_error"), 0.0),
-            avg_absolute_tempo_evenness=_safe_float(row_dict.get("avg_absolute_tempo_evenness"), 0.0),
-            avg_absolute_dynamic_jerkiness=_safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
+            avg_absolute_duration_error=_safe_float(
+                row_dict.get("avg_absolute_duration_error"), 0.0
+            ),
+            avg_absolute_tempo_evenness=_safe_float(
+                row_dict.get("avg_absolute_tempo_evenness"), 0.0
+            ),
+            avg_absolute_dynamic_jerkiness=_safe_float(
+                row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0
+            ),
             togetherness_score=_safe_float(row_dict.get("togetherness_score"), 0.0),
             average_onset_error=_safe_float(row_dict.get("average_onset_error"), 0.0),
             num_notes=num_notes_val,
             normalized_dtw_cost=normalized_dtw_cost_val,
-            detailed_stats=detailed_stats
+            detailed_stats=detailed_stats,
         )
-        
+
         # Add notes to detailed_stats for compatibility with existing code that expects them in analysis_results
         span_obj.detailed_stats["notes"] = notes
         span_obj.detailed_stats["reference_notes"] = []
-        
+
         # For backward compatibility with code expecting a dictionary
         span_dict = {
             "span_id": span_obj.span_id,
@@ -1276,7 +1388,7 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
             "end_note_index": span_obj.perf_end,
             "start_time": _safe_float(row_dict.get("start_time"), 0.0),
             "end_time": _safe_float(row_dict.get("end_time"), 0.0),
-            "alignment_result": span_obj, # Include the object itself
+            "alignment_result": span_obj,  # Include the object itself
             "analysis_results": {
                 "dtw_cost": dtw_cost_val,
                 "avg_tempo_ratio": 1.0,
@@ -1302,17 +1414,15 @@ def _reconstruct_spans_from_db(cursor, session_id: int) -> List[Dict[str, Any]]:
                 "velocity_stats": detailed_stats.get("velocity_stats", {}),
                 "duration_stats": detailed_stats.get("duration_stats", {}),
                 "notes": notes,
-                "reference_notes": [], 
+                "reference_notes": [],
             },
         }
         spans.append(span_dict)
-    
+
     return spans
 
 
-def get_session_by_filename(
-    filename: str, db_path: str = DB_PATH
-) -> Optional[Dict]:
+def get_session_by_filename(filename: str, db_path: str = DB_PATH) -> dict | None:
     """
     Retrieves a practice session by filename (checks by basename to handle different paths).
     Returns the session data with spans reconstructed from normalized tables.
@@ -1371,23 +1481,21 @@ def get_session_by_filename(
             conn.close()
 
 
-def get_session_by_id(
-    session_id: int, db_path: str = DB_PATH
-) -> Optional[Dict]:
+def get_session_by_id(session_id: int, db_path: str = DB_PATH) -> dict | None:
     """
     Retrieves a single practice session record with spans reconstructed from normalized tables.
-    
+
     Args:
         session_id: The session ID to retrieve
         db_path: Path to database file
-        
+
     Returns:
         Session dictionary with spans array, or None if not found
     """
     abs_db_path = os.path.abspath(db_path)
     logger.info(f"=== GET_SESSION_BY_ID (session {session_id}) ===")
     logger.info(f"Database path: {abs_db_path}")
-    
+
     conn = None
     try:
         conn = sqlite3.connect(db_path)
@@ -1414,11 +1522,48 @@ def get_session_by_id(
 
         # Reconstruct spans from normalized tables
         session_data["spans"] = _reconstruct_spans_from_db(cursor, session_id)
-        
+
         # Log first span for debugging
         if session_data["spans"]:
             first_span = session_data["spans"][0]
-            logger.info(f"GET - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}")
+            logger.info(
+                f"GET - First span: start={first_span.get('start_time')}, end={first_span.get('end_time')}"
+            )
+
+        # #region agent log
+        try:
+            spans = session_data.get("spans") or []
+            fs = spans[0] if spans else {}
+            far = fs.get("analysis_results") if isinstance(fs, dict) else {}
+            fn = far.get("notes") if isinstance(far, dict) else None
+            with open("/mnt/d/audio/ppa/.cursor/debug-fea3ee.log", "a", encoding="utf-8") as _dbg:
+                _dbg.write(
+                    json.dumps(
+                        {
+                            "sessionId": "fea3ee",
+                            "runId": "pre-fix",
+                            "hypothesisId": "B",
+                            "location": "db_manager.get_session_by_id:response",
+                            "message": "session GET first span stats",
+                            "data": {
+                                "session_id": session_id,
+                                "span_count": len(spans),
+                                "num_notes_field": far.get("num_notes")
+                                if isinstance(far, dict)
+                                else None,
+                                "percent_right": far.get("percent_right_notes")
+                                if isinstance(far, dict)
+                                else None,
+                                "notes_list_len": len(fn) if isinstance(fn, list) else None,
+                            },
+                            "timestamp": int(__import__("time").time() * 1000),
+                        }
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+        # #endregion
 
         return session_data
 
@@ -1430,11 +1575,11 @@ def get_session_by_id(
             conn.close()
 
 
-def get_session_span_by_index(
+def get_session_span_by_index(  # noqa: C901
     session_id: int,
     span_index: int,
     db_path: str = DB_PATH,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Retrieve a single span by its 0-based index within a session.
 
@@ -1478,7 +1623,7 @@ def get_session_span_by_index(
             return None
 
         span_columns = [col[0] for col in cursor.description]
-        row_dict = dict(zip(span_columns, span_row))
+        row_dict = dict(zip(span_columns, span_row, strict=False))
         span_id_db = row_dict["id"]
 
         cursor.execute(
@@ -1498,9 +1643,9 @@ def get_session_span_by_index(
 
         note_columns = [col[0] for col in cursor.description]
         note_rows = cursor.fetchall()
-        notes: List[Dict[str, Any]] = []
+        notes: list[dict[str, Any]] = []
         for note_row in note_rows:
-            nr = dict(zip(note_columns, note_row))
+            nr = dict(zip(note_columns, note_row, strict=False))
             notes.append(
                 {
                     "ref_note_index": _safe_int(nr.get("ref_note_index"), -1),
@@ -1512,19 +1657,35 @@ def get_session_span_by_index(
                     "cluster_id": _safe_int(nr.get("cluster_id"), -1),
                     "match_type": _safe_str(nr.get("match_type"), "unaligned"),
                     "error_category": _safe_str(nr.get("error_category"), "0"),
-                    "signed_timing_error": _safe_float(nr.get("signed_timing_error"), 0.0),
-                    "pitch_mismatch_error": _safe_int(nr.get("pitch_mismatch_error"), 0),
+                    "signed_timing_error": _safe_float(
+                        nr.get("signed_timing_error"), 0.0
+                    ),
+                    "pitch_mismatch_error": _safe_int(
+                        nr.get("pitch_mismatch_error"), 0
+                    ),
                     "duration_error": _safe_float(nr.get("duration_error"), 0.0),
                     "tempo_evenness": _safe_float(nr.get("tempo_evenness"), 0.0),
                     "dynamic_jerkiness": _safe_float(nr.get("dynamic_jerkiness"), 0.0),
-                    "timing_error_category": _safe_str(nr.get("timing_error_category"), "0"),
-                    "pitch_error_category": _safe_str(nr.get("pitch_error_category"), "0"),
-                    "duration_error_category": _safe_str(nr.get("duration_error_category"), "0"),
-                    "dynamic_jerkiness_category": _safe_str(nr.get("dynamic_jerkiness_category"), "0"),
-                    "tempo_evenness_category": _safe_str(nr.get("tempo_evenness_category"), "0"),
+                    "timing_error_category": _safe_str(
+                        nr.get("timing_error_category"), "0"
+                    ),
+                    "pitch_error_category": _safe_str(
+                        nr.get("pitch_error_category"), "0"
+                    ),
+                    "duration_error_category": _safe_str(
+                        nr.get("duration_error_category"), "0"
+                    ),
+                    "dynamic_jerkiness_category": _safe_str(
+                        nr.get("dynamic_jerkiness_category"), "0"
+                    ),
+                    "tempo_evenness_category": _safe_str(
+                        nr.get("tempo_evenness_category"), "0"
+                    ),
                     "error_cost": _safe_float(nr.get("error_cost"), 0.0),
                     "mapped_start_time": _safe_float(nr.get("mapped_start_time"), 0.0),
-                    "previous_time_offset": _safe_float(nr.get("previous_time_offset"), 0.0),
+                    "previous_time_offset": _safe_float(
+                        nr.get("previous_time_offset"), 0.0
+                    ),
                     "next_time_offset": _safe_float(nr.get("next_time_offset"), 0.0),
                 }
             )
@@ -1564,16 +1725,28 @@ def get_session_span_by_index(
                 "missed_count": missed_count,
                 "additional_count": additional_count,
                 "num_right_notes": _safe_int(row_dict.get("num_right_notes"), 0),
-                "percent_right_notes": _safe_float(row_dict.get("percent_right_notes"), 0.0),
+                "percent_right_notes": _safe_float(
+                    row_dict.get("percent_right_notes"), 0.0
+                ),
                 "num_wrong_notes": _safe_int(row_dict.get("num_wrong_notes"), 0),
                 "num_extra_notes": _safe_int(row_dict.get("num_extra_notes"), 0),
                 "num_missed_notes": _safe_int(row_dict.get("num_missed_notes"), 0),
                 "notes_per_second": _safe_float(row_dict.get("notes_per_second"), 0.0),
-                "avg_absolute_duration_error": _safe_float(row_dict.get("avg_absolute_duration_error"), 0.0),
-                "avg_absolute_tempo_evenness": _safe_float(row_dict.get("avg_absolute_tempo_evenness"), 0.0),
-                "avg_absolute_dynamic_jerkiness": _safe_float(row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0),
-                "togetherness_score": _safe_float(row_dict.get("togetherness_score"), 0.0),
-                "average_onset_error": _safe_float(row_dict.get("average_onset_error"), 0.0),
+                "avg_absolute_duration_error": _safe_float(
+                    row_dict.get("avg_absolute_duration_error"), 0.0
+                ),
+                "avg_absolute_tempo_evenness": _safe_float(
+                    row_dict.get("avg_absolute_tempo_evenness"), 0.0
+                ),
+                "avg_absolute_dynamic_jerkiness": _safe_float(
+                    row_dict.get("avg_absolute_dynamic_jerkiness"), 0.0
+                ),
+                "togetherness_score": _safe_float(
+                    row_dict.get("togetherness_score"), 0.0
+                ),
+                "average_onset_error": _safe_float(
+                    row_dict.get("average_onset_error"), 0.0
+                ),
                 "num_notes": num_notes_val,
                 "normalized_dtw_cost": normalized_dtw_cost_val,
                 "timing_stats": detailed_stats.get("timing_stats", {}),
@@ -1595,26 +1768,26 @@ def get_session_span_by_index(
 
 def update_session_spans(
     session_id: int,
-    spans_analysis: List[Dict[str, Any]],
+    spans_analysis: list[dict[str, Any]],
     db_path: str = DB_PATH,
 ) -> bool:
     """
     Updates the spans for an existing practice session using normalized relational storage.
     Deletes existing spans/notes and inserts new ones in a single transaction.
-    
+
     Args:
         session_id: The session ID to update
         spans_analysis: Updated list of span analysis data
         db_path: Path to database file
-        
+
     Returns:
         True if update was successful, False otherwise
     """
     abs_db_path = os.path.abspath(db_path)
-    logger.info(f"=== UPDATE_SESSION_SPANS ===")
+    logger.info("=== UPDATE_SESSION_SPANS ===")
     logger.info(f"Database path: {abs_db_path}")
     logger.info(f"Database exists: {os.path.exists(abs_db_path)}")
-    
+
     conn = None
     try:
         conn = sqlite3.connect(db_path)
@@ -1622,20 +1795,97 @@ def update_session_spans(
         cursor.execute("PRAGMA foreign_keys = ON")
 
         # Check if session exists
-        cursor.execute(
-            f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,)
-        )
+        cursor.execute(f"SELECT id FROM {SESSION_TABLE} WHERE id = ?", (session_id,))
         existing = cursor.fetchone()
         if not existing:
             logger.warning(f"Session {session_id} not found for update")
             return False
-        
+
         # Log what we're about to save
         if spans_analysis:
             first_new_span = spans_analysis[0]
-            logger.info(f"SAVING - First span: start={first_new_span.get('start_time')}, end={first_new_span.get('end_time')}")
-        
+            logger.info(
+                f"SAVING - First span: start={first_new_span.get('start_time')}, end={first_new_span.get('end_time')}"
+            )
+
         logger.info(f"Updating session {session_id} with {len(spans_analysis)} spans")
+
+        # #region agent log
+        try:
+            _s0 = spans_analysis[0] if spans_analysis else {}
+            _ar = _s0.get("analysis_results") if isinstance(_s0, dict) else None
+            with open("/mnt/d/audio/ppa/.cursor/debug-fea3ee.log", "a", encoding="utf-8") as _dbg:
+                _dbg.write(
+                    json.dumps(
+                        {
+                            "sessionId": "fea3ee",
+                            "runId": "pre-fix",
+                            "hypothesisId": "A",
+                            "location": "db_manager.update_session_spans:before_delete",
+                            "message": "PUT spans payload (first span)",
+                            "data": {
+                                "session_id": session_id,
+                                "span_count": len(spans_analysis),
+                                "first_keys": sorted(_s0.keys())
+                                if isinstance(_s0, dict)
+                                else [],
+                                "has_analysis_results": bool(_ar),
+                                "first_notes_len": len((_ar or {}).get("notes") or [])
+                                if isinstance(_ar, dict)
+                                else 0,
+                            },
+                            "timestamp": int(__import__("time").time() * 1000),
+                        }
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+        # #endregion
+
+        existing_spans = _reconstruct_spans_from_db(cursor, session_id)
+        by_span_id: dict[str, dict[str, Any]] = {
+            str(s["span_id"]): s for s in existing_spans if s.get("span_id")
+        }
+        merged_spans: list[dict[str, Any]] = []
+        for span in spans_analysis:
+            span = _ensure_span_id(dict(span))
+            sid = str(span.get("span_id") or "")
+            if sid and sid in by_span_id:
+                merged_spans.append(_merge_span_update(by_span_id[sid], span))
+            else:
+                merged_spans.append(span)
+
+        # #region agent log
+        try:
+            _m0 = merged_spans[0] if merged_spans else {}
+            _mar = _m0.get("analysis_results") if isinstance(_m0, dict) else None
+            with open("/mnt/d/audio/ppa/.cursor/debug-fea3ee.log", "a", encoding="utf-8") as _dbg:
+                _dbg.write(
+                    json.dumps(
+                        {
+                            "sessionId": "fea3ee",
+                            "runId": "post-fix",
+                            "hypothesisId": "A",
+                            "location": "db_manager.update_session_spans:after_merge",
+                            "message": "merged first span note stats",
+                            "data": {
+                                "session_id": session_id,
+                                "first_notes_len": len((_mar or {}).get("notes") or [])
+                                if isinstance(_mar, dict)
+                                else 0,
+                                "num_notes": _mar.get("num_notes")
+                                if isinstance(_mar, dict)
+                                else None,
+                            },
+                            "timestamp": int(__import__("time").time() * 1000),
+                        }
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+        # #endregion
 
         # Delete old spans (cascade deletes notes due to foreign key)
         cursor.execute(
@@ -1646,19 +1896,20 @@ def update_session_spans(
         logger.info(f"Deleted {deleted_count} old spans")
 
         # Insert new spans and notes
-        for span in spans_analysis:
+        for span in merged_spans:
             _insert_span_and_notes(cursor, session_id, span)
 
         conn.commit()
         logger.info(f"Committed transaction for session {session_id}")
-        
+
         # Verify by counting new spans
         cursor.execute(
-            f"SELECT COUNT(*) FROM {SPANS_TABLE} WHERE session_id = ?", (session_id,)
+            f"SELECT COUNT(*) FROM {SPANS_TABLE} WHERE session_id = ?",
+            (session_id,),
         )
         span_count = cursor.fetchone()[0]
         logger.info(f"Verified: Session {session_id} now has {span_count} spans")
-        
+
         return True
 
     except sqlite3.Error as e:
@@ -1671,7 +1922,7 @@ def update_session_spans(
             conn.close()
 
 
-def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
+def get_all_sessions(db_path: str = DB_PATH) -> list[dict]:
     """
     Retrieves all practice sessions from the database.
     Returns a list of sessions with basic info for listing purposes.
@@ -1695,7 +1946,7 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
             duration = _safe_float(row[3], 0.0)
             user_score = _safe_float(row[4], 0.0)
             audio_filepath = _safe_str(row[5], "")
-            
+
             # Extract title from filename (basename without extension)
             title = os.path.basename(filename)
             if title.endswith(".mid"):
@@ -1705,7 +1956,11 @@ def get_all_sessions(db_path: str = DB_PATH) -> List[Dict]:
             session_info = {
                 "id": session_id,
                 "title": title,
-                "date": timestamp.split("T")[0] if "T" in timestamp else timestamp[:10] if len(timestamp) >= 10 else timestamp,
+                "date": timestamp.split("T")[0]
+                if "T" in timestamp
+                else timestamp[:10]
+                if len(timestamp) >= 10
+                else timestamp,
                 "status": "Analyzed",  # Default status,
                 "duration": duration,
                 "user_score": user_score,
@@ -1729,17 +1984,17 @@ def get_note_statistics(
     reference_id: int,
     ref_note_index: int,
     db_path: str = DB_PATH,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Get aggregate statistics for a specific note across all practice sessions.
-    
+
     This enables efficient SQL-based aggregation without loading JSON blobs.
-    
+
     Args:
         reference_id: The reference MIDI ID
         ref_note_index: The note index within the reference (e.g., note #339)
         db_path: Path to database file
-        
+
     Returns:
         Dictionary with aggregate statistics, or None if no data found:
         {
@@ -1764,7 +2019,7 @@ def get_note_statistics(
         # Main aggregation query
         cursor.execute(
             f"""
-            SELECT 
+            SELECT
                 COUNT(pn.id) as times_played,
                 AVG(pn.signed_timing_error) as avg_timing_error,
                 MIN(pn.signed_timing_error) as min_timing_error,
@@ -1779,16 +2034,16 @@ def get_note_statistics(
             (reference_id, ref_note_index),
         )
         row = cursor.fetchone()
-        
+
         if not row or row[0] == 0:
             return None
-        
+
         times_played = row[0]
-        
+
         # Calculate standard deviation for timing error
         cursor.execute(
             f"""
-            SELECT 
+            SELECT
                 SUM((pn.signed_timing_error - ?) * (pn.signed_timing_error - ?)) / ?
             FROM {NOTES_TABLE} pn
             JOIN {SPANS_TABLE} ps ON pn.span_id = ps.id
@@ -1797,8 +2052,10 @@ def get_note_statistics(
             (row[1], row[1], times_played, reference_id, ref_note_index),
         )
         variance_row = cursor.fetchone()
-        std_timing_error = (variance_row[0] ** 0.5) if variance_row and variance_row[0] else 0.0
-        
+        std_timing_error = (
+            (variance_row[0] ** 0.5) if variance_row and variance_row[0] else 0.0
+        )
+
         # Get match type distribution
         cursor.execute(
             f"""
@@ -1812,7 +2069,7 @@ def get_note_statistics(
         )
         match_type_rows = cursor.fetchall()
         match_type_counts = {match_type: count for match_type, count in match_type_rows}
-        
+
         return {
             "reference_id": reference_id,
             "ref_note_index": ref_note_index,
@@ -1838,14 +2095,14 @@ def get_note_statistics(
 def get_reference_statistics(
     reference_id: int,
     db_path: str = DB_PATH,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Get aggregate statistics for an entire reference piece across all practice sessions.
-    
+
     Args:
         reference_id: The reference MIDI ID
         db_path: Path to database file
-        
+
     Returns:
         Dictionary with aggregate statistics for the entire piece:
         {
@@ -1877,7 +2134,7 @@ def get_reference_statistics(
                 FROM {NOTES_TABLE}
                 GROUP BY span_id
             )
-            SELECT 
+            SELECT
                 COUNT(DISTINCT ps.session_id) as total_sessions,
                 COUNT(DISTINCT ps.id) as total_spans,
                 COUNT(pn.id) as total_notes,
@@ -1908,14 +2165,14 @@ def get_reference_statistics(
             (reference_id,),
         )
         row = cursor.fetchone()
-        
+
         if not row or row[0] == 0:
             return None
-        
+
         # Find problematic notes (highest average error cost)
         cursor.execute(
             f"""
-            SELECT 
+            SELECT
                 pn.ref_note_index,
                 AVG(pn.error_cost) as avg_error,
                 COUNT(*) as times_played
@@ -1934,7 +2191,7 @@ def get_reference_statistics(
             {"ref_note_index": r[0], "avg_error": r[1], "times_played": r[2]}
             for r in problematic_rows
         ]
-        
+
         return {
             "reference_id": reference_id,
             "total_practice_sessions": row[0],
@@ -1959,19 +2216,19 @@ def get_reference_statistics(
             conn.close()
 
 
-def get_aggregate_note_statistics(
+def get_aggregate_note_statistics(  # noqa: C901
     reference_id: int,
     db_path: str = DB_PATH,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """
     Get aggregate statistics for all notes in a reference across all performances.
-    
+
     This computes average values for each reference note index, normalized per performance.
-    
+
     Args:
         reference_id: The reference MIDI ID
         db_path: Path to database file
-        
+
     Returns:
         List of dictionaries with aggregate statistics for each note index.
     """
@@ -1983,7 +2240,7 @@ def get_aggregate_note_statistics(
         # Fetch all matched notes for this reference, grouped by span
         cursor.execute(
             f"""
-            SELECT 
+            SELECT
                 pn.span_id,
                 pn.ref_note_index,
                 pn.signed_timing_error,
@@ -2005,12 +2262,12 @@ def get_aggregate_note_statistics(
             (reference_id,),
         )
         rows = cursor.fetchall()
-        
+
         if not rows:
             return []
-            
+
         # Group by span to normalize per performance
-        spans_data: Dict[int, List[Dict[str, Any]]] = {}
+        spans_data: dict[int, list[dict[str, Any]]] = {}
         for row in rows:
             (
                 span_id,
@@ -2050,7 +2307,7 @@ def get_aggregate_note_statistics(
 
         # Compute cluster offsets per span (difference from centroid)
         for notes in spans_data.values():
-            cluster_groups: Dict[int, List[Dict[str, Any]]] = {}
+            cluster_groups: dict[int, list[dict[str, Any]]] = {}
             for n in notes:
                 cid = n.get("cluster_id")
                 if cid is None or cid < 0:
@@ -2068,7 +2325,14 @@ def get_aggregate_note_statistics(
         # Other metrics use category-based aggregation or raw averages
         scaled_metrics = ["velocity"]
         # Raw value metrics
-        raw_metrics = ["timing", "duration", "jerkiness", "evenness", "pitch", "cluster_offset"]
+        raw_metrics = [
+            "timing",
+            "duration",
+            "jerkiness",
+            "evenness",
+            "pitch",
+            "cluster_offset",
+        ]
         # Category metrics (for majority voting)
         category_metrics = {
             "timing": "timing_category",
@@ -2076,10 +2340,10 @@ def get_aggregate_note_statistics(
             "jerkiness": "jerkiness_category",
             "evenness": "evenness_category",
         }
-        
-        note_aggregates: Dict[int, Dict[str, Any]] = {}
+
+        note_aggregates: dict[int, dict[str, Any]] = {}
         note_counts: defaultdict[int, int] = defaultdict(int)
-        
+
         for notes in spans_data.values():
             for n in notes:
                 note_counts[n["ref_idx"]] += 1
@@ -2092,7 +2356,7 @@ def get_aggregate_note_statistics(
                 min_v = min(vals)
                 max_v = max(vals)
                 range_v = max_v - min_v
-                
+
                 for n in notes:
                     val = n.get(metric)
                     if val is None:
@@ -2102,7 +2366,7 @@ def get_aggregate_note_statistics(
                         norm_val = 2 * ((val - min_v) / range_v) - 1
                     else:
                         norm_val = 0.0
-                    
+
                     ref_idx = n["ref_idx"]
                     if ref_idx not in note_aggregates:
                         note_aggregates[ref_idx] = {
@@ -2118,24 +2382,24 @@ def get_aggregate_note_statistics(
                             "jerkiness_categories": [],
                             "evenness_categories": [],
                         }
-                    
+
                     note_aggregates[ref_idx][metric]["sum"] += norm_val
                     note_aggregates[ref_idx][metric]["count"] += 1
-            
+
             # Process raw metrics without normalization
             for metric in raw_metrics:
                 if metric == "cluster_offset":
                     continue  # Handled separately below
-                
+
                 vals = [n.get(metric) for n in notes if n.get(metric) is not None]
                 if not vals:
                     continue
-                
+
                 for n in notes:
                     val = n.get(metric)
                     if val is None:
                         continue
-                    
+
                     ref_idx = n["ref_idx"]
                     if ref_idx not in note_aggregates:
                         note_aggregates[ref_idx] = {
@@ -2151,28 +2415,32 @@ def get_aggregate_note_statistics(
                             "jerkiness_categories": [],
                             "evenness_categories": [],
                         }
-                    
+
                     note_aggregates[ref_idx][metric]["sum"] += val
                     note_aggregates[ref_idx][metric]["count"] += 1
-                    
+
                     # Collect categories for majority voting
                     if metric in category_metrics:
                         cat_key = category_metrics[metric]
                         category = n.get(cat_key, "0")
-                        note_aggregates[ref_idx][f"{metric}_categories"].append(category)
-                    
+                        note_aggregates[ref_idx][f"{metric}_categories"].append(
+                            category
+                        )
+
                     # Collect categories for majority voting
                     if metric in category_metrics:
                         cat_key = category_metrics[metric]
                         category = n.get(cat_key, "0")
-                        note_aggregates[ref_idx][f"{metric}_categories"].append(category)
-            
+                        note_aggregates[ref_idx][f"{metric}_categories"].append(
+                            category
+                        )
+
             # Process cluster offsets (similar to scaled but computed per span)
             for n in notes:
                 cluster_offset_val = n.get("cluster_offset")
                 if cluster_offset_val is None:
                     continue
-                    
+
                 ref_idx = n["ref_idx"]
                 if ref_idx not in note_aggregates:
                     note_aggregates[ref_idx] = {
@@ -2188,33 +2456,44 @@ def get_aggregate_note_statistics(
                         "jerkiness_categories": [],
                         "evenness_categories": [],
                     }
-                
+
                 note_aggregates[ref_idx]["cluster_offset"]["sum"] += cluster_offset_val
                 note_aggregates[ref_idx]["cluster_offset"]["count"] += 1
-                    
+
         # Final result list with majority vote for categories
-        result: List[Dict[str, Any]] = []
+        result: list[dict[str, Any]] = []
         for ref_idx, stats in note_aggregates.items():
-            aggregated: Dict[str, Any] = {
+            aggregated: dict[str, Any] = {
                 "ref_note_index": ref_idx,
                 "times_played": note_counts.get(ref_idx, 0),
             }
-            
+
             # Add averaged metrics
-            for metric in ["velocity", "timing", "duration", "jerkiness", "evenness", "pitch", "cluster_offset"]:
+            for metric in [
+                "velocity",
+                "timing",
+                "duration",
+                "jerkiness",
+                "evenness",
+                "pitch",
+                "cluster_offset",
+            ]:
                 if stats[metric]["count"] > 0:
-                    aggregated[f"avg_{metric}"] = stats[metric]["sum"] / stats[metric]["count"]
-            
+                    aggregated[f"avg_{metric}"] = (
+                        stats[metric]["sum"] / stats[metric]["count"]
+                    )
+
             # Add majority vote categories
             for cat_metric in ["timing", "duration", "jerkiness", "evenness"]:
                 categories = stats.get(f"{cat_metric}_categories", [])
                 if categories:
                     # Find most common category (majority vote)
                     from collections import Counter
+
                     category_counts = Counter(categories)
                     most_common_category = category_counts.most_common(1)[0][0]
                     aggregated[f"dominant_{cat_metric}_category"] = most_common_category
-                    
+
             result.append(aggregated)
 
         result.sort(key=lambda x: x.get("ref_note_index", 0))

@@ -15,12 +15,10 @@ import { useReferences } from './hooks/useReferences'
  */
 const HomePage = () => {
   const navigate = useNavigate()
-  const [selectedFile, setSelectedFile] = React.useState(null)
   const [isUploading, setIsUploading] = React.useState(false)
   const [uploadError, setUploadError] = React.useState(null)
 
-  const handleFileSelected = (file) => {
-    setSelectedFile(file)
+  const handleFileSelected = () => {
     setUploadError(null)
   }
 

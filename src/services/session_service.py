@@ -77,7 +77,9 @@ class SessionService:
         session.scan_and_identify(reference_library)
         session.create_performances(reference_library)
         session.process_all_results()
-        session_id = session.save_to_db(self.session_repo.db_path, original_filename=str(saved_file_path))
+        session_id = session.save_to_db(
+            self.session_repo.db_path, original_filename=str(saved_file_path)
+        )
         if not session_id:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

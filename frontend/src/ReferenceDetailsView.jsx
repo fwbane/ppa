@@ -223,13 +223,6 @@ const ReferenceDetailsView = () => {
     setTimeWindow({ start: range[0], end: range[1] })
   }, [])
 
-  const formatNumber = React.useCallback((value, decimals = 1) => {
-    if (!Number.isFinite(value)) {
-      return 'N/A'
-    }
-    return Number(value).toFixed(decimals)
-  }, [])
-
   const historyColumns = React.useMemo(
     () => [
       {

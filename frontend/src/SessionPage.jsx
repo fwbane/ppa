@@ -75,8 +75,7 @@ const SessionPage = () => {
   const navigate = useNavigate()
   const numericSessionId = Number(sessionId)
 
-  const [currentTime, setCurrentTime] = React.useState(0)
-  const [audioUrl, setAudioUrl] = React.useState(null)
+  const [audioUrl] = React.useState(null)
   const [sessionData, setSessionData] = React.useState(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
@@ -103,10 +102,6 @@ const SessionPage = () => {
   })
   const [references, setReferences] = React.useState([])
   const [isLoadingReferences, setIsLoadingReferences] = React.useState(false)
-
-  // Track which segments are new (need alignment) and which are deleted
-  const [newSegmentIds, setNewSegmentIds] = React.useState(new Set())
-  const [deletedSegmentIds, setDeletedSegmentIds] = React.useState(new Set())
 
   // Fetch references for add span dialog
   React.useEffect(() => {
@@ -172,8 +167,6 @@ const SessionPage = () => {
             }
           })
           setSegments(transformedSegments)
-          setNewSegmentIds(new Set())
-          setDeletedSegmentIds(new Set())
 
           // Initialize time window from first span (once)
           if (transformedSegments.length > 0) {
@@ -284,7 +277,6 @@ const SessionPage = () => {
     }
 
     setSegments((prev) => [...prev, newSegment])
-    setNewSegmentIds((prev) => new Set([...prev, newId]))
     setAddSpanDialogOpen(false)
     setNewSpan({ ref_id: '', startTime: '', endTime: '' })
   }
@@ -300,15 +292,6 @@ const SessionPage = () => {
       return prev.filter((seg) => seg.id !== segmentId)
     })
 
-    if (segmentId.startsWith('new-')) {
-      setNewSegmentIds((prev) => {
-        const newSet = new Set(prev)
-        newSet.delete(segmentId)
-        return newSet
-      })
-    } else {
-      setDeletedSegmentIds((prev) => new Set([...prev, segmentId]))
-    }
   }, [])
 
   // Handle row click to snap to span
@@ -511,10 +494,6 @@ const SessionPage = () => {
     [handleSegmentTimeUpdate, handleDeleteSpan, numericSessionId, navigate],
   )
 
-  const handleTimeUpdate = React.useCallback((time) => {
-    setCurrentTime(time)
-  }, [])
-
   const handleSave = async () => {
     if (!sessionId) {
       return
@@ -684,7 +663,7 @@ const SessionPage = () => {
           Audio Player
         </Typography>
         {audioUrl ? (
-          <AudioPlayer src={audioUrl} onTimeUpdate={handleTimeUpdate} controls={true} />
+          <AudioPlayer src={audioUrl} controls={true} />
         ) : (
           <Typography variant="body2" color="text.secondary">
             Audio player will be available when audio file is connected.

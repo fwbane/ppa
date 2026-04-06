@@ -19,4 +19,6 @@ DEFAULT_CORS_ORIGINS: list[str] = [
     "http://127.0.0.1:5173",
     "http://127.0.0.1:3000",
 ]
-CORS_ALLOW_ORIGINS: list[str] = _split_csv_env(os.getenv("PPA_CORS_ORIGINS")) or DEFAULT_CORS_ORIGINS
+CORS_ALLOW_ORIGINS: list[str] = (
+    _split_csv_env(os.getenv("PPA_CORS_ORIGINS")) or DEFAULT_CORS_ORIGINS
+)
