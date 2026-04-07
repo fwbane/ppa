@@ -7,7 +7,7 @@ from .alignmentResult import AlignmentResult
 from .common import get_logger
 from .db_manager import DB_PATH, add_practice_session
 from .dtw import (
-    get_refined_threshold,
+    get_raw_threshold,
     preprocess_sort_chords_with_map,
 )
 from .load_midi import load_midi_notes
@@ -104,7 +104,7 @@ class Session:
                 )
                 continue
             reference_notes = load_midi_notes(ref["filename"])
-            refined_threshold = get_refined_threshold(ref["filename"])
+            raw_threshold = get_raw_threshold(ref["filename"])
 
             # Translate sorted feature vector indices back to original performance note indices
             orig_start_idx = self.performance_map[match.perf_start]
@@ -116,7 +116,7 @@ class Session:
                 start_idx=orig_start_idx,
                 end_idx=orig_end_idx,
                 ref_id=match.ref_id,
-                threshold_value=refined_threshold,
+                threshold_value=raw_threshold,
             )
 
             if result.is_valid:
