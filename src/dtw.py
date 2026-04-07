@@ -147,7 +147,7 @@ def calculate_pitch_dtw_score(
     for match in matches:
         if match.value <= threshold_value:
             startidx, endidx = match.segment
-            cost = match.value
+            cost = match.value * len(reference_notes)
             return_matches.append(
                 AlignmentResult(
                     cost=cost,
@@ -204,7 +204,7 @@ def calculate_note_dtw(  # noqa: C901
         return AlignmentResult.invalid()
 
     # Raw DTW cost (not value/len(query); callers use cost / span for thresholds)
-    final_score = float(match.value)
+    final_score = float(match.value) * len(reference_notes)
 
 
     path: list[tuple[int, int]] = []
