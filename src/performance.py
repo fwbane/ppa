@@ -1,4 +1,5 @@
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,20 @@ except ImportError:
     PLOTLY_AVAILABLE = False
 
 logger = get_logger(__name__)
+
+
+@dataclass
+class MatchResolution:
+    ref_to_perf: dict[int, int]
+    additional_perf_indices: set[int]
+    perf_in_path: set[int]
+    matched_notes_data: list[tuple["Note", "Note"] | None]
+
+
+@dataclass
+class PredictionState:
+    t_perf_predicted_next: float | None
+    t_perf_last_matched_start: float
 
 
 class Performance:
@@ -317,14 +332,11 @@ class Performance:
 
         return velocity_jerk
 
-    def process_dtw_results(self) -> None:  # noqa: C901
-        """Calculates tempo-relative errors using a local, predictive model."""
+    def _get_valid_matched_indices(self) -> np.ndarray | None:
         if self.alignment_path is None:
             logger.warning("No alignment path found, skipping local tempo analysis.")
             return
 
-        # --- 1. Filter and Prepare Matched Data ---
-        # Convert to numpy array for indexing
         alignment_path_array = np.array(self.alignment_path)
         valid_mask = (alignment_path_array[:, 0] >= 0) & (
             alignment_path_array[:, 1] >= 0
@@ -335,14 +347,15 @@ class Performance:
             print("Warning: Not enough matches for local tempo analysis.")
             return None
 
-        # Handle one-to-many mappings: group matches by reference index
-        # and keep only the best (lowest cost) match per reference note
+        return matched_indices
+
+    def _resolve_primary_matches(
+        self, matched_indices: np.ndarray
+    ) -> tuple[dict[int, int], set[int]]:
         ref_to_perf_matches = defaultdict(list)
         for r_idx, p_idx in matched_indices:
             ref_to_perf_matches[r_idx].append(p_idx)
 
-        # For each reference note, find the best matching performance note
-        # by calculating alignment cost (similar to DTW distance)
         ref_to_perf = {}
         additional_perf_indices = set()
 
@@ -351,7 +364,6 @@ class Performance:
                 # Only one match, use it
                 ref_to_perf[r_idx] = perf_indices[0]
             else:
-                # Multiple matches - find the one with lowest cost
                 ref_note = self.reference_notes[r_idx]
                 best_p_idx = None
                 best_cost = float("inf")
@@ -382,162 +394,181 @@ class Performance:
                         best_cost = cost
                         best_p_idx = p_idx
 
-                # Keep the best match
                 ref_to_perf[r_idx] = best_p_idx
-                # Mark all other matches as additional
                 for p_idx in perf_indices:
                     if p_idx != best_p_idx:
                         additional_perf_indices.add(p_idx)
 
-        # perf_in_path now only includes the primary matches (best match per reference)
-        perf_in_path = set(ref_to_perf.values())
+        return ref_to_perf, additional_perf_indices
 
-        # Create a list of (Ref_Note, Perf_Note) pairs indexed by reference note index
-        # This is used for tempo ratio calculations and should only include primary matches
-        matched_notes_data = []
+    def _build_matched_notes_data(
+        self, ref_to_perf: dict[int, int]
+    ) -> list[tuple[Note, Note] | None]:
+        matched_notes_data: list[tuple[Note, Note] | None] = []
         for i, ref_note in enumerate(self.reference_notes):
             if i in ref_to_perf:
                 perf_note = self.performance_notes[ref_to_perf[i]]
                 matched_notes_data.append((ref_note, perf_note))
             else:
-                # For unmatched reference notes, append None or skip
-                # The _get_local_tempo_ratio function should handle this
                 matched_notes_data.append(None)
+        return matched_notes_data
 
-        # --- 2. Local Prediction and Evaluation ---
+    def _refine_local_match_candidates(
+        self, resolution: MatchResolution
+    ) -> MatchResolution:
+        """Placeholder for future local rematch optimization."""
+        return resolution
 
-        # The state variable to track the *predicted* starting time for the next note
-        T_perf_predicted_next = None
+    def _process_reference_note(
+        self,
+        i: int,
+        ref_note: Note,
+        resolution: MatchResolution,
+        state: PredictionState,
+    ) -> PredictionState:
+        if i in resolution.ref_to_perf:
+            # --- Matched Note ---
+            j = resolution.ref_to_perf[i]
+            perf_note = self.performance_notes[j]
 
-        # Last successfully matched performance note start time, used as anchor
-        T_perf_last_matched_start = 0.0
+            # Tagging
+            ref_note.match_type = "matched"
+            perf_note.match_type = "matched"
+            perf_note.ref_note_index = i
+            perf_note.cluster_id = ref_note.cluster_id
+            perf_note.pitch_mismatch_error = abs(ref_note.pitch - perf_note.pitch)
+            perf_note.pitch_error_category = self._assign_pitch_error_category(
+                perf_note, attribute="pitch_mismatch_error"
+            )
+            alpha_avg, tempo_std_dev = self._get_local_tempo_ratio(
+                resolution.matched_notes_data, i
+            )
 
-        for i, ref_note in enumerate(self.reference_notes):
-            if i in ref_to_perf:
-                # --- Matched Note ---
-                j = ref_to_perf[i]
-                perf_note = self.performance_notes[j]
+            perf_note.tempo_evenness = tempo_std_dev
+            perf_note.tempo_evenness_category = self._assign_tempo_error_category(
+                tempo_std_dev
+            )
 
-                # Tagging
-                ref_note.match_type = "matched"
-                perf_note.match_type = "matched"
-                perf_note.ref_note_index = i
-                perf_note.cluster_id = ref_note.cluster_id
-                perf_note.pitch_mismatch_error = abs(ref_note.pitch - perf_note.pitch)
-                perf_note.pitch_error_category = self._assign_pitch_error_category(
-                    perf_note, attribute="pitch_mismatch_error"
-                )
-                alpha_avg, tempo_std_dev = self._get_local_tempo_ratio(
-                    matched_notes_data, i
-                )
+            dyn_jerk = self._get_local_dynamics_jerk(resolution.matched_notes_data, i)
 
-                perf_note.tempo_evenness = tempo_std_dev
-                perf_note.tempo_evenness_category = self._assign_tempo_error_category(
-                    tempo_std_dev
-                )
+            perf_note.dynamic_jerkiness = dyn_jerk
+            perf_note.dynamic_jerkiness_category = self._assign_dynamics_category(
+                dyn_jerk
+            )
 
-                dyn_jerk = self._get_local_dynamics_jerk(matched_notes_data, i)
+            # --- Calculation ---
+            if state.t_perf_predicted_next is None:
+                # Case 1: First Note
+                # Assume T_expected is the actual start time (error = 0) or
+                # use the raw start time difference if you want to penalize global offset.
+                # For rubato analysis, setting the first error to 0 is common.
+                T_expected_start = perf_note.start_time
+                D_expected = ref_note.duration  # Use raw duration for the first one
+            else:
+                # Case 2: Notes n > 1
+                T_expected_start = state.t_perf_predicted_next
 
-                perf_note.dynamic_jerkiness = dyn_jerk
-                perf_note.dynamic_jerkiness_category = self._assign_dynamics_category(
-                    dyn_jerk
-                )
+                # Expected duration is simply the Ref duration scaled by the average alpha
+                D_expected = ref_note.duration * alpha_avg
 
-                # --- Calculation ---
-                if T_perf_predicted_next is None:
-                    # Case 1: First Note
-                    # Assume T_expected is the actual start time (error = 0) or
-                    # use the raw start time difference if you want to penalize global offset.
-                    # For rubato analysis, setting the first error to 0 is common.
-                    T_expected_start = perf_note.start_time
-                    D_expected = ref_note.duration  # Use raw duration for the first one
-                else:
-                    # Case 2: Notes n > 1
-                    T_expected_start = T_perf_predicted_next
+            # Errors
+            # This is the deviation from the local prediction
+            perf_note.signed_timing_error = perf_note.start_time - T_expected_start
+            D_expected = max(D_expected, 0.05)  # Min 50ms to prevent div/0
 
-                    # Expected duration is simply the Ref duration scaled by the average alpha
-                    D_expected = ref_note.duration * alpha_avg
+            # Assign Bucket and Cost (Cost calculation needs to be fully present here!)
+            # TODO: remove error_category entirely once this update is done
+            perf_note.error_category = self._assign_timing_error_category(
+                perf_note, D_expected
+            )
+            perf_note.timing_error_category = perf_note.error_category
 
-                # Errors
-                # This is the deviation from the local prediction
-                perf_note.signed_timing_error = perf_note.start_time - T_expected_start
-                D_expected = max(D_expected, 0.05)  # Min 50ms to prevent div/0
+            # Final Cost Calculation (Ensuring cost isn't 0.00 bug returns)
+            timing_cost = (
+                abs(perf_note.signed_timing_error)
+                / D_expected
+                * self.weights["timing_mismatch"]
+            )
+            pitch_cost = perf_note.pitch_mismatch_error * self.weights["pitch_mismatch"]
+            duration_error = perf_note.duration - D_expected
+            duration_cost = (
+                duration_error / D_expected * self.weights["duration_mismatch"]
+            )
+            # TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
+            # TODO: Do we also need to be calculating this cost twice!?!?
 
-                # Assign Bucket and Cost (Cost calculation needs to be fully present here!)
-                # TODO: remove error_category entirely once this update is done
-                perf_note.error_category = self._assign_timing_error_category(
-                    perf_note, D_expected
-                )
-                perf_note.timing_error_category = perf_note.error_category
+            perf_note.duration_error = (
+                duration_error  # Store absolute error (not normalized)
+            )
+            perf_note.duration_error_category = self._assign_timing_error_category(
+                perf_note, D_expected, attribute="duration_error"
+            )
 
-                # Final Cost Calculation (Ensuring cost isn't 0.00 bug returns)
-                timing_cost = (
-                    abs(perf_note.signed_timing_error)
-                    / D_expected
-                    * self.weights["timing_mismatch"]
-                )
-                pitch_cost = (
-                    perf_note.pitch_mismatch_error * self.weights["pitch_mismatch"]
-                )
-                duration_error = perf_note.duration - D_expected
-                duration_cost = (
-                    duration_error / D_expected * self.weights["duration_mismatch"]
-                )
-                # TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
-                # TODO: Do we also need to be calculating this cost twice!?!?
+            perf_note.error_cost = timing_cost + pitch_cost + duration_cost
+            ref_note.mapped_start_time = perf_note.start_time
 
-                perf_note.duration_error = (
-                    duration_error  # Store absolute error (not normalized)
-                )
-                perf_note.duration_error_category = self._assign_timing_error_category(
-                    perf_note, D_expected, attribute="duration_error"
-                )
+            # --- Update Prediction for the NEXT matched note (n+1) ---
+            t_perf_last_matched_start = perf_note.start_time
+            O_ref_last_matched = ref_note.next_time_offset
 
-                perf_note.error_cost = timing_cost + pitch_cost + duration_cost
-                ref_note.mapped_start_time = perf_note.start_time
+            # Calculate new alpha based on the history *including* the current note
+            alpha_next, _ = self._get_local_tempo_ratio(
+                resolution.matched_notes_data, i + 1
+            )
 
-                # --- Update Prediction for the NEXT matched note (n+1) ---
-                T_perf_last_matched_start = perf_note.start_time
-                O_ref_last_matched = ref_note.next_time_offset
+            #
+            t_perf_predicted_next = (
+                t_perf_last_matched_start + O_ref_last_matched * alpha_next
+            )
+            return PredictionState(
+                t_perf_predicted_next=t_perf_predicted_next,
+                t_perf_last_matched_start=t_perf_last_matched_start,
+            )
 
-                # Calculate new alpha based on the history *including* the current note
-                alpha_next, _ = self._get_local_tempo_ratio(matched_notes_data, i + 1)
+        # Missed or Additional notes handling (simplified)
+        # Note: Handling missed/additional notes in this iterative model requires
+        # a decision on how they affect the prediction state.
+        # TODO: handle this case, do we need to add a new "missed" note to the performance notes?
+        ref_note.match_type = "missed"
+        ref_note.error_category = "missed"
+        ref_note.error_cost = self.weights["deletion_penalty"]
 
-                #
-                T_perf_predicted_next = (
-                    T_perf_last_matched_start + O_ref_last_matched * alpha_next
-                )
+        return state
 
-            else:  # Missed or Additional notes handling (simplified)
-                # Note: Handling missed/additional notes in this iterative model requires
-                # a decision on how they affect the prediction state.
-                # TODO: handle this case, do we need to add a new "missed" note to the performance notes?
-                ref_note.match_type = "missed"
-                ref_note.error_category = "missed"
-                ref_note.error_cost = self.weights["deletion_penalty"]
-
-            # if 42 < i < 48 or i == 2:
-            #     logger.info(
-            #         "\ni = %s\n%s\n%s, %s\n%s",
-            #         i,
-            #         ref_note,
-            #         T_expected_start,
-            #         T_expected_start + D_expected,
-            #         perf_note
-            #     )
-            # else:
-            #     logger.info(
-            #         "\ni = %s\n%s, %s",
-            #         i,
-            #         T_expected_start,
-            #         T_expected_start + D_expected
-            #     )
-
+    def _mark_additional_performance_notes(self, resolution: MatchResolution) -> None:
         for j, perf_note in enumerate(self.performance_notes):
-            if j not in perf_in_path or j in additional_perf_indices:
+            if j not in resolution.perf_in_path or j in resolution.additional_perf_indices:
                 perf_note.match_type = "additional"
                 perf_note.error_category = "additional"
                 perf_note.error_cost = self.weights["insertion_penalty"]
+
+    def process_dtw_results(self) -> None:
+        """Calculates tempo-relative errors using a local, predictive model."""
+        matched_indices = self._get_valid_matched_indices()
+        if matched_indices is None:
+            return
+
+        ref_to_perf, additional_perf_indices = self._resolve_primary_matches(
+            matched_indices
+        )
+        resolution = MatchResolution(
+            ref_to_perf=ref_to_perf,
+            additional_perf_indices=additional_perf_indices,
+            perf_in_path=set(ref_to_perf.values()),
+            matched_notes_data=self._build_matched_notes_data(ref_to_perf),
+        )
+
+        # Future hook: keep this call immediately after matched_notes_data construction.
+        resolution = self._refine_local_match_candidates(resolution)
+
+        state = PredictionState(
+            t_perf_predicted_next=None,
+            t_perf_last_matched_start=0.0,
+        )
+        for i, ref_note in enumerate(self.reference_notes):
+            state = self._process_reference_note(i, ref_note, resolution, state)
+
+        self._mark_additional_performance_notes(resolution)
 
         # Calculate statistics after processing results
         self.calculate_statistics()
