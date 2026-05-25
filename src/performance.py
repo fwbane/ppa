@@ -30,8 +30,10 @@ class MatchResolution:
 
 @dataclass
 class PredictionState:
-    t_perf_predicted_next: float | None
-    t_perf_last_matched_start: float
+    # t_perf_predicted_next: float | None
+    # t_perf_last_matched_start: float
+    t_perf_anchor: float | None
+    ref_start_anchor: float | None
 
 
 class Performance:
@@ -213,66 +215,103 @@ class Performance:
             "max": float(np.max(values)),
         }
 
+    def _get_local_window_stats(self, history, current_idx):
+        start = max(0, current_idx - self.LOCAL_PRED_WINDOW)
+        # Get all previous matched notes in window
+        window = [p for p in history[start:current_idx] if p is not None]
+        
+        if len(window) < 2:
+            return 1.0, 0.0, 64.0, 0.0, 0.0 # Default velocity to middle MIDI (64)
+
+        # Extract Data
+        ref_onsets = np.array([p[0].start_time for p in window])
+        perf_onsets = np.array([p[1].start_time for p in window])
+        perf_vels = np.array([p[1].velocity for p in window])
+
+        # --- TEMPO (Reference-Dependent) ---
+        ref_span = ref_onsets[-1] - ref_onsets[0]
+        perf_span = perf_onsets[-1] - perf_onsets[0]
+        alpha = perf_span / ref_span if ref_span > 1e-6 else 1.0
+
+        ref_iois = np.diff(ref_onsets)
+        perf_iois = np.diff(perf_onsets)
+        valid = ref_iois > 1e-6
+        tempo_std = np.std(perf_iois[valid] / ref_iois[valid]) if np.any(valid) else 0.0
+
+        # --- DYNAMICS (Performance-Only) ---
+        # 1. Evenness: How much does velocity vary in this local section?
+        vel_std = np.std(perf_vels)
+        
+        # 2. Predicted Velocity: Moving average of the performance
+        vel_mean = np.mean(perf_vels)
+
+        # 3. Jerkiness: Second derivative (Change in the change of velocity)
+        # This detects "spikes" in volume better than a simple average.
+        if len(perf_vels) >= 3:
+            # np.diff twice gives the second derivative
+            jerk = np.mean(np.abs(np.diff(perf_vels, n=2)))
+        else:
+            jerk = 0.0
+
+        return alpha, tempo_std, vel_mean, vel_std, jerk
+
+    #TODO: Replace with local window stats function above?
     def _get_local_tempo_ratio(
         self,
         matched_notes: list[tuple[Note, Note] | None],
         current_index: int,
-    ) -> tuple[float, float]:  # <--- Returns (Prediction Mean, Evenness Std)
+    ) -> tuple[float, float]:
         """
+        Calculates tempo ratio using Inter-Onset Intervals (IOI) and Total Span.
+        
         Returns:
-            mean_ratio: The filtered average ratio (for prediction).
-            std_ratio: The raw standard deviation (for evenness measurement).
+            mean_ratio: The ratio of the total temporal span (Performance / Reference).
+            std_ratio: The standard deviation of individual IOI ratios (Evenness).
         """
         start_index = max(0, current_index - self.LOCAL_PRED_WINDOW)
+        history = [pair for pair in matched_notes[start_index:current_index] if pair is not None]
 
-        # Slice the window of past matched notes
-        history = [
-            pair
-            for pair in matched_notes[start_index:current_index]
-            if pair is not None
-        ]
-
-        # Default if no history
-        if not history:
+        # Need at least two notes to calculate a span or an interval
+        if len(history) < 2:
             return 1.0, 0.0
 
-        ratios = []
+        # 1. Extract Onsets
+        ref_onsets = np.array([p[0].start_time for p in history])
+        perf_onsets = np.array([p[1].start_time for p in history])
 
-        # --- SAME LOGIC AS BEFORE ---
-        for ref_note, perf_note in history:
-            # Use simple duration ratio or IOI ratio
-            ref_val = ref_note.duration if ref_note.duration > 1e-6 else 1e-6
-            ratios.append(perf_note.duration / ref_val)
+        # 2. Calculate Total Span Ratio (The "Speed" Metric)
+        ref_span = ref_onsets[-1] - ref_onsets[0]
+        perf_span = perf_onsets[-1] - perf_onsets[0]
 
-            # Note: If you want to be more robust, include next_time_offset ratios here too
-            # as you did in your original code.
+        # Avoid division by zero if all notes in window are on the same onset
+        mean_ratio = perf_span / ref_span if ref_span > 1e-6 else 1.0
 
-        if len(ratios) < 2:
-            return np.mean(ratios) if ratios else 1.0, 0.0
+        # 3. Calculate Individual IOI Ratios (The "Evenness" Metric)
+        ref_iois = np.diff(ref_onsets)
+        perf_iois = np.diff(perf_onsets)
 
-        # 1. Calculate Evenness (Raw Standard Deviation)
-        # We want the jitter BEFORE filtering outliers
-        raw_std = np.std(ratios)
+        # Filter out simultaneous notes (chords) in the reference to avoid Inf/NaN
+        valid_mask = ref_iois > 1e-6
+        if not np.any(valid_mask):
+            return mean_ratio, 0.0
 
-        # 2. Calculate Prediction (Filtered Mean)
-        # Same outlier removal logic as you had
-        mean_ratio = np.mean(ratios)
-        std_ratio = raw_std  # Local var for filtering logic
+        ioi_ratios = perf_iois[valid_mask] / ref_iois[valid_mask]
 
-        filtered_ratios = ratios.copy()
-        if std_ratio > 1e-6:
-            max_ratio = max(filtered_ratios)
-            min_ratio = min(filtered_ratios)
+        # 4. Filter Outliers for Evenness calculation
+        # We use a 2-sigma filter to remove accidental stumbles/mechanical errors
+        if len(ioi_ratios) > 2:
+            ioi_mean = np.mean(ioi_ratios)
+            ioi_std = np.std(ioi_ratios)
+            filtered_ioi = ioi_ratios[
+                (ioi_ratios > ioi_mean - 2 * ioi_std) & 
+                (ioi_ratios < ioi_mean + 2 * ioi_std)
+            ]
+            # Fallback to unfiltered if the filter strips everything
+            raw_std = np.std(filtered_ioi) if len(filtered_ioi) > 0 else ioi_std
+        else:
+            raw_std = np.std(ioi_ratios)
 
-            if max_ratio > mean_ratio + 2 * std_ratio:
-                filtered_ratios.remove(max_ratio)
-            if filtered_ratios and min_ratio < mean_ratio - 2 * std_ratio:
-                if min_ratio in filtered_ratios:
-                    filtered_ratios.remove(min_ratio)
-
-        final_mean = np.mean(filtered_ratios) if filtered_ratios else mean_ratio
-
-        return final_mean, raw_std
+        return float(mean_ratio), float(raw_std)
 
     def _get_local_dynamics_jerk(
         self,
@@ -424,7 +463,7 @@ class Performance:
         i: int,
         ref_note: Note,
         resolution: MatchResolution,
-        state: PredictionState,
+        state: PredictionState | None,
     ) -> PredictionState:
         if i in resolution.ref_to_perf:
             # --- Matched Note ---
@@ -440,89 +479,60 @@ class Performance:
             perf_note.pitch_error_category = self._assign_pitch_error_category(
                 perf_note, attribute="pitch_mismatch_error"
             )
-            alpha_avg, tempo_std_dev = self._get_local_tempo_ratio(
-                resolution.matched_notes_data, i
-            )
-
-            perf_note.tempo_evenness = tempo_std_dev
-            perf_note.tempo_evenness_category = self._assign_tempo_error_category(
-                tempo_std_dev
-            )
-
-            dyn_jerk = self._get_local_dynamics_jerk(resolution.matched_notes_data, i)
-
-            perf_note.dynamic_jerkiness = dyn_jerk
+            alpha, tempo_std, local_vel_mean, vel_std, vel_jerk = self._get_local_window_stats(
+                    resolution.matched_notes_data, i
+                )
+            # --- ASSIGN METRICS ---
+            perf_note.tempo_evenness = tempo_std
+            #perf_note.dynamic_evenness = vel_std
+            perf_note.dynamic_jerkiness = vel_jerk
             perf_note.dynamic_jerkiness_category = self._assign_dynamics_category(
-                dyn_jerk
+                vel_jerk
             )
 
-            # --- Calculation ---
-            if state.t_perf_predicted_next is None:
-                # Case 1: First Note
-                # Assume T_expected is the actual start time (error = 0) or
-                # use the raw start time difference if you want to penalize global offset.
-                # For rubato analysis, setting the first error to 0 is common.
-                T_expected_start = perf_note.start_time
-                D_expected = ref_note.duration  # Use raw duration for the first one
+            # --- TIMING ERROR (The "Delta" Approach) ---
+            if state is None:
+                expected_onset = perf_note.start_time
             else:
-                # Case 2: Notes n > 1
-                T_expected_start = state.t_perf_predicted_next
+                ref_ioi = ref_note.start_time - state.ref_start_anchor
+                expected_onset = state.t_perf_anchor + (ref_ioi * alpha)
 
-                # Expected duration is simply the Ref duration scaled by the average alpha
-                D_expected = ref_note.duration * alpha_avg
-
-            # Errors
-            # This is the deviation from the local prediction
-            perf_note.signed_timing_error = perf_note.start_time - T_expected_start
-            D_expected = max(D_expected, 0.05)  # Min 50ms to prevent div/0
-
-            # Assign Bucket and Cost (Cost calculation needs to be fully present here!)
-            # TODO: remove error_category entirely once this update is done
+            # --- ERROR CALCULATION ---
+            # Timing
+            perf_note.signed_timing_error = perf_note.start_time - expected_onset
+            
+            # Duration (Scaled by tempo)
+            expected_duration = ref_note.duration * alpha
+            perf_note.duration_error = perf_note.duration - expected_duration
             perf_note.error_category = self._assign_timing_error_category(
-                perf_note, D_expected
+                perf_note, expected_duration
             )
             perf_note.timing_error_category = perf_note.error_category
+            #TODO: Add Velocity Error?: How far is THIS note from the local moving average?
+            # This highlights "poking" notes without needing a dynamic reference.
+            velocity_error = perf_note.velocity - local_vel_mean
 
-            # Final Cost Calculation (Ensuring cost isn't 0.00 bug returns)
-            timing_cost = (
-                abs(perf_note.signed_timing_error)
-                / D_expected
-                * self.weights["timing_mismatch"]
-            )
+            # --- COSTS ---
+            norm_val = max(expected_duration, 0.05)
+            
+            timing_cost = (abs(perf_note.signed_timing_error) / norm_val) * self.weights["timing_mismatch"]
+            duration_cost = (abs(perf_note.duration_error) / norm_val) * self.weights["duration_mismatch"]
+            
+            # Dynamics cost based on deviation from local moving average
+            dynamics_cost = (abs(velocity_error) / 127.0) * self.weights["velocity_mismatch"]
             pitch_cost = perf_note.pitch_mismatch_error * self.weights["pitch_mismatch"]
-            duration_error = perf_note.duration - D_expected
-            duration_cost = (
-                duration_error / D_expected * self.weights["duration_mismatch"]
-            )
-            # TODO: Add dynamics error: use velocity_mismatch and smooth with second derivative of velocity?
-            # TODO: Do we also need to be calculating this cost twice!?!?
+            perf_note.error_cost = timing_cost + duration_cost + dynamics_cost
 
-            perf_note.duration_error = (
-                duration_error  # Store absolute error (not normalized)
-            )
             perf_note.duration_error_category = self._assign_timing_error_category(
-                perf_note, D_expected, attribute="duration_error"
+                perf_note, expected_duration, attribute="duration_error"
             )
 
             perf_note.error_cost = timing_cost + pitch_cost + duration_cost
             ref_note.mapped_start_time = perf_note.start_time
 
-            # --- Update Prediction for the NEXT matched note (n+1) ---
-            t_perf_last_matched_start = perf_note.start_time
-            O_ref_last_matched = ref_note.next_time_offset
-
-            # Calculate new alpha based on the history *including* the current note
-            alpha_next, _ = self._get_local_tempo_ratio(
-                resolution.matched_notes_data, i + 1
-            )
-
-            #
-            t_perf_predicted_next = (
-                t_perf_last_matched_start + O_ref_last_matched * alpha_next
-            )
             return PredictionState(
-                t_perf_predicted_next=t_perf_predicted_next,
-                t_perf_last_matched_start=t_perf_last_matched_start,
+                t_perf_anchor=perf_note.start_time,
+                ref_start_anchor=ref_note.start_time
             )
 
         # Missed or Additional notes handling (simplified)
@@ -561,10 +571,7 @@ class Performance:
         # Future hook: keep this call immediately after matched_notes_data construction.
         resolution = self._refine_local_match_candidates(resolution)
 
-        state = PredictionState(
-            t_perf_predicted_next=None,
-            t_perf_last_matched_start=0.0,
-        )
+        state = None
         for i, ref_note in enumerate(self.reference_notes):
             state = self._process_reference_note(i, ref_note, resolution, state)
 
