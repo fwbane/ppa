@@ -1,50 +1,91 @@
-"""Dynamic Time Warping aligner powered by dtaidistance."""
+"""Sequence aligner built on chord-set grouping and affine-gap local alignment.
+
+Orchestrates three independent pieces to implement the ``SequenceAligner``
+interface:
+
+- ``chord_grouping``: decides what counts as one "chord event" on the
+  reference side (clean/quantized data) vs. the performance side (a human
+  can roll a chord past any fixed timing window).
+- ``chord_alignment``: a generic affine-gap local (Smith-Waterman) sequence
+  aligner over those chord events, using Jaccard pitch-set distance. Local
+  alignment gives free start/end endpoints and tolerates dropped/extra
+  passages without the hard note-level monotonicity that classic DTW over
+  raw pitches imposes.
+- ``note_assignment``: once a chord-to-chord time correspondence exists,
+  resolves the actual note-to-note pairs with windowed Hungarian pitch
+  assignment, which is what correctly handles rolled-vs-block chords,
+  swapped note order, and one-wrong-note-in-a-chord.
+
+Kept as ``DTWSequenceAligner`` for interface/import stability even though
+the algorithm is no longer classic DTW.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-import math
-
-from dtaidistance.subsequence import subsequence_alignment
 
 from app.alignment.base import ReferencePiece, SequenceAligner
-from app.schemas.note import NoteEvent, SegmentBoundary
-from app.services.measure_timing import (
-    assign_measure_indices,
-    build_measure_anchor_pitches,
-    reference_measure_starts_ms,
+from app.alignment.chord_alignment import (
+    LocalAlignmentMatch,
+    chord_distance,
+    interpolate_time_map,
+    local_align,
+    top_k_matches,
 )
+from app.alignment.chord_grouping import NoteChord, group_performance_chords, group_reference_chords
+from app.alignment.note_assignment import assign_notes_for_chord_pair
+from app.schemas.note import NoteEvent, SegmentBoundary
 
 
 class DTWSequenceAligner(SequenceAligner):
-    """Subsequence DTW aligner with local sorting for chord asynchrony."""
+    """Chord-set affine-gap local alignment, with windowed Hungarian note assignment."""
 
     def __init__(
         self,
-        coarse_seed_size: int = 50,
-        coarse_threshold: float = 0.35,
-        local_sort_window_ms: float = 80.0,
-        practice_sort_window_ms: float = 50.0,
+        reference_chord_window_ms: float = 30.0,
+        performance_chord_adjacent_gap_ms: float = 70.0,
+        performance_chord_span_ms: float = 350.0,
+        gap_open: float = 0.7,
+        gap_extend: float = 0.25,
+        match_bonus: float = 1.0,
+        # Lower than match_bonus on purpose: with a symmetric 1.0/1.0 split the
+        # breakeven similarity is 0.5, so a single wrong note in a 3-note chord
+        # (2/4 Jaccard overlap) lands exactly on the boundary and can get
+        # dropped from the alignment path entirely -- losing the 2 correct
+        # notes along with the 1 wrong one. 0.5 moves the breakeven to ~0.33,
+        # so small chords tolerate one wrong/extra note without vanishing.
+        mismatch_penalty: float = 0.5,
         coarse_max_matches_per_reference: int = 8,
-        coarse_thresholds: Mapping[str, float] | None = None,
-        refined_thresholds: Mapping[str, float] | None = None,
-        anchor_thresholds: Mapping[str, float] | None = None,
-        fine_window_padding_ms: float = 180.0,
+        min_average_score: float = 0.3,
+        min_average_score_overrides: Mapping[str, float] | None = None,
+        fine_min_average_score: float = 0.25,
+        fine_min_average_score_overrides: Mapping[str, float] | None = None,
+        note_window_ms: float = 200.0,
+        max_pitch_distance: float = 12.0,
+        min_reference_chords: int = 3,
     ):
-        # Kept for compatibility with existing ingestion metadata and constructor usage.
-        self.coarse_seed_size = coarse_seed_size
-        self.local_sort_window_ms = local_sort_window_ms
-        self.practice_sort_window_ms = practice_sort_window_ms
+        self.reference_chord_window_ms = reference_chord_window_ms
+        self.performance_chord_adjacent_gap_ms = performance_chord_adjacent_gap_ms
+        self.performance_chord_span_ms = performance_chord_span_ms
+        self.gap_open = gap_open
+        self.gap_extend = gap_extend
+        self.match_bonus = match_bonus
+        self.mismatch_penalty = mismatch_penalty
         self.coarse_max_matches_per_reference = max(1, coarse_max_matches_per_reference)
-        self.fine_window_padding_ms = max(fine_window_padding_ms, 0.0)
+        self.note_window_ms = note_window_ms
+        self.max_pitch_distance = max_pitch_distance
+        self.min_reference_chords = min_reference_chords
 
-        coarse_defaults = {"arp": 0.15, "scale": 0.15, "default": coarse_threshold}
-        refined_defaults = {"arp": 6.0, "scale": 6.0, "default": 11.0}
-        anchor_defaults = {"arp": 0.25, "scale": 0.25, "default": 0.45}
-        self.coarse_thresholds = {**coarse_defaults, **(dict(coarse_thresholds) if coarse_thresholds else {})}
-        self.refined_thresholds = {**refined_defaults, **(dict(refined_thresholds) if refined_thresholds else {})}
-        self.anchor_thresholds = {**anchor_defaults, **(dict(anchor_thresholds) if anchor_thresholds else {})}
-        self._measure_starts_cache: dict[tuple[str, int], list[float]] = {}
+        # A repertoire-class override knob: scales/arpeggios are highly
+        # repetitive and prone to false-positive matches against unrelated
+        # material, so they get a stricter (higher) minimum average score.
+        score_defaults = {"arp": 0.6, "scale": 0.6, "default": min_average_score}
+        fine_score_defaults = {"arp": 0.55, "scale": 0.55, "default": fine_min_average_score}
+        self.min_average_score = {**score_defaults, **(dict(min_average_score_overrides) if min_average_score_overrides else {})}
+        self.fine_min_average_score = {
+            **fine_score_defaults,
+            **(dict(fine_min_average_score_overrides) if fine_min_average_score_overrides else {}),
+        }
 
     def coarse_align(
         self,
@@ -54,115 +95,44 @@ class DTWSequenceAligner(SequenceAligner):
         if not practice_notes:
             return []
 
-        ordered_practice = self._practice_sorted_with_indices(practice_notes)
-        sorted_practice_notes = [note for _, note in ordered_practice]
-        practice_pitches = [float(note.pitch) for note in sorted_practice_notes]
+        practice_chords = group_performance_chords(
+            practice_notes,
+            max_adjacent_gap_ms=self.performance_chord_adjacent_gap_ms,
+            max_span_ms=self.performance_chord_span_ms,
+        )
+        if not practice_chords:
+            return []
+
         candidates: list[SegmentBoundary] = []
         for reference in reference_library:
             if not reference.notes:
                 continue
-            
-            ### TODO: Cache measure starts do not recompute on each upload
-            cache_key = self._reference_cache_key(reference.title, reference.notes)
-            self._measure_starts_cache[cache_key] = reference_measure_starts_ms(
-                reference.notes,
-                reference_title=reference.title,
-                timing_metadata=reference.timing_metadata,  # if available
-            )
-            #### The above code should be rewritten to check DB first then compute
-            #### We also need code to cache the measure starts in the DB after computation
-            ordered_reference = self._locally_sorted_with_indices(reference.notes[:self.coarse_seed_size])
-            sorted_reference_notes = [note for _, note in ordered_reference]
-            reference_pitches = [float(note.pitch) for note in sorted_reference_notes]
-            if len(reference_pitches) < 3:
+            reference_chords = group_reference_chords(reference.notes, window_ms=self.reference_chord_window_ms)
+            if len(reference_chords) < self.min_reference_chords:
                 continue
 
             ref_class = self._reference_class(reference.title)
-            coarse_threshold = self.coarse_thresholds.get(ref_class, self.coarse_thresholds["default"])
-            reference_candidates: list[SegmentBoundary] = []
-            sa = subsequence_alignment(reference_pitches, practice_pitches)
-            print(reference.title, sa.best_match().value)
-            for match in sa.kbest_matches(k=self.coarse_max_matches_per_reference):
-                if float(match.value) > coarse_threshold:
-                    continue
-                segment = getattr(match, "segment", None)
-                if not segment or len(segment) != 2:
-                    continue
+            threshold = self.min_average_score.get(ref_class, self.min_average_score["default"])
+            min_score = threshold * len(reference_chords)
+            matches = top_k_matches(
+                [chord.pitches for chord in reference_chords],
+                [chord.pitches for chord in practice_chords],
+                distance_fn=chord_distance,
+                gap_open=self.gap_open,
+                gap_extend=self.gap_extend,
+                match_bonus=self.match_bonus,
+                mismatch_penalty=self.mismatch_penalty,
+                k=self.coarse_max_matches_per_reference,
+                min_score=min_score,
+            )
 
-                start_idx = max(0, min(int(segment[0]), len(sorted_practice_notes) - 1))
-                end_idx = max(start_idx, min(int(segment[1]), len(sorted_practice_notes) - 1))
-                matched_notes = sorted_practice_notes[start_idx : end_idx + 1]
-                start_time = min(note.onset for note in matched_notes)
-                end_time = max(note.onset + note.duration for note in matched_notes)
-                start_note = sorted_practice_notes[start_idx]
-                estimated_end = self._estimate_segment_end(
-                    sorted_practice_notes,
-                    start_idx,
-                    sorted_reference_notes,
-                )
-                confidence = self._distance_to_confidence(float(match.value))
-                reference_candidates.append(
-                    SegmentBoundary(
-                        reference_id=reference.reference_id,
-                        start_time=start_time,
-                        end_time=round(max(estimated_end, end_time), 3),
-                        confidence_score=round(confidence, 4),
-                    )
-                )
+            reference_candidates = [
+                self._boundary_from_match(reference, practice_notes, practice_chords, match)
+                for match in matches
+            ]
+            candidates.extend(self._dedupe_overlapping_boundaries(reference_candidates))
 
-            candidates.extend(self._dedupe_overlapping_boundaries(boundaries=reference_candidates))
         return sorted(candidates, key=lambda boundary: (boundary.start_time, -boundary.confidence_score))
-        # ordered_practice = self._practice_sorted_with_indices(practice_notes)
-        # sorted_practice_notes = [note for _, note in ordered_practice]
-        # practice_pitches = [float(note.pitch) for note in sorted_practice_notes]
-        # candidates: list[SegmentBoundary] = []
-        # for reference in reference_library:
-        #     if not reference.notes:
-        #         continue
-        #     cache_key = self._reference_cache_key(reference.title, reference.notes)
-        #     self._measure_starts_cache[cache_key] = reference_measure_starts_ms(
-        #         reference.notes,
-        #         reference_title=reference.title,
-        #         timing_metadata=reference.timing_metadata,
-        #     )
-        #     ordered_reference = self._locally_sorted_with_indices(reference.notes)
-        #     sorted_reference_notes = [note for _, note in ordered_reference]
-        #     reference_pitches = [float(note.pitch) for note in sorted_reference_notes]
-        #     if len(reference_pitches) < 3:
-        #         continue
-
-        #     ref_class = self._reference_class(reference.title)
-        #     coarse_threshold = self.coarse_thresholds.get(ref_class, self.coarse_thresholds["default"])
-        #     reference_candidates: list[SegmentBoundary] = []
-        #     sa = subsequence_alignment(reference_pitches, practice_pitches)
-        #     for match in sa.kbest_matches(k=self.coarse_max_matches_per_reference):
-        #         if float(match.value) > coarse_threshold:
-        #             continue
-        #         segment = getattr(match, "segment", None)
-        #         if not segment or len(segment) != 2:
-        #             continue
-
-        #         start_idx = max(0, min(int(segment[0]), len(sorted_practice_notes) - 1))
-        #         end_idx = max(start_idx, min(int(segment[1]), len(sorted_practice_notes) - 1))
-        #         start_note = sorted_practice_notes[start_idx]
-        #         estimated_end = self._estimate_segment_end(
-        #             sorted_practice_notes,
-        #             start_idx,
-        #             sorted_reference_notes,
-        #         )
-        #         segment_end = sorted_practice_notes[end_idx].onset + sorted_practice_notes[end_idx].duration
-        #         confidence = self._distance_to_confidence(float(match.value))
-        #         reference_candidates.append(
-        #             SegmentBoundary(
-        #                 reference_id=reference.reference_id,
-        #                 start_time=start_note.onset,
-        #                 end_time=round(max(estimated_end, segment_end), 3),
-        #                 confidence_score=round(confidence, 4),
-        #             )
-        #         )
-
-        #     candidates.extend(self._dedupe_overlapping_boundaries(boundaries=reference_candidates))
-        # return sorted(candidates, key=lambda boundary: (boundary.start_time, -boundary.confidence_score))
 
     def fine_align(
         self,
@@ -173,33 +143,77 @@ class DTWSequenceAligner(SequenceAligner):
         if not practice_segment or not reference_notes:
             return []
 
-        ordered_practice = self._practice_sorted_with_indices(practice_segment)
-        ordered_reference = self._locally_sorted_with_indices(reference_notes)
-        practice_pitches = [float(note.pitch) for _, note in ordered_practice]
-        reference_pitches = [float(note.pitch) for _, note in ordered_reference]
-        if not practice_pitches or not reference_pitches:
+        reference_chords = group_reference_chords(reference_notes, window_ms=self.reference_chord_window_ms)
+        practice_chords = group_performance_chords(
+            practice_segment,
+            max_adjacent_gap_ms=self.performance_chord_adjacent_gap_ms,
+            max_span_ms=self.performance_chord_span_ms,
+        )
+        if len(reference_chords) < self.min_reference_chords or not practice_chords:
             return []
 
         ref_class = self._reference_class(reference_title)
-        refined_threshold = self.refined_thresholds.get(ref_class, self.refined_thresholds["default"])
-        key = self._reference_cache_key(reference_title, reference_notes)
-        reference_measure_starts = self._measure_starts_cache.get(key)
-        pairs = self._windowed_fine_align(
-            ordered_practice=ordered_practice,
-            ordered_reference=ordered_reference,
-            reference_measure_starts=reference_measure_starts,
-            refined_threshold=refined_threshold,
+        threshold = self.fine_min_average_score.get(ref_class, self.fine_min_average_score["default"])
+        match = local_align(
+            [chord.pitches for chord in reference_chords],
+            [chord.pitches for chord in practice_chords],
+            distance_fn=chord_distance,
+            gap_open=self.gap_open,
+            gap_extend=self.gap_extend,
+            match_bonus=self.match_bonus,
+            mismatch_penalty=self.mismatch_penalty,
         )
-        if not pairs:
-            pairs = self._full_sequence_fine_align(
-                ordered_practice=ordered_practice,
-                ordered_reference=ordered_reference,
-                refined_threshold=refined_threshold,
-            )
-        if not pairs:
+        if match is None or match.score < threshold * len(reference_chords):
             return []
 
-        pairs.sort(key=lambda pair: (pair[0], pair[1]))
+        query_onsets = [chord.onset for chord in reference_chords]
+        series_onsets = [chord.onset for chord in practice_chords]
+        mapped_time_by_ref_chord = interpolate_time_map(match.pairs, query_onsets, series_onsets)
+
+        pairs: list[tuple[int, int]] = []
+        for ref_chord_idx, mapped_time in mapped_time_by_ref_chord.items():
+            local_pairs = assign_notes_for_chord_pair(
+                reference_chords[ref_chord_idx],
+                reference_notes,
+                practice_segment,
+                mapped_time=mapped_time,
+                window_ms=self.note_window_ms,
+                max_pitch_distance=self.max_pitch_distance,
+            )
+            pairs.extend(local_pairs)
+
+        return self._dedupe_pairs(pairs)
+
+    def _boundary_from_match(
+        self,
+        reference: ReferencePiece,
+        practice_notes: list[NoteEvent],
+        practice_chords: list[NoteChord],
+        match: LocalAlignmentMatch,
+    ) -> SegmentBoundary:
+        series_start, series_end = match.series_range
+        matched_note_indices = [
+            idx for chord in practice_chords[series_start : series_end + 1] for idx in chord.note_indices
+        ]
+        start_time = min(practice_notes[idx].onset for idx in matched_note_indices)
+        end_time = max(practice_notes[idx].onset + practice_notes[idx].duration for idx in matched_note_indices)
+        query_length = match.query_range[1] - match.query_range[0] + 1
+        confidence = self._score_to_confidence(match.score, query_length)
+        return SegmentBoundary(
+            reference_id=reference.reference_id,
+            start_time=round(start_time, 3),
+            end_time=round(max(end_time, start_time + 1.0), 3),
+            confidence_score=round(confidence, 4),
+        )
+
+    def _score_to_confidence(self, score: float, query_length: int) -> float:
+        if query_length <= 0:
+            return 0.0
+        average = score / (self.match_bonus * query_length)
+        return min(max(average, 0.0), 1.0)
+
+    def _dedupe_pairs(self, pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        pairs.sort(key=lambda pair: (pair[1], pair[0]))
         deduped: list[tuple[int, int]] = []
         seen_practice: set[int] = set()
         seen_reference: set[int] = set()
@@ -210,109 +224,6 @@ class DTWSequenceAligner(SequenceAligner):
             seen_reference.add(ref_idx)
             deduped.append((practice_idx, ref_idx))
         return deduped
-
-    def _full_sequence_fine_align(
-        self,
-        *,
-        ordered_practice: list[tuple[int, NoteEvent]],
-        ordered_reference: list[tuple[int, NoteEvent]],
-        refined_threshold: float,
-    ) -> list[tuple[int, int]]:
-        practice_pitches = [float(note.pitch) for _, note in ordered_practice]
-        reference_pitches = [float(note.pitch) for _, note in ordered_reference]
-        sa = subsequence_alignment(reference_pitches, practice_pitches)
-        try:
-            best_match = sa.best_match()
-        except (IndexError, ValueError):
-            return []
-        if float(best_match.value) > refined_threshold:
-            return []
-        path = getattr(best_match, "path", None)
-        if not path:
-            return []
-
-        pairs: list[tuple[int, int]] = []
-        for ref_proc_idx, practice_proc_idx in path:
-            ref_idx = int(ref_proc_idx)
-            practice_idx = int(practice_proc_idx)
-            if not (0 <= ref_idx < len(ordered_reference) and 0 <= practice_idx < len(ordered_practice)):
-                continue
-            pairs.append((ordered_practice[practice_idx][0], ordered_reference[ref_idx][0]))
-        return pairs
-
-    def _windowed_fine_align(
-        self,
-        *,
-        ordered_practice: list[tuple[int, NoteEvent]],
-        ordered_reference: list[tuple[int, NoteEvent]],
-        reference_measure_starts: list[float] | None,
-        refined_threshold: float,
-    ) -> list[tuple[int, int]]:
-        if not reference_measure_starts or len(reference_measure_starts) < 2:
-            return []
-        practice_notes = [note for _, note in ordered_practice]
-        reference_notes = [note for _, note in ordered_reference]
-        reference_measures = assign_measure_indices(reference_notes, reference_measure_starts)
-        if not reference_measures:
-            return []
-
-        practice_span = max(practice_notes[-1].onset - practice_notes[0].onset, 1.0)
-        reference_span = max(reference_notes[-1].onset - reference_notes[0].onset, 1.0)
-        tempo_ratio = practice_span / reference_span
-
-        pairs: list[tuple[int, int]] = []
-        max_measure_idx = max(reference_measures)
-        for measure_idx in range(max_measure_idx + 1):
-            reference_local_indices = [idx for idx, value in enumerate(reference_measures) if value == measure_idx]
-            if len(reference_local_indices) < 2:
-                continue
-            ref_start = reference_measure_starts[min(measure_idx, len(reference_measure_starts) - 1)]
-            if measure_idx + 1 < len(reference_measure_starts):
-                ref_end = reference_measure_starts[measure_idx + 1]
-            else:
-                ref_end = reference_notes[-1].onset + reference_notes[-1].duration
-            practice_anchor = practice_notes[0].onset + ((ref_start - reference_notes[0].onset) * tempo_ratio)
-            practice_end_anchor = practice_notes[0].onset + ((ref_end - reference_notes[0].onset) * tempo_ratio)
-            practice_window_start = practice_anchor - self.fine_window_padding_ms
-            practice_window_end = practice_end_anchor + self.fine_window_padding_ms
-            practice_local_indices = [
-                idx
-                for idx, note in enumerate(practice_notes)
-                if practice_window_start <= note.onset <= practice_window_end
-            ]
-            if len(practice_local_indices) < 2:
-                continue
-
-            reference_local_notes = [reference_notes[idx] for idx in reference_local_indices]
-            practice_local_notes = [practice_notes[idx] for idx in practice_local_indices]
-            sa = subsequence_alignment(
-                [float(note.pitch) for note in reference_local_notes],
-                [float(note.pitch) for note in practice_local_notes],
-            )
-            try:
-                match = sa.best_match()
-            except (IndexError, ValueError):
-                continue
-            if float(match.value) > refined_threshold:
-                continue
-            path = getattr(match, "path", None)
-            if not path:
-                continue
-            for ref_proc_idx, practice_proc_idx in path:
-                ref_local = int(ref_proc_idx)
-                practice_local = int(practice_proc_idx)
-                if not (
-                    0 <= ref_local < len(reference_local_indices)
-                    and 0 <= practice_local < len(practice_local_indices)
-                ):
-                    continue
-                pairs.append(
-                    (
-                        ordered_practice[practice_local_indices[practice_local]][0],
-                        ordered_reference[reference_local_indices[ref_local]][0],
-                    )
-                )
-        return pairs
 
     def _dedupe_overlapping_boundaries(
         self,
@@ -339,62 +250,6 @@ class DTWSequenceAligner(SequenceAligner):
     def _boundaries_overlap(self, first: SegmentBoundary, second: SegmentBoundary) -> bool:
         return not (first.end_time < second.start_time or second.end_time < first.start_time)
 
-    def _estimate_segment_end(
-        self,
-        practice_notes: list[NoteEvent],
-        start_idx: int,
-        reference_notes: list[NoteEvent],
-    ) -> float:
-        start_note = practice_notes[start_idx]
-        seed_size = min(self.coarse_seed_size, len(reference_notes), len(practice_notes) - start_idx)
-        if seed_size <= 1:
-            return start_note.onset + max(reference_notes[-1].duration if reference_notes else 0.0, 1.0)
-
-        end_seed_note = practice_notes[start_idx + seed_size - 1]
-        p_seed_span = max(end_seed_note.onset - start_note.onset, 1.0)
-        r_seed_span = max(reference_notes[seed_size - 1].onset - reference_notes[0].onset, 1.0)
-        tempo_ratio = p_seed_span / r_seed_span
-
-        reference_total_span = max(reference_notes[-1].onset - reference_notes[0].onset, 1.0)
-        predicted_span = reference_total_span * tempo_ratio
-        predicted_end = start_note.onset + predicted_span
-        last_practice_end = max(note.onset + note.duration for note in practice_notes)
-        return round(min(max(predicted_end, start_note.onset + 1.0), last_practice_end), 3)
-
-    def _locally_sorted_with_indices(
-        self, notes: list[NoteEvent]
-    ) -> list[tuple[int, NoteEvent]]:
-        return self._sorted_with_indices(notes=notes, window_ms=self.local_sort_window_ms)
-
-    def _practice_sorted_with_indices(
-        self, notes: list[NoteEvent]
-    ) -> list[tuple[int, NoteEvent]]:
-        return self._sorted_with_indices(notes=notes, window_ms=self.practice_sort_window_ms)
-
-    def _sorted_with_indices(
-        self,
-        notes: list[NoteEvent],
-        window_ms: float,
-    ) -> list[tuple[int, NoteEvent]]:
-        indexed = list(enumerate(notes))
-        indexed.sort(key=lambda item: (item[1].onset, item[1].pitch))
-
-        groups: list[list[tuple[int, NoteEvent]]] = []
-        for item in indexed:
-            if not groups:
-                groups.append([item])
-                continue
-            group = groups[-1]
-            if abs(item[1].onset - group[0][1].onset) <= window_ms:
-                group.append(item)
-            else:
-                groups.append([item])
-
-        flattened: list[tuple[int, NoteEvent]] = []
-        for group in groups:
-            flattened.extend(sorted(group, key=lambda entry: (entry[1].pitch, entry[1].onset)))
-        return flattened
-
     def _reference_class(self, title: str | None) -> str:
         normalized = (title or "").lower()
         if "arp" in normalized:
@@ -402,56 +257,3 @@ class DTWSequenceAligner(SequenceAligner):
         if "scale" in normalized:
             return "scale"
         return "default"
-
-    def _reference_cache_key(self, title: str | None, notes: list[NoteEvent]) -> tuple[str, int]:
-        return ((title or "").strip().lower(), len(notes))
-
-    def _coarse_align_by_measure_anchors(
-        self,
-        *,
-        reference: ReferencePiece,
-        sorted_practice_notes: list[NoteEvent],
-        ref_class: str,
-    ) -> list[SegmentBoundary]:
-        starts = self._measure_starts_cache.get(
-            self._reference_cache_key(reference.title, reference.notes),
-            [],
-        )
-        if len(starts) < 2:
-            return []
-        reference_anchor_pitches = build_measure_anchor_pitches(reference.notes, starts)
-        if len(reference_anchor_pitches) < 3:
-            return []
-        practice_anchor_pitches = [float(note.pitch) for note in sorted_practice_notes]
-        if len(practice_anchor_pitches) < len(reference_anchor_pitches):
-            return []
-
-        anchor_threshold = self.anchor_thresholds.get(ref_class, self.anchor_thresholds["default"])
-        candidates: list[SegmentBoundary] = []
-        sa = subsequence_alignment([float(pitch) for pitch in reference_anchor_pitches], practice_anchor_pitches)
-        for match in sa.kbest_matches(k=min(3, self.coarse_max_matches_per_reference)):
-            if float(match.value) > anchor_threshold:
-                continue
-            segment = getattr(match, "segment", None)
-            if not segment or len(segment) != 2:
-                continue
-            start_idx = max(0, min(int(segment[0]), len(sorted_practice_notes) - 1))
-            end_idx = max(start_idx, min(int(segment[1]), len(sorted_practice_notes) - 1))
-            start_note = sorted_practice_notes[start_idx]
-            estimated_end = self._estimate_segment_end(sorted_practice_notes, start_idx, reference.notes)
-            segment_end = sorted_practice_notes[end_idx].onset + sorted_practice_notes[end_idx].duration
-            confidence = min(1.0, self._distance_to_confidence(float(match.value)) + 0.1)
-            candidates.append(
-                SegmentBoundary(
-                    reference_id=reference.reference_id,
-                    start_time=start_note.onset,
-                    end_time=round(max(estimated_end, segment_end), 3),
-                    confidence_score=round(confidence, 4),
-                )
-            )
-        return candidates
-
-    def _distance_to_confidence(self, distance: float) -> float:
-        if not math.isfinite(distance):
-            return 0.0
-        return 1.0 / (1.0 + max(distance, 0.0))

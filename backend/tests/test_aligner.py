@@ -24,7 +24,7 @@ def test_coarse_align_detects_reference_segment_in_practice():
         for idx in range(8)
     )
 
-    aligner = DTWSequenceAligner(coarse_seed_size=6, coarse_threshold=0.35)
+    aligner = DTWSequenceAligner()
     boundaries = aligner.coarse_align(
         practice_notes=practice_notes,
         reference_library=[ReferencePiece(reference_id="ref-1", notes=reference_notes, title="default etude")],
@@ -51,7 +51,7 @@ def test_coarse_align_returns_multiple_non_overlapping_matches_for_same_referenc
         for idx in range(6)
     )
 
-    aligner = DTWSequenceAligner(coarse_seed_size=4, coarse_threshold=0.35)
+    aligner = DTWSequenceAligner()
     boundaries = aligner.coarse_align(
         practice_notes=practice_notes,
         reference_library=[ReferencePiece(reference_id="ref-repeat", notes=reference_notes, title="default run")],
@@ -63,30 +63,25 @@ def test_coarse_align_returns_multiple_non_overlapping_matches_for_same_referenc
     assert starts[1] == pytest.approx(5600.0, abs=200.0)
 
 
-def test_coarse_align_dedupes_overlapping_same_reference_candidates():
-    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 450.0) for idx in range(7)]
-    practice_notes = [_note("lead", 40, 0.0), _note("lead2", 43, 500.0)]
-    practice_notes.extend(
-        _note(f"p-{idx}", pitch=60 + idx, onset=2200.0 + (idx * 460.0))
-        for idx in range(7)
-    )
-    # Slightly similar tail that can generate nearby seed matches.
-    practice_notes.extend(
-        [_note("tail-1", 66, 5600.0), _note("tail-2", 67, 6030.0), _note("tail-3", 68, 6490.0)]
-    )
+def test_coarse_align_free_endpoints_ignore_leading_and_trailing_junk():
+    """Junk notes well before/after the real match shouldn't widen the boundary (free endpoints)."""
+    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 400.0) for idx in range(6)]
+    practice_notes = [_note("junk-1", 20, 0.0, duration=100.0), _note("junk-2", 21, 500.0, duration=100.0)]
+    practice_notes.extend(_note(f"p-{idx}", pitch=60 + idx, onset=5000.0 + (idx * 410.0)) for idx in range(6))
+    practice_notes.extend([_note("junk-3", 22, 15000.0, duration=100.0), _note("junk-4", 23, 15500.0, duration=100.0)])
 
-    aligner = DTWSequenceAligner(coarse_seed_size=5, coarse_threshold=0.35)
+    aligner = DTWSequenceAligner()
     boundaries = aligner.coarse_align(
         practice_notes=practice_notes,
-        reference_library=[ReferencePiece(reference_id="ref-overlap", notes=reference_notes, title="default phrase")],
+        reference_library=[ReferencePiece(reference_id="ref-1", notes=reference_notes, title="default etude")],
     )
 
-    overlap_boundaries = [boundary for boundary in boundaries if boundary.reference_id == "ref-overlap"]
-    assert len(overlap_boundaries) == 1
-    assert overlap_boundaries[0].start_time == pytest.approx(2200.0, abs=200.0)
+    assert len(boundaries) == 1
+    assert boundaries[0].start_time == pytest.approx(5000.0, abs=50.0)
+    assert boundaries[0].end_time < 8000.0
 
 
-def test_fine_align_maps_polyphonic_notes_with_local_sorting():
+def test_fine_align_maps_polyphonic_notes_regardless_of_chord_note_order():
     reference_notes = [
         _note("r-1", 60, 0.0),
         _note("r-2", 64, 0.0),
@@ -100,7 +95,7 @@ def test_fine_align_maps_polyphonic_notes_with_local_sorting():
         _note("p-4", 72, 1010.0),
     ]
 
-    aligner = DTWSequenceAligner(local_sort_window_ms=80.0)
+    aligner = DTWSequenceAligner()
     mapping = aligner.fine_align(
         practice_segment=practice_notes,
         reference_notes=reference_notes,
@@ -108,7 +103,6 @@ def test_fine_align_maps_polyphonic_notes_with_local_sorting():
     )
 
     assert len(mapping) == 4
-    # After local sorting, both chord notes should still map correctly by pitch.
     mapped_pairs = {(practice_notes[p].pitch, reference_notes[r].pitch) for p, r in mapping}
     assert (60, 60) in mapped_pairs
     assert (64, 64) in mapped_pairs
@@ -116,12 +110,93 @@ def test_fine_align_maps_polyphonic_notes_with_local_sorting():
     assert (72, 72) in mapped_pairs
 
 
+def test_fine_align_wrong_note_in_chord_does_not_derail_the_rest():
+    """A chord with one wrong note should cost proportionally, not derail the whole alignment."""
+    reference_notes = [
+        _note("r-1", 60, 0.0),
+        _note("r-2", 64, 0.0),
+        _note("r-3", 67, 0.0),
+        _note("r-4", 72, 500.0),
+        _note("r-5", 76, 1000.0),
+    ]
+    practice_notes = [
+        _note("p-1", 60, 0.0),
+        _note("p-2", 64, 0.0),
+        _note("p-3", 99, 0.0),  # wrong note instead of 67
+        _note("p-4", 72, 510.0),
+        _note("p-5", 76, 1010.0),
+    ]
+
+    aligner = DTWSequenceAligner()
+    mapping = aligner.fine_align(
+        practice_segment=practice_notes,
+        reference_notes=reference_notes,
+        reference_title="polyphonic composition",
+    )
+
+    mapped_pairs = {(practice_notes[p].pitch, reference_notes[r].pitch) for p, r in mapping}
+    assert (60, 60) in mapped_pairs
+    assert (64, 64) in mapped_pairs
+    assert (72, 72) in mapped_pairs
+    assert (76, 76) in mapped_pairs
+    # The wrong note and the note it replaced are left unmatched (missed/extra), not forced together.
+    assert not any(ref_note.pitch == 67 for _, r in mapping for ref_note in [reference_notes[r]])
+    assert not any(practice_notes[p].pitch == 99 for p, _ in mapping)
+
+
+def test_fine_align_dropped_passage_costs_one_gap_not_cascading_misalignment():
+    """Skipping a couple of notes in the middle shouldn't misalign everything after it."""
+    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 400.0) for idx in range(6)]
+    # Practice skips reference notes at index 2 and 3 entirely.
+    practice_notes = [
+        _note("p-0", 60, 0.0),
+        _note("p-1", 61, 400.0),
+        _note("p-2", 64, 1610.0),
+        _note("p-3", 65, 2010.0),
+    ]
+
+    aligner = DTWSequenceAligner()
+    mapping = aligner.fine_align(
+        practice_segment=practice_notes,
+        reference_notes=reference_notes,
+        reference_title="polyphonic composition",
+    )
+
+    mapped_pairs = {(practice_notes[p].pitch, reference_notes[r].pitch) for p, r in mapping}
+    assert (60, 60) in mapped_pairs
+    assert (61, 61) in mapped_pairs
+    assert (64, 64) in mapped_pairs
+    assert (65, 65) in mapped_pairs
+    assert not any(ref_note.pitch in (62, 63) for _, r in mapping for ref_note in [reference_notes[r]])
+
+
+def test_fine_align_repeated_pitch_run_resolves_in_onset_order():
+    """A fast repeated-note passage should pair up in onset order, not cross over."""
+    reference_notes = [_note(f"r-{idx}", pitch=60, onset=idx * 150.0) for idx in range(4)]
+    practice_notes = [_note(f"p-{idx}", pitch=60, onset=idx * 150.0) for idx in range(4)]
+
+    aligner = DTWSequenceAligner()
+    mapping = aligner.fine_align(
+        practice_segment=practice_notes,
+        reference_notes=reference_notes,
+        reference_title="polyphonic composition",
+    )
+
+    assert len(mapping) == 4
+    ordered = sorted(mapping, key=lambda pair: practice_notes[pair[0]].onset)
+    ref_order = [reference_notes[r].onset for _, r in ordered]
+    assert ref_order == sorted(ref_order)
+    # each practice note should pair with the reference note at (approximately) the same onset
+    for practice_idx, ref_idx in ordered:
+        assert abs(practice_notes[practice_idx].onset - reference_notes[ref_idx].onset) < 1e-6
+
+
 def test_coarse_align_uses_title_based_threshold_classification():
     reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 500.0) for idx in range(6)]
     practice_notes = [_note(f"p-{idx}", pitch=60 + idx, onset=1000.0 + (idx * 500.0)) for idx in range(6)]
 
     aligner = DTWSequenceAligner(
-        coarse_thresholds={"arp": -1.0, "scale": -1.0, "default": 0.35},
+        min_average_score_overrides={"arp": 2.0, "scale": 2.0, "default": 0.3},
     )
     boundaries = aligner.coarse_align(
         practice_notes=practice_notes,
@@ -140,7 +215,7 @@ def test_fine_align_uses_title_based_refined_thresholds():
     reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 400.0) for idx in range(4)]
     practice_notes = [_note(f"p-{idx}", pitch=60 + idx, onset=idx * 420.0) for idx in range(4)]
 
-    aligner = DTWSequenceAligner(refined_thresholds={"arp": -1.0, "scale": 6.0, "default": 11.0})
+    aligner = DTWSequenceAligner(fine_min_average_score_overrides={"arp": 2.0, "scale": 2.0, "default": 0.25})
     rejected = aligner.fine_align(
         practice_segment=practice_notes,
         reference_notes=reference_notes,
@@ -154,48 +229,6 @@ def test_fine_align_uses_title_based_refined_thresholds():
 
     assert rejected == []
     assert len(accepted) == len(reference_notes)
-
-
-def test_coarse_align_accepts_measure_timing_metadata():
-    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 500.0) for idx in range(8)]
-    practice_notes = [_note(f"p-{idx}", pitch=60 + idx, onset=1500.0 + (idx * 505.0)) for idx in range(8)]
-    aligner = DTWSequenceAligner(coarse_seed_size=6, coarse_threshold=0.35)
-    boundaries = aligner.coarse_align(
-        practice_notes=practice_notes,
-        reference_library=[
-            ReferencePiece(
-                reference_id="ref-timed",
-                notes=reference_notes,
-                title="C major scale",
-                timing_metadata={"measure_starts_ms": [0.0, 2000.0, 4000.0]},
-            )
-        ],
-    )
-    assert boundaries
-    assert boundaries[0].reference_id == "ref-timed"
-
-
-def test_fine_align_uses_cached_measure_windows_when_available():
-    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 500.0) for idx in range(8)]
-    practice_notes = [_note(f"p-{idx}", pitch=60 + idx, onset=2000.0 + (idx * 520.0)) for idx in range(8)]
-    aligner = DTWSequenceAligner(coarse_seed_size=6, coarse_threshold=0.35)
-    aligner.coarse_align(
-        practice_notes=practice_notes,
-        reference_library=[
-            ReferencePiece(
-                reference_id="ref-windowed",
-                notes=reference_notes,
-                title="C major scale",
-                timing_metadata={"measure_starts_ms": [0.0, 2000.0, 4000.0]},
-            )
-        ],
-    )
-    mapping = aligner.fine_align(
-        practice_segment=practice_notes,
-        reference_notes=reference_notes,
-        reference_title="C major scale",
-    )
-    assert len(mapping) == len(reference_notes)
 
 
 def test_segmentation_service_supports_aligner_injection_contract():
