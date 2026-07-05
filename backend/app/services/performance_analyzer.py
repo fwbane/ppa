@@ -1,0 +1,194 @@
+"""Performance analysis orchestration for per-note and aggregate metrics."""
+
+from __future__ import annotations
+
+from statistics import fmean
+
+from app.schemas.note import AlignedNote, NoteEvent
+from app.services.metrics import (
+    build_reference_clusters,
+    compute_dynamic_jerkiness,
+    compute_error_cost,
+    compute_expected_start_times,
+    compute_tempo_evenness,
+    compute_tempo_ratios_for_pairs,
+    compute_togetherness_score,
+)
+
+
+class PerformanceAnalyzer:
+    """Compute aligned-note analytics and aggregate summary metrics."""
+
+    def __init__(self, cluster_window_ms: float = 50.0, timing_lookback_notes: int = 10):
+        self.cluster_window_ms = cluster_window_ms
+        self.timing_lookback_notes = timing_lookback_notes
+
+    def calculate_note_metrics(
+        self,
+        practice_notes: list[NoteEvent],
+        reference_notes: list[NoteEvent],
+        alignment_map: list[tuple[int, int]],
+        reference_title: str | None = None,
+        reference_timing_metadata: dict[str, object] | None = None,
+    ) -> list[AlignedNote]:
+        """Produce per-note analytical payload from a fine alignment map."""
+        if not practice_notes or not reference_notes or not alignment_map:
+            return []
+
+        valid_pairs = self._normalize_alignment_map(
+            practice_notes=practice_notes,
+            reference_notes=reference_notes,
+            alignment_map=alignment_map,
+        )
+        if not valid_pairs:
+            return []
+
+        cluster_by_reference_idx = build_reference_clusters(
+            reference_notes=reference_notes,
+            cluster_window_ms=self.cluster_window_ms,
+        )
+        ratios = compute_tempo_ratios_for_pairs(
+            ordered_alignment_pairs=valid_pairs,
+            practice_notes=practice_notes,
+            reference_notes=reference_notes,
+            lookback_notes=self.timing_lookback_notes,
+        )
+        expected_by_practice_idx = compute_expected_start_times(
+            ordered_alignment_pairs=valid_pairs,
+            practice_notes=practice_notes,
+            reference_notes=reference_notes,
+            ratios=ratios,
+            reference_title=reference_title,
+            reference_timing_metadata=reference_timing_metadata,
+        )
+        jerk_by_practice_idx = compute_dynamic_jerkiness(
+            ordered_alignment_pairs=valid_pairs,
+            practice_notes=practice_notes,
+        )
+        evenness = compute_tempo_evenness(ratios=ratios)
+
+        aligned: list[AlignedNote] = []
+        for pos, (practice_idx, reference_idx) in enumerate(valid_pairs):
+            practice_note = practice_notes[practice_idx]
+            reference_note = reference_notes[reference_idx]
+            local_tempo_ratio = ratios[pos] if pos < len(ratios) else 1.0
+
+            expected_start_time = expected_by_practice_idx.get(practice_idx, practice_note.onset)
+            signed_timing_error = practice_note.onset - expected_start_time
+            pitch_mismatch_error = float(abs(practice_note.pitch - reference_note.pitch))
+            expected_duration = reference_note.duration * local_tempo_ratio
+            duration_error = practice_note.duration - expected_duration
+            dynamic_jerkiness = jerk_by_practice_idx.get(practice_idx, 0.0)
+            tempo_evenness = evenness[pos] if pos < len(evenness) else 1.0
+            error_cost = compute_error_cost(
+                signed_timing_error=signed_timing_error,
+                pitch_mismatch_error=pitch_mismatch_error,
+                duration_error=duration_error,
+                reference_duration=expected_duration,
+                dynamic_jerkiness=dynamic_jerkiness,
+                tempo_evenness=tempo_evenness,
+            )
+
+            aligned.append(
+                AlignedNote(
+                    note_id=practice_note.note_id,
+                    pitch=practice_note.pitch,
+                    onset=practice_note.onset,
+                    duration=practice_note.duration,
+                    velocity=practice_note.velocity,
+                    ref_note_index=reference_idx,
+                    expected_start_time=round(expected_start_time, 6),
+                    cluster_id=cluster_by_reference_idx.get(reference_idx),
+                    signed_timing_error=round(signed_timing_error, 6),
+                    pitch_mismatch_error=round(pitch_mismatch_error, 6),
+                    duration_error=round(duration_error, 6),
+                    dynamic_jerkiness=round(dynamic_jerkiness, 6),
+                    tempo_evenness=round(tempo_evenness, 6),
+                    error_cost=round(error_cost, 6),
+                )
+            )
+
+        return sorted(aligned, key=lambda note: (note.onset, note.pitch))
+
+    def aggregate_performance_stats(self, aligned_notes: list[AlignedNote]) -> dict[str, float]:
+        """Roll up per-note analytics for practice/reference library summaries."""
+        if not aligned_notes:
+            return {
+                "note_count": 0.0,
+                "accuracy_percent": 0.0,
+                "notes_per_second": 0.0,
+                "alignment_cost": 0.0,
+                "average_error_cost": 0.0,
+                "avg_timing_error_ms": 0.0,
+                "avg_togetherness": 0.0,
+                "avg_dynamic_jerkiness": 0.0,
+                "avg_tempo_evenness": 0.0,
+            }
+
+        durations = [(note.onset + note.duration) for note in aligned_notes]
+        timeline_ms = max(max(durations) - min(note.onset for note in aligned_notes), 1.0)
+        note_count = float(len(aligned_notes))
+        mean_error_cost = self._mean(note.error_cost for note in aligned_notes if note.error_cost is not None)
+        accuracy = 100.0 * (1.0 - min(max(mean_error_cost, 0.0), 1.0))
+
+        return {
+            "note_count": round(note_count, 3),
+            "accuracy_percent": round(accuracy, 3),
+            "notes_per_second": round(note_count / (timeline_ms / 1000.0), 3),
+            "alignment_cost": round(mean_error_cost, 6),
+            "average_error_cost": round(mean_error_cost, 6),
+            "avg_timing_error_ms": round(
+                self._mean(abs(note.signed_timing_error) for note in aligned_notes if note.signed_timing_error is not None),
+                6,
+            ),
+            "avg_togetherness": round(
+                compute_togetherness_score(aligned_notes=aligned_notes, cluster_window_ms=self.cluster_window_ms),
+                6,
+            ),
+            "avg_dynamic_jerkiness": round(
+                self._mean(note.dynamic_jerkiness for note in aligned_notes if note.dynamic_jerkiness is not None),
+                6,
+            ),
+            "avg_tempo_evenness": round(
+                self._mean(note.tempo_evenness for note in aligned_notes if note.tempo_evenness is not None),
+                6,
+            ),
+        }
+
+    def _normalize_alignment_map(
+        self,
+        practice_notes: list[NoteEvent],
+        reference_notes: list[NoteEvent],
+        alignment_map: list[tuple[int, int]],
+    ) -> list[tuple[int, int]]:
+        seen_practice: set[int] = set()
+        seen_reference: set[int] = set()
+        valid: list[tuple[int, int]] = []
+
+        for practice_idx, reference_idx in alignment_map:
+            if practice_idx in seen_practice or reference_idx in seen_reference:
+                continue
+            if practice_idx < 0 or practice_idx >= len(practice_notes):
+                continue
+            if reference_idx < 0 or reference_idx >= len(reference_notes):
+                continue
+            seen_practice.add(practice_idx)
+            seen_reference.add(reference_idx)
+            valid.append((practice_idx, reference_idx))
+
+        return sorted(
+            valid,
+            key=lambda pair: (
+                reference_notes[pair[1]].onset,
+                practice_notes[pair[0]].onset,
+                practice_notes[pair[0]].pitch,
+            ),
+        )
+
+    @staticmethod
+    def _mean(values) -> float:
+        values_list = list(values)
+        if not values_list:
+            return 0.0
+        return float(fmean(values_list))
+

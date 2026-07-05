@@ -1,0 +1,142 @@
+"""SQLAlchemy ORM models for persistence layer."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def _generate_id() -> str:
+    return str(uuid4())
+
+
+class Base(DeclarativeBase):
+    """Declarative base for all ORM tables."""
+
+
+class ReferencePiece(Base):
+    __tablename__ = "reference_pieces"
+    __table_args__ = (
+        UniqueConstraint("file_sha256", name="uq_reference_pieces_file_sha256"),
+        Index("ix_reference_pieces_seed_version", "seed_version"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_generate_id)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    composer: Mapped[str] = mapped_column(String(255), nullable=False)
+    filename: Mapped[str | None] = mapped_column(String(255))
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    coarse_seed_signature: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
+    timing_metadata: Mapped[dict | None] = mapped_column(JSON)
+    seed_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    notes: Mapped[list["ReferenceNote"]] = relationship(
+        back_populates="reference",
+        cascade="all, delete-orphan",
+    )
+    segments: Mapped[list["Segment"]] = relationship(back_populates="reference")
+
+
+class PracticeSession(Base):
+    __tablename__ = "practice_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_generate_id)
+    performed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
+    audio_url: Mapped[str | None] = mapped_column(String(1024))
+
+    segments: Mapped[list["Segment"]] = relationship(
+        back_populates="practice",
+        cascade="all, delete-orphan",
+    )
+
+
+class Segment(Base):
+    __tablename__ = "segments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_generate_id)
+    practice_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("practice_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    reference_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("reference_pieces.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    start_time: Mapped[float] = mapped_column(Float, nullable=False)
+    end_time: Mapped[float] = mapped_column(Float, nullable=False)
+    confidence_score: Mapped[float | None] = mapped_column(Float)
+
+    practice: Mapped[PracticeSession] = relationship(back_populates="segments")
+    reference: Mapped[ReferencePiece] = relationship(back_populates="segments")
+    performance_notes: Mapped[list["PerformanceNote"]] = relationship(
+        back_populates="segment",
+        cascade="all, delete-orphan",
+    )
+
+
+class ReferenceNote(Base):
+    __tablename__ = "reference_notes"
+    __table_args__ = (
+        UniqueConstraint("reference_id", "note_index", name="uq_reference_notes_reference_note_index"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_generate_id)
+    reference_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("reference_pieces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    note_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    pitch: Mapped[int] = mapped_column(Integer, nullable=False)
+    onset: Mapped[float] = mapped_column(Float, nullable=False)
+    duration: Mapped[float] = mapped_column(Float, nullable=False)
+    velocity: Mapped[int] = mapped_column(Integer, nullable=False)
+    cluster_id: Mapped[int | None] = mapped_column(Integer)
+
+    reference: Mapped[ReferencePiece] = relationship(back_populates="notes")
+
+
+class PerformanceNote(Base):
+    __tablename__ = "performance_notes"
+    __table_args__ = (
+        Index("ix_performance_notes_segment_onset", "segment_id", "onset"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_generate_id)
+    segment_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("segments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    pitch: Mapped[int] = mapped_column(Integer, nullable=False)
+    onset: Mapped[float] = mapped_column(Float, nullable=False)
+    duration: Mapped[float] = mapped_column(Float, nullable=False)
+    velocity: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    mapped_ref_note_index: Mapped[int | None] = mapped_column(Integer)
+    expected_start_time: Mapped[float | None] = mapped_column(Float)
+    cluster_id: Mapped[int | None] = mapped_column(Integer)
+    signed_timing_error: Mapped[float | None] = mapped_column(Float)
+    pitch_mismatch_error: Mapped[float | None] = mapped_column(Float)
+    duration_error: Mapped[float | None] = mapped_column(Float)
+    dynamic_jerkiness: Mapped[float | None] = mapped_column(Float)
+    tempo_evenness: Mapped[float | None] = mapped_column(Float)
+    error_cost: Mapped[float | None] = mapped_column(Float)
+
+    segment: Mapped[Segment] = relationship(back_populates="performance_notes")

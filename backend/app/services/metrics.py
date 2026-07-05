@@ -1,0 +1,241 @@
+"""Metric primitives for performance and reference analysis."""
+
+from __future__ import annotations
+
+from statistics import fmean
+
+from app.schemas.note import AlignedNote, NoteEvent
+from app.services.measure_timing import assign_measure_indices, reference_measure_starts_ms
+
+
+def build_reference_clusters(
+    reference_notes: list[NoteEvent],
+    cluster_window_ms: float = 50.0,
+) -> dict[int, int | None]:
+    """Assign cluster IDs to reference notes using a strict '< window' rule."""
+    if not reference_notes:
+        return {}
+
+    ordered = sorted(
+        enumerate(reference_notes),
+        key=lambda item: (item[1].onset, item[1].pitch),
+    )
+    clusters: dict[int, int | None] = {idx: None for idx, _ in ordered}
+
+    active_group: list[int] = [ordered[0][0]]
+    group_start_onset = ordered[0][1].onset
+    next_cluster_id = 1
+
+    for note_idx, note in ordered[1:]:
+        if (note.onset - group_start_onset) < cluster_window_ms:
+            active_group.append(note_idx)
+            continue
+
+        if len(active_group) > 1:
+            for grouped_idx in active_group:
+                clusters[grouped_idx] = next_cluster_id
+            next_cluster_id += 1
+
+        active_group = [note_idx]
+        group_start_onset = note.onset
+
+    if len(active_group) > 1:
+        for grouped_idx in active_group:
+            clusters[grouped_idx] = next_cluster_id
+
+    return clusters
+
+
+def compute_tempo_ratios_for_pairs(
+    ordered_alignment_pairs: list[tuple[int, int]],
+    practice_notes: list[NoteEvent],
+    reference_notes: list[NoteEvent],
+    lookback_notes: int = 10,
+) -> list[float]:
+    """Compute local tempo ratio R_n across aligned note pairs."""
+    if not ordered_alignment_pairs:
+        return []
+
+    initial_ratio = 1.0
+    if len(ordered_alignment_pairs) > 1:
+        first_practice_idx, first_reference_idx = ordered_alignment_pairs[0]
+        for candidate_practice_idx, candidate_reference_idx in ordered_alignment_pairs[1:]:
+            ref_delta = reference_notes[candidate_reference_idx].onset - reference_notes[first_reference_idx].onset
+            if abs(ref_delta) < 1e-9:
+                continue
+            practice_delta = practice_notes[candidate_practice_idx].onset - practice_notes[first_practice_idx].onset
+            initial_ratio = max(practice_delta / ref_delta, 1e-6)
+            break
+
+    ratios: list[float] = []
+    for idx, (practice_idx, reference_idx) in enumerate(ordered_alignment_pairs):
+        current_practice = practice_notes[practice_idx]
+        current_reference = reference_notes[reference_idx]
+
+        search_start = max(0, idx - lookback_notes)
+        ratio = ratios[-1] if ratios else initial_ratio
+        for prev_idx in range(idx - 1, search_start - 1, -1):
+            prev_practice_idx, prev_reference_idx = ordered_alignment_pairs[prev_idx]
+            prev_practice = practice_notes[prev_practice_idx]
+            prev_reference = reference_notes[prev_reference_idx]
+
+            ref_delta = current_reference.onset - prev_reference.onset
+            if abs(ref_delta) < 1e-9:
+                continue
+
+            practice_delta = current_practice.onset - prev_practice.onset
+            ratio = max(practice_delta / ref_delta, 1e-6)
+            break
+        ratios.append(ratio)
+
+    return ratios
+
+
+def compute_expected_start_times(
+    ordered_alignment_pairs: list[tuple[int, int]],
+    practice_notes: list[NoteEvent],
+    reference_notes: list[NoteEvent],
+    ratios: list[float],
+    reference_title: str | None = None,
+    reference_timing_metadata: dict[str, object] | None = None,
+) -> dict[int, float]:
+    """Estimate expected note starts using previous-measure tempo ratios."""
+    expected_by_practice_idx: dict[int, float] = {}
+    if not ordered_alignment_pairs:
+        return expected_by_practice_idx
+
+    measure_starts = reference_measure_starts_ms(
+        reference_notes,
+        reference_title=reference_title,
+        timing_metadata=reference_timing_metadata,
+    )
+    reference_measure_indices = assign_measure_indices(reference_notes, measure_starts)
+    first_onset_by_measure: dict[int, float] = {}
+    for practice_idx, reference_idx in ordered_alignment_pairs:
+        measure_idx = reference_measure_indices[reference_idx] if reference_measure_indices else 0
+        onset = practice_notes[practice_idx].onset
+        existing = first_onset_by_measure.get(measure_idx)
+        if existing is None or onset < existing:
+            first_onset_by_measure[measure_idx] = onset
+
+    ratio_by_measure: dict[int, float] = {}
+    bootstrap_ratio = ratios[0] if ratios else 1.0
+    max_measure_idx = max((reference_measure_indices[ref_idx] for _, ref_idx in ordered_alignment_pairs), default=0)
+    for measure_idx in range(max_measure_idx + 1):
+        if measure_idx == 0:
+            ratio_by_measure[measure_idx] = max(bootstrap_ratio, 1e-6)
+            continue
+        previous_ratio = ratio_by_measure.get(measure_idx - 1, max(bootstrap_ratio, 1e-6))
+        current_practice_start = first_onset_by_measure.get(measure_idx)
+        previous_practice_start = first_onset_by_measure.get(measure_idx - 1)
+        if (
+            current_practice_start is None
+            or previous_practice_start is None
+            or measure_idx >= len(measure_starts)
+            or abs(measure_starts[measure_idx] - measure_starts[measure_idx - 1]) < 1e-6
+        ):
+            ratio_by_measure[measure_idx] = previous_ratio
+            continue
+        practice_span = current_practice_start - previous_practice_start
+        reference_span = measure_starts[measure_idx] - measure_starts[measure_idx - 1]
+        if practice_span <= 0.0:
+            ratio_by_measure[measure_idx] = previous_ratio
+            continue
+        ratio_by_measure[measure_idx] = max(practice_span / reference_span, 1e-6)
+
+    for practice_idx, reference_idx in ordered_alignment_pairs:
+        reference_note = reference_notes[reference_idx]
+        measure_idx = reference_measure_indices[reference_idx] if reference_measure_indices else 0
+        measure_start_ref = measure_starts[min(measure_idx, len(measure_starts) - 1)] if measure_starts else 0.0
+        measure_start_practice = first_onset_by_measure.get(measure_idx, practice_notes[practice_idx].onset)
+        ratio = ratio_by_measure.get(measure_idx, max(bootstrap_ratio, 1e-6))
+        offset_from_measure_start = reference_note.onset - measure_start_ref
+        expected_by_practice_idx[practice_idx] = measure_start_practice + (offset_from_measure_start * ratio)
+
+    return expected_by_practice_idx
+
+
+def compute_dynamic_jerkiness(
+    ordered_alignment_pairs: list[tuple[int, int]],
+    practice_notes: list[NoteEvent],
+) -> dict[int, float]:
+    """Compute velocity jerk magnitude per aligned note."""
+    jerk_by_practice_idx: dict[int, float] = {}
+    if not ordered_alignment_pairs:
+        return jerk_by_practice_idx
+
+    for idx, (practice_idx, _) in enumerate(ordered_alignment_pairs):
+        if idx == 0 or idx == (len(ordered_alignment_pairs) - 1):
+            jerk_by_practice_idx[practice_idx] = 0.0
+            continue
+
+        prev_velocity = practice_notes[ordered_alignment_pairs[idx - 1][0]].velocity
+        current_velocity = practice_notes[practice_idx].velocity
+        next_velocity = practice_notes[ordered_alignment_pairs[idx + 1][0]].velocity
+        jerk = abs(next_velocity - (2 * current_velocity) + prev_velocity) / 127.0
+        jerk_by_practice_idx[practice_idx] = jerk
+
+    return jerk_by_practice_idx
+
+
+def compute_tempo_evenness(ratios: list[float]) -> list[float]:
+    """Convert local tempo ratios into an evenness score in [0, 1]."""
+    if not ratios:
+        return []
+
+    evenness = [1.0]
+    for idx in range(1, len(ratios)):
+        delta = abs(ratios[idx] - ratios[idx - 1])
+        evenness.append(1.0 / (1.0 + delta))
+    return evenness
+
+
+def compute_error_cost(
+    signed_timing_error: float,
+    pitch_mismatch_error: float,
+    duration_error: float,
+    reference_duration: float,
+    dynamic_jerkiness: float,
+    tempo_evenness: float,
+) -> float:
+    """Weighted composite error score with bounded normalization."""
+    timing_component = min(abs(signed_timing_error) / 120.0, 1.0)
+    pitch_component = min(abs(pitch_mismatch_error) / 12.0, 1.0)
+    duration_component = min(abs(duration_error) / max(reference_duration, 1.0), 1.0)
+    jerkiness_component = min(dynamic_jerkiness, 1.0)
+    tempo_component = min(max(1.0 - tempo_evenness, 0.0), 1.0)
+
+    return (
+        (0.25 * timing_component)
+        + (0.35 * pitch_component)
+        + (0.10 * duration_component)
+        + (0.15 * jerkiness_component)
+        + (0.15 * tempo_component)
+    )
+
+
+def compute_togetherness_score(
+    aligned_notes: list[AlignedNote],
+    cluster_window_ms: float = 50.0,
+) -> float:
+    """Compute togetherness from cluster-level onset compactness."""
+    grouped: dict[int, list[AlignedNote]] = {}
+    for note in aligned_notes:
+        if note.cluster_id is None:
+            continue
+        grouped.setdefault(note.cluster_id, []).append(note)
+
+    per_note_scores: list[float] = []
+    for cluster_notes in grouped.values():
+        if len(cluster_notes) < 2:
+            continue
+        mean_onset = fmean(note.onset for note in cluster_notes)
+        for note in cluster_notes:
+            offset = abs(note.onset - mean_onset)
+            score = max(0.0, 1.0 - (offset / max(cluster_window_ms, 1.0)))
+            per_note_scores.append(score)
+
+    if not per_note_scores:
+        return 1.0
+    return float(fmean(per_note_scores))
+

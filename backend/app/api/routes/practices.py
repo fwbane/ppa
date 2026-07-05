@@ -1,0 +1,487 @@
+"""Practice ingestion and analytical retrieval endpoints."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+import tempfile
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.alignment.base import ReferencePiece as AlignerReferencePiece
+from app.api.dependencies import get_db
+from app.core.errors import NotFoundError, ProcessingError
+from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
+from app.repositories.practice_repository import PracticeRepository
+from app.schemas.note import AlignedNote, NoteEvent, SegmentBoundary, SegmentNotesWindowResponse
+from app.schemas.practice import (
+    AddSegmentRequest,
+    AddSegmentResponse,
+    PerformanceDetailResponse,
+    PracticeDetailResponse,
+    PracticeListResponse,
+    PracticeSummary,
+    PracticeUploadAcceptedResponse,
+)
+from app.services.midi_processor import MidiProcessingError, MidiProcessor
+from app.services.performance_analyzer import PerformanceAnalyzer
+from app.services.segmentation_service import SegmentationService
+from app.services.storage import StorageService
+
+router = APIRouter(prefix="/practices", tags=["practices"])
+logger = logging.getLogger(__name__)
+
+_storage_service = StorageService(str((Path(tempfile.gettempdir()) / "ppa2-practice-uploads").resolve()))
+_segmentation_service = SegmentationService()
+_performance_analyzer = PerformanceAnalyzer()
+
+
+@router.post("/upload", response_model=PracticeUploadAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
+async def upload_practice(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> PracticeUploadAcceptedResponse:
+    content = await file.read()
+    logger.info("practice_upload_started filename=%s size_bytes=%s", file.filename or "practice.mid", len(content))
+    if not content:
+        raise ProcessingError(code="empty_upload", message="Practice upload is empty.", status_code=400)
+
+    stored_upload = _storage_service.save_practice_upload(file.filename or "practice.mid", content)
+    try:
+        notes, metadata = MidiProcessor(stored_upload.absolute_path).extract_notes_with_metadata()
+    except MidiProcessingError as exc:
+        raise ProcessingError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
+
+    practice = PracticeSession(
+        filename=stored_upload.original_filename,
+        duration_ms=metadata.total_duration_ms,
+        audio_url=stored_upload.absolute_path,
+    )
+    db.add(practice)
+    db.flush()
+
+    references = db.scalars(select(ReferencePiece).order_by(ReferencePiece.created_at.asc())).all()
+    aligner_library = [
+        AlignerReferencePiece(
+            reference_id=reference.id,
+            notes=_to_reference_events(reference.notes),
+            title=reference.title,
+            timing_metadata=reference.timing_metadata,
+        )
+        for reference in references
+        if reference.notes
+    ]
+    boundaries = _segmentation_service.detect_segments(notes, aligner_library)
+    reference_by_id = {reference.id: reference for reference in references}
+    seen_boundaries: set[tuple[str, float, float]] = set()
+    for boundary in boundaries:
+        boundary_key = (
+            boundary.reference_id,
+            round(boundary.start_time, 3),
+            round(boundary.end_time, 3),
+        )
+        if boundary_key in seen_boundaries:
+            continue
+        seen_boundaries.add(boundary_key)
+        _persist_segment_with_metrics(
+            db=db,
+            practice=practice,
+            practice_notes=notes,
+            boundary=boundary,
+            reference_notes=_reference_notes_for_id(db, boundary.reference_id),
+            reference_title=(
+                reference_by_id[boundary.reference_id].title
+                if boundary.reference_id in reference_by_id
+                else None
+            ),
+            reference_timing_metadata=(
+                reference_by_id[boundary.reference_id].timing_metadata
+                if boundary.reference_id in reference_by_id
+                else None
+            ),
+        )
+
+    db.commit()
+    logger.info(
+        "practice_upload_completed practice_id=%s segments=%s notes=%s",
+        practice.id,
+        len(boundaries),
+        len(notes),
+    )
+    return PracticeUploadAcceptedResponse(practice_id=practice.id, status="processing")
+
+
+@router.get("", response_model=PracticeListResponse)
+def list_practices(
+    limit: int = Query(default=25, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> PracticeListResponse:
+    repository = PracticeRepository(db)
+    practices, total = repository.get_paginated_practices(limit=limit, offset=offset)
+
+    items: list[PracticeSummary] = []
+    for practice in practices:
+        note_count = int(
+            db.scalar(
+                select(func.count())
+                .select_from(PerformanceNote)
+                .join(Segment, Segment.id == PerformanceNote.segment_id)
+                .where(Segment.practice_id == practice.id)
+            )
+            or 0
+        )
+        detected_references_count = int(
+            db.scalar(
+                select(func.count(func.distinct(Segment.reference_id))).where(Segment.practice_id == practice.id)
+            )
+            or 0
+        )
+        perf_notes = _performance_notes_for_practice(db, practice.id)
+        aggregate = _performance_analyzer.aggregate_performance_stats(perf_notes)
+        items.append(
+            PracticeSummary(
+                practice_id=practice.id,
+                performed_at=practice.performed_at,
+                filename=practice.filename,
+                duration_ms=practice.duration_ms,
+                note_count=note_count,
+                detected_references_count=detected_references_count,
+                accuracy_percent=aggregate.get("accuracy_percent"),
+                notes_per_second=aggregate.get("notes_per_second"),
+                alignment_cost=aggregate.get("alignment_cost"),
+                avg_timing_error_ms=aggregate.get("avg_timing_error_ms"),
+                avg_togetherness=aggregate.get("avg_togetherness"),
+            )
+        )
+
+    return PracticeListResponse(items=items, limit=limit, offset=offset, total=total)
+
+
+@router.get("/{practice_id}", response_model=PracticeDetailResponse)
+def get_practice_detail(practice_id: str, db: Session = Depends(get_db)) -> PracticeDetailResponse:
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
+    notes = _read_practice_notes(practice)
+    segments = db.scalars(
+        select(Segment).where(Segment.practice_id == practice_id).order_by(Segment.start_time.asc(), Segment.id.asc())
+    ).all()
+    return PracticeDetailResponse(
+        practice_id=practice.id,
+        performed_at=practice.performed_at,
+        filename=practice.filename,
+        duration_ms=practice.duration_ms,
+        audio_url=practice.audio_url,
+        notes=notes,
+        segments=[_segment_to_schema(segment) for segment in segments],
+    )
+
+
+@router.post("/{practice_id}/segments", response_model=AddSegmentResponse)
+def add_manual_segment(
+    practice_id: str,
+    payload: AddSegmentRequest,
+    db: Session = Depends(get_db),
+) -> AddSegmentResponse:
+    logger.info(
+        "manual_segment_add_started practice_id=%s reference_id=%s range=(%s,%s)",
+        practice_id,
+        payload.reference_id,
+        payload.start_time,
+        payload.end_time,
+    )
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
+    reference = db.get(ReferencePiece, payload.reference_id)
+    if reference is None:
+        raise NotFoundError(
+            code="reference_not_found",
+            message=f"Reference '{payload.reference_id}' not found.",
+        )
+
+    notes = _read_practice_notes(practice)
+    boundary = SegmentBoundary(
+        reference_id=payload.reference_id,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        confidence_score=1.0,
+    )
+    _persist_segment_with_metrics(
+        db=db,
+        practice=practice,
+        practice_notes=notes,
+        boundary=boundary,
+        reference_notes=_to_reference_events(reference.notes),
+        reference_title=reference.title,
+        reference_timing_metadata=reference.timing_metadata,
+    )
+    db.commit()
+    logger.info("manual_segment_add_completed practice_id=%s reference_id=%s", practice_id, payload.reference_id)
+
+    segments = db.scalars(
+        select(Segment).where(Segment.practice_id == practice_id).order_by(Segment.start_time.asc(), Segment.id.asc())
+    ).all()
+    return AddSegmentResponse(practice_id=practice_id, segments=[_segment_to_schema(segment) for segment in segments])
+
+
+@router.get("/{practice_id}/performances/{reference_id}", response_model=PerformanceDetailResponse)
+def get_performance_detail(
+    practice_id: str,
+    reference_id: str,
+    db: Session = Depends(get_db),
+) -> PerformanceDetailResponse:
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
+    reference = db.get(ReferencePiece, reference_id)
+    if reference is None:
+        raise NotFoundError(
+            code="reference_not_found",
+            message=f"Reference '{reference_id}' not found.",
+        )
+
+    segment_ids = db.scalars(
+        select(Segment.id)
+        .where(Segment.practice_id == practice_id, Segment.reference_id == reference_id)
+        .order_by(Segment.start_time.asc())
+    ).all()
+    if not segment_ids:
+        return PerformanceDetailResponse(
+            practice_id=practice_id,
+            reference_id=reference_id,
+            performance_notes=[],
+            reference_notes=[_reference_note_to_aligned(note) for note in sorted(reference.notes, key=lambda n: n.note_index)],
+            aggregate_stats=_performance_analyzer.aggregate_performance_stats([]),
+        )
+
+    performance_rows = db.scalars(
+        select(PerformanceNote)
+        .where(PerformanceNote.segment_id.in_(segment_ids))
+        .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
+    ).all()
+    performance_notes = [_performance_row_to_aligned(row) for row in performance_rows]
+
+    reference_notes = [_reference_note_to_aligned(note) for note in sorted(reference.notes, key=lambda n: n.note_index)]
+    by_ref_index: dict[int, list[AlignedNote]] = {}
+    for note in performance_notes:
+        if note.ref_note_index is None:
+            continue
+        by_ref_index.setdefault(note.ref_note_index, []).append(note)
+
+    for note in reference_notes:
+        if note.ref_note_index is None or note.ref_note_index not in by_ref_index:
+            continue
+        aligned_group = by_ref_index[note.ref_note_index]
+        note.error_cost = round(sum(item.error_cost or 0.0 for item in aligned_group) / len(aligned_group), 6)
+        note.signed_timing_error = round(
+            sum(item.signed_timing_error or 0.0 for item in aligned_group) / len(aligned_group),
+            6,
+        )
+        note.pitch_mismatch_error = round(
+            sum(item.pitch_mismatch_error or 0.0 for item in aligned_group) / len(aligned_group),
+            6,
+        )
+        note.duration_error = round(sum(item.duration_error or 0.0 for item in aligned_group) / len(aligned_group), 6)
+        note.dynamic_jerkiness = round(
+            sum(item.dynamic_jerkiness or 0.0 for item in aligned_group) / len(aligned_group),
+            6,
+        )
+        note.tempo_evenness = round(sum(item.tempo_evenness or 0.0 for item in aligned_group) / len(aligned_group), 6)
+        note.cluster_id = aligned_group[0].cluster_id
+        note.expected_start_time = round(
+            sum(item.expected_start_time or note.onset for item in aligned_group) / len(aligned_group),
+            6,
+        )
+
+    return PerformanceDetailResponse(
+        practice_id=practice_id,
+        reference_id=reference_id,
+        performance_notes=performance_notes,
+        reference_notes=reference_notes,
+        aggregate_stats=_performance_analyzer.aggregate_performance_stats(performance_notes),
+    )
+
+
+@router.get("/{practice_id}/segments/{segment_id}/notes", response_model=SegmentNotesWindowResponse)
+def get_segment_notes_window(
+    practice_id: str,
+    segment_id: str,
+    start_time: float = Query(ge=0),
+    end_time: float = Query(gt=0),
+    db: Session = Depends(get_db),
+) -> SegmentNotesWindowResponse:
+    segment = db.get(Segment, segment_id)
+    if segment is None or segment.practice_id != practice_id:
+        raise NotFoundError(
+            code="segment_not_found",
+            message=f"Segment '{segment_id}' not found for practice.",
+        )
+
+    repository = PracticeRepository(db)
+    rows = repository.get_notes_in_time_window(
+        segment_id=segment_id,
+        start_time_ms=start_time,
+        end_time_ms=end_time,
+    )
+    return SegmentNotesWindowResponse(
+        segment_id=segment_id,
+        start_time=start_time,
+        end_time=end_time,
+        items=[_performance_row_to_aligned(row) for row in rows],
+    )
+
+
+def _persist_segment_with_metrics(
+    *,
+    db: Session,
+    practice: PracticeSession,
+    practice_notes: list[NoteEvent],
+    boundary: SegmentBoundary,
+    reference_notes: list[NoteEvent],
+    reference_title: str | None = None,
+    reference_timing_metadata: dict[str, object] | None = None,
+) -> None:
+    segment = Segment(
+        practice_id=practice.id,
+        reference_id=boundary.reference_id,
+        start_time=boundary.start_time,
+        end_time=boundary.end_time,
+        confidence_score=boundary.confidence_score,
+    )
+    db.add(segment)
+    db.flush()
+
+    mapping = _segmentation_service.align_segment_notes(
+        practice_notes=practice_notes,
+        segment=boundary,
+        reference_notes=reference_notes,
+        reference_title=reference_title,
+    )
+    aligned_notes = _performance_analyzer.calculate_note_metrics(
+        practice_notes=practice_notes,
+        reference_notes=reference_notes,
+        alignment_map=mapping,
+        reference_title=reference_title,
+        reference_timing_metadata=reference_timing_metadata,
+    )
+    for note in aligned_notes:
+        db.add(
+            PerformanceNote(
+                segment_id=segment.id,
+                pitch=note.pitch,
+                onset=note.onset,
+                duration=note.duration,
+                velocity=note.velocity,
+                mapped_ref_note_index=note.ref_note_index,
+                expected_start_time=note.expected_start_time,
+                cluster_id=note.cluster_id,
+                signed_timing_error=note.signed_timing_error,
+                pitch_mismatch_error=note.pitch_mismatch_error,
+                duration_error=note.duration_error,
+                dynamic_jerkiness=note.dynamic_jerkiness,
+                tempo_evenness=note.tempo_evenness,
+                error_cost=note.error_cost,
+            )
+        )
+
+
+def _read_practice_notes(practice: PracticeSession) -> list[NoteEvent]:
+    if not practice.audio_url:
+        return []
+    midi_path = Path(practice.audio_url)
+    if not midi_path.exists():
+        return []
+    try:
+        return MidiProcessor(str(midi_path)).extract_notes()
+    except MidiProcessingError:
+        return []
+
+
+def _segment_to_schema(segment: Segment) -> SegmentBoundary:
+    return SegmentBoundary(
+        segment_id=segment.id,
+        reference_id=segment.reference_id,
+        start_time=segment.start_time,
+        end_time=segment.end_time,
+        confidence_score=segment.confidence_score or 0.0,
+    )
+
+
+def _to_reference_events(reference_notes: list[ReferenceNote]) -> list[NoteEvent]:
+    return [
+        NoteEvent(
+            note_id=f"ref-{note.note_index}",
+            pitch=note.pitch,
+            onset=note.onset,
+            duration=note.duration,
+            velocity=note.velocity,
+        )
+        for note in sorted(reference_notes, key=lambda item: item.note_index)
+    ]
+
+
+def _reference_notes_for_id(db: Session, reference_id: str) -> list[NoteEvent]:
+    rows = db.scalars(
+        select(ReferenceNote)
+        .where(ReferenceNote.reference_id == reference_id)
+        .order_by(ReferenceNote.note_index.asc())
+    ).all()
+    return _to_reference_events(rows)
+
+
+def _performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
+    return AlignedNote(
+        note_id=row.id,
+        pitch=row.pitch,
+        onset=row.onset,
+        duration=row.duration,
+        velocity=row.velocity,
+        ref_note_index=row.mapped_ref_note_index,
+        expected_start_time=row.expected_start_time,
+        cluster_id=row.cluster_id,
+        signed_timing_error=row.signed_timing_error,
+        pitch_mismatch_error=row.pitch_mismatch_error,
+        duration_error=row.duration_error,
+        dynamic_jerkiness=row.dynamic_jerkiness,
+        tempo_evenness=row.tempo_evenness,
+        error_cost=row.error_cost,
+    )
+
+
+def _reference_note_to_aligned(note: ReferenceNote) -> AlignedNote:
+    return AlignedNote(
+        note_id=note.id,
+        pitch=note.pitch,
+        onset=note.onset,
+        duration=note.duration,
+        velocity=note.velocity,
+        ref_note_index=note.note_index,
+        cluster_id=note.cluster_id,
+    )
+
+
+def _performance_notes_for_practice(db: Session, practice_id: str) -> list[AlignedNote]:
+    rows = db.scalars(
+        select(PerformanceNote)
+        .join(Segment, Segment.id == PerformanceNote.segment_id)
+        .where(Segment.practice_id == practice_id)
+        .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
+    ).all()
+    return [_performance_row_to_aligned(row) for row in rows]
+

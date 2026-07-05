@@ -1,0 +1,43 @@
+"""Environment-driven service configuration."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="BACKEND_",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    service_name: str = Field(default="midi-backend")
+    service_version: str = Field(default="0.1.0")
+    environment: Literal["local", "dev", "staging", "prod"] = Field(default="local")
+    api_prefix: str = Field(default="/api")
+    debug: bool = Field(default=False)
+    database_url: str = Field(default="sqlite:///./backend.db")
+
+    @field_validator("api_prefix")
+    @classmethod
+    def validate_api_prefix(cls, value: str) -> str:
+        if not value.startswith("/"):
+            raise ValueError("api_prefix must start with '/'")
+        return value.rstrip("/") or "/"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached settings to keep config stable for each process."""
+    return Settings()
+
+
+def validate_settings_on_startup() -> Settings:
+    """Force settings parsing during startup to fail fast if env is invalid."""
+    return get_settings()

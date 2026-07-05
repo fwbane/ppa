@@ -1,0 +1,46 @@
+"""FastAPI entrypoint."""
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.routes.practices import router as practices_router
+from app.api.routes.references import router as references_router
+from app.core.config import get_settings, validate_settings_on_startup
+from app.core.errors import install_error_handlers
+from app.core.logging import configure_logging, install_request_logging
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    validate_settings_on_startup()
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging("DEBUG" if settings.debug else "INFO")
+    app = FastAPI(
+        title=settings.service_name,
+        version=settings.service_version,
+        lifespan=lifespan,
+    )
+    install_error_handlers(app)
+    install_request_logging(app)
+    app.include_router(references_router, prefix=settings.api_prefix)
+    app.include_router(practices_router, prefix=settings.api_prefix)
+
+    @app.get("/health", tags=["health"])
+    async def health() -> dict[str, str]:
+        current_settings = get_settings()
+        return {
+            "status": "ok",
+            "service": current_settings.service_name,
+            "version": current_settings.service_version,
+            "environment": current_settings.environment,
+        }
+
+    return app
+
+
+app = create_app()
