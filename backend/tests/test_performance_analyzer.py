@@ -128,11 +128,17 @@ def test_performance_analyzer_outputs_required_fields_and_aggregate_stats():
     assert first.error_cost is not None
 
     aggregate = analyzer.aggregate_performance_stats(aligned)
-    assert aggregate["note_count"] == 3.0
-    assert 0.0 <= aggregate["accuracy_percent"] <= 100.0
-    assert aggregate["alignment_cost"] >= 0.0
-    assert aggregate["average_error_cost"] == aggregate["alignment_cost"]
-    assert 0.0 <= aggregate["avg_togetherness"] <= 1.0
+    assert aggregate.note_count == 3.0
+    assert 0.0 <= aggregate.accuracy_percent <= 100.0
+    assert aggregate.alignment_cost >= 0.0
+    assert aggregate.average_error_cost == aggregate.alignment_cost
+    assert 0.0 <= aggregate.avg_togetherness <= 1.0
+
+    aggregate_with_counts = analyzer.aggregate_performance_stats(aligned, reference_notes=reference_notes)
+    assert aggregate_with_counts.matched_count + aggregate_with_counts.wrong_pitch_count == 3
+    assert aggregate_with_counts.missed_count == 0
+    assert aggregate_with_counts.extra_count == 0
+    assert aggregate_with_counts.timing_error_stats.mean is not None
 
 
 def test_expected_starts_use_previous_measure_tempo_ratio():

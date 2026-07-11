@@ -5,6 +5,7 @@ import FileUploader from './FileUploader.jsx'
 import FileTable from './FileTable.jsx'
 import { usePractices } from './hooks/usePractices'
 import { useReferences } from './hooks/useReferences'
+import { uploadPractice } from './api/client'
 
 /**
  * HomePage layout:
@@ -31,30 +32,11 @@ const HomePage = () => {
     setUploadError(null)
 
     try {
-      // Create FormData to upload the file
-      const formData = new FormData()
-      formData.append('file', file)
-
-      // Upload file to backend
-      const response = await fetch('/api/v1/sessions', {
-        method: 'POST',
-        body: formData,
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ detail: response.statusText }))
-        throw new Error(errorData.detail || `Upload failed: ${response.statusText}`)
+      const { practice_id: practiceId } = await uploadPractice(file)
+      if (!practiceId) {
+        throw new Error('No practice ID returned from server')
       }
-
-      const data = await response.json()
-      const sessionId = data.session_id ?? data.id
-
-      if (!sessionId) {
-        throw new Error('No session ID returned from server')
-      }
-
-      // Navigate to session page
-      navigate(`/sessions/${sessionId}`)
+      navigate(`/sessions/${practiceId}`)
     } catch (error) {
       console.error('Error uploading file:', error)
       setUploadError(error.message || 'Failed to upload and analyze file')

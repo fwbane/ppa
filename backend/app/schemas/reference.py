@@ -2,9 +2,30 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.note import NoteEvent
+
+
+class UpdateReferenceRequest(BaseModel):
+    """Partial metadata update for a reference piece."""
+
+    title: str | None = None
+    composer: str | None = None
+
+    @model_validator(mode="after")
+    def validate_not_empty(self) -> "UpdateReferenceRequest":
+        if self.title is None and self.composer is None:
+            raise ValueError("At least one of title or composer must be provided.")
+        return self
+
+
+class UpdateReferenceResponse(BaseModel):
+    """Confirmation payload after a reference metadata update."""
+
+    reference_id: str
+    title: str
+    composer: str
 
 
 class ReferenceSummary(BaseModel):

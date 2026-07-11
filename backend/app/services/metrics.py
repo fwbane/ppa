@@ -239,3 +239,42 @@ def compute_togetherness_score(
         return 1.0
     return float(fmean(per_note_scores))
 
+
+def compute_match_counts(
+    performance_notes: list[AlignedNote],
+    reference_notes: list[NoteEvent],
+) -> dict[str, float]:
+    """Classify performance notes against the reference note universe.
+
+    A performance note with no ref_note_index is "extra" (played but not in
+    the reference); one with a ref_note_index but a nonzero pitch mismatch is
+    "wrong"; otherwise it's "matched". A reference note whose index is never
+    referenced by any performance note is "missed".
+    """
+    matched_count = 0
+    wrong_pitch_count = 0
+    extra_count = 0
+    matched_ref_indices: set[int] = set()
+
+    for note in performance_notes:
+        if note.ref_note_index is None:
+            extra_count += 1
+            continue
+        matched_ref_indices.add(note.ref_note_index)
+        if note.pitch_mismatch_error:
+            wrong_pitch_count += 1
+        else:
+            matched_count += 1
+
+    total_reference_notes = len(reference_notes)
+    missed_count = max(total_reference_notes - len(matched_ref_indices), 0)
+    percent_right_notes = 100.0 * matched_count / total_reference_notes if total_reference_notes else 0.0
+
+    return {
+        "matched_count": float(matched_count),
+        "wrong_pitch_count": float(wrong_pitch_count),
+        "missed_count": float(missed_count),
+        "extra_count": float(extra_count),
+        "percent_right_notes": round(percent_right_notes, 3),
+    }
+

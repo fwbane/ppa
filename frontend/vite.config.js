@@ -7,12 +7,18 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:5000',
+        // New FastAPI backend (backend/app), typically run via
+        // `uvicorn app.main:app --port 8000` from the backend/ directory.
+        target: 'http://localhost:8000',
         changeOrigin: true,
       },
     },
   },
   test: {
     environment: 'jsdom',
+    // Required so @testing-library/jest-dom's side-effect import (which
+    // calls the global expect.extend(...) at module-load time) has a global
+    // `expect` to attach to.
+    globals: true,
   },
 })

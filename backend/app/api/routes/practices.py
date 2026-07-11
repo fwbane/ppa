@@ -141,6 +141,7 @@ def list_practices(
         )
         perf_notes = _performance_notes_for_practice(db, practice.id)
         aggregate = _performance_analyzer.aggregate_performance_stats(perf_notes)
+        has_notes = bool(perf_notes)
         items.append(
             PracticeSummary(
                 practice_id=practice.id,
@@ -149,11 +150,11 @@ def list_practices(
                 duration_ms=practice.duration_ms,
                 note_count=note_count,
                 detected_references_count=detected_references_count,
-                accuracy_percent=aggregate.get("accuracy_percent"),
-                notes_per_second=aggregate.get("notes_per_second"),
-                alignment_cost=aggregate.get("alignment_cost"),
-                avg_timing_error_ms=aggregate.get("avg_timing_error_ms"),
-                avg_togetherness=aggregate.get("avg_togetherness"),
+                accuracy_percent=aggregate.accuracy_percent if has_notes else None,
+                notes_per_second=aggregate.notes_per_second if has_notes else None,
+                alignment_cost=aggregate.alignment_cost if has_notes else None,
+                avg_timing_error_ms=aggregate.avg_timing_error_ms if has_notes else None,
+                avg_togetherness=aggregate.avg_togetherness if has_notes else None,
             )
         )
 
@@ -236,12 +237,124 @@ def add_manual_segment(
     return AddSegmentResponse(practice_id=practice_id, segments=[_segment_to_schema(segment) for segment in segments])
 
 
+@router.put("/{practice_id}/segments/{segment_id}", response_model=AddSegmentResponse)
+def update_segment(
+    practice_id: str,
+    segment_id: str,
+    payload: AddSegmentRequest,
+    db: Session = Depends(get_db),
+) -> AddSegmentResponse:
+    """Update one segment's reference/time range and re-run alignment for it.
+
+    Only touches the one segment addressed by ``segment_id`` -- callers
+    should send one request per segment that actually changed, not the
+    whole segment list.
+    """
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
+    segment = db.get(Segment, segment_id)
+    if segment is None or segment.practice_id != practice_id:
+        raise NotFoundError(
+            code="segment_not_found",
+            message=f"Segment '{segment_id}' not found for practice.",
+        )
+
+    reference = db.get(ReferencePiece, payload.reference_id)
+    if reference is None:
+        raise NotFoundError(
+            code="reference_not_found",
+            message=f"Reference '{payload.reference_id}' not found.",
+        )
+
+    logger.info(
+        "segment_update_started practice_id=%s segment_id=%s reference_id=%s range=(%s,%s)",
+        practice_id,
+        segment_id,
+        payload.reference_id,
+        payload.start_time,
+        payload.end_time,
+    )
+
+    segment.reference_id = payload.reference_id
+    segment.start_time = payload.start_time
+    segment.end_time = payload.end_time
+    segment.confidence_score = 1.0
+    db.query(PerformanceNote).filter(PerformanceNote.segment_id == segment.id).delete()
+    db.flush()
+
+    notes = _read_practice_notes(practice)
+    boundary = SegmentBoundary(
+        reference_id=payload.reference_id,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        confidence_score=1.0,
+    )
+    _recompute_and_persist_performance_notes(
+        db=db,
+        segment=segment,
+        practice_notes=notes,
+        boundary=boundary,
+        reference_notes=_to_reference_events(reference.notes),
+        reference_title=reference.title,
+        reference_timing_metadata=reference.timing_metadata,
+    )
+    db.commit()
+    logger.info("segment_update_completed practice_id=%s segment_id=%s", practice_id, segment_id)
+
+    segments = db.scalars(
+        select(Segment).where(Segment.practice_id == practice_id).order_by(Segment.start_time.asc(), Segment.id.asc())
+    ).all()
+    return AddSegmentResponse(practice_id=practice_id, segments=[_segment_to_schema(segment) for segment in segments])
+
+
+@router.delete("/{practice_id}/segments/{segment_id}", response_model=AddSegmentResponse)
+def delete_segment(
+    practice_id: str,
+    segment_id: str,
+    db: Session = Depends(get_db),
+) -> AddSegmentResponse:
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
+    segment = db.get(Segment, segment_id)
+    if segment is None or segment.practice_id != practice_id:
+        raise NotFoundError(
+            code="segment_not_found",
+            message=f"Segment '{segment_id}' not found for practice.",
+        )
+
+    db.delete(segment)
+    db.commit()
+    logger.info("segment_delete_completed practice_id=%s segment_id=%s", practice_id, segment_id)
+
+    segments = db.scalars(
+        select(Segment).where(Segment.practice_id == practice_id).order_by(Segment.start_time.asc(), Segment.id.asc())
+    ).all()
+    return AddSegmentResponse(practice_id=practice_id, segments=[_segment_to_schema(segment) for segment in segments])
+
+
 @router.get("/{practice_id}/performances/{reference_id}", response_model=PerformanceDetailResponse)
 def get_performance_detail(
     practice_id: str,
     reference_id: str,
     db: Session = Depends(get_db),
 ) -> PerformanceDetailResponse:
+    """Combined view across every segment of this reference within the practice.
+
+    For a single take, prefer the segment-scoped
+    ``GET .../segments/{segment_id}/performance`` endpoint below -- this one
+    pools notes from all matching segments together (e.g. if the same piece
+    was played twice in one practice, both takes get averaged per note).
+    """
     practice = db.get(PracticeSession, practice_id)
     if practice is None:
         raise NotFoundError(
@@ -261,22 +374,78 @@ def get_performance_detail(
         .where(Segment.practice_id == practice_id, Segment.reference_id == reference_id)
         .order_by(Segment.start_time.asc())
     ).all()
-    if not segment_ids:
-        return PerformanceDetailResponse(
-            practice_id=practice_id,
-            reference_id=reference_id,
-            performance_notes=[],
-            reference_notes=[_reference_note_to_aligned(note) for note in sorted(reference.notes, key=lambda n: n.note_index)],
-            aggregate_stats=_performance_analyzer.aggregate_performance_stats([]),
+    performance_rows = (
+        db.scalars(
+            select(PerformanceNote)
+            .where(PerformanceNote.segment_id.in_(segment_ids))
+            .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
+        ).all()
+        if segment_ids
+        else []
+    )
+    return _build_performance_detail_response(
+        practice_id=practice_id,
+        reference_id=reference_id,
+        reference=reference,
+        performance_notes=[_performance_row_to_aligned(row) for row in performance_rows],
+        # Match-classification counts (matched/wrong/missed/extra) don't have a
+        # clean meaning once multiple takes are pooled together -- e.g. a note
+        # matched in one take and missed in another would double-count against
+        # a single reference note total. Only the single-take, segment-scoped
+        # endpoint below reports them.
+        include_match_counts=len(segment_ids) <= 1,
+    )
+
+
+@router.get("/{practice_id}/segments/{segment_id}/performance", response_model=PerformanceDetailResponse)
+def get_segment_performance_detail(
+    practice_id: str,
+    segment_id: str,
+    db: Session = Depends(get_db),
+) -> PerformanceDetailResponse:
+    """Single-take performance view, scoped to exactly one detected/added segment."""
+    segment = db.get(Segment, segment_id)
+    if segment is None or segment.practice_id != practice_id:
+        raise NotFoundError(
+            code="segment_not_found",
+            message=f"Segment '{segment_id}' not found for practice.",
+        )
+
+    reference = db.get(ReferencePiece, segment.reference_id)
+    if reference is None:
+        raise NotFoundError(
+            code="reference_not_found",
+            message=f"Reference '{segment.reference_id}' not found.",
         )
 
     performance_rows = db.scalars(
         select(PerformanceNote)
-        .where(PerformanceNote.segment_id.in_(segment_ids))
+        .where(PerformanceNote.segment_id == segment_id)
         .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
     ).all()
-    performance_notes = [_performance_row_to_aligned(row) for row in performance_rows]
+    return _build_performance_detail_response(
+        practice_id=practice_id,
+        reference_id=segment.reference_id,
+        reference=reference,
+        performance_notes=[_performance_row_to_aligned(row) for row in performance_rows],
+    )
 
+
+def _build_performance_detail_response(
+    *,
+    practice_id: str,
+    reference_id: str,
+    reference: ReferencePiece,
+    performance_notes: list[AlignedNote],
+    include_match_counts: bool = True,
+) -> PerformanceDetailResponse:
+    """Shared response builder for both the reference-pooled and segment-scoped views.
+
+    When ``performance_notes`` comes from a single segment, at most one note
+    ever maps to a given ``ref_note_index`` (the aligner dedupes within a
+    segment), so the averaging below is a no-op. When pooled across several
+    segments (the reference-level endpoint), it blends duplicate mappings.
+    """
     reference_notes = [_reference_note_to_aligned(note) for note in sorted(reference.notes, key=lambda n: n.note_index)]
     by_ref_index: dict[int, list[AlignedNote]] = {}
     for note in performance_notes:
@@ -314,7 +483,10 @@ def get_performance_detail(
         reference_id=reference_id,
         performance_notes=performance_notes,
         reference_notes=reference_notes,
-        aggregate_stats=_performance_analyzer.aggregate_performance_stats(performance_notes),
+        aggregate_stats=_performance_analyzer.aggregate_performance_stats(
+            performance_notes,
+            reference_notes=_to_reference_events(reference.notes) if include_match_counts else None,
+        ),
     )
 
 
@@ -356,7 +528,7 @@ def _persist_segment_with_metrics(
     reference_notes: list[NoteEvent],
     reference_title: str | None = None,
     reference_timing_metadata: dict[str, object] | None = None,
-) -> None:
+) -> Segment:
     segment = Segment(
         practice_id=practice.id,
         reference_id=boundary.reference_id,
@@ -367,6 +539,33 @@ def _persist_segment_with_metrics(
     db.add(segment)
     db.flush()
 
+    _recompute_and_persist_performance_notes(
+        db=db,
+        segment=segment,
+        practice_notes=practice_notes,
+        boundary=boundary,
+        reference_notes=reference_notes,
+        reference_title=reference_title,
+        reference_timing_metadata=reference_timing_metadata,
+    )
+    return segment
+
+
+def _recompute_and_persist_performance_notes(
+    *,
+    db: Session,
+    segment: Segment,
+    practice_notes: list[NoteEvent],
+    boundary: SegmentBoundary,
+    reference_notes: list[NoteEvent],
+    reference_title: str | None = None,
+    reference_timing_metadata: dict[str, object] | None = None,
+) -> None:
+    """(Re)compute alignment for ``segment`` and persist its PerformanceNote rows.
+
+    Assumes any previously-persisted PerformanceNote rows for this segment
+    have already been cleared by the caller (fresh segments have none).
+    """
     mapping = _segmentation_service.align_segment_notes(
         practice_notes=practice_notes,
         segment=boundary,

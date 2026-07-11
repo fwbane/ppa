@@ -18,19 +18,14 @@ import {
 } from '@mui/material'
 import { DataGrid } from '@mui/x-data-grid'
 import AddIcon from '@mui/icons-material/Add'
-import FolderIcon from '@mui/icons-material/Folder'
+import UploadFileIcon from '@mui/icons-material/UploadFile'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import { useQuery } from '@tanstack/react-query'
+import { listReferences, updateReference, uploadReference, uploadReferenceBatch } from './api/client'
 
-const fetchRawReferences = async () => {
-  const response = await fetch('/api/v1/references?include_stats=true')
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch references: ${response.statusText}`)
-  }
-
-  const data = await response.json()
-  return data
+const fetchReferences = async () => {
+  const { items } = await listReferences({ limit: 200 })
+  return items
 }
 
 const ReferenceLibraryPage = () => {
@@ -43,38 +38,32 @@ const ReferenceLibraryPage = () => {
     refetch,
   } = useQuery({
     queryKey: ['references-raw'],
-    queryFn: fetchRawReferences,
+    queryFn: fetchReferences,
   })
 
   const [editedReferences, setEditedReferences] = React.useState({})
   const [isSaving, setIsSaving] = React.useState(false)
   const [saveError, setSaveError] = React.useState(null)
   const [saveSuccess, setSaveSuccess] = React.useState(false)
-  
-  // Add file/directory dialogs
+
+  // Add-file and batch-upload dialogs
   const [addFileDialogOpen, setAddFileDialogOpen] = React.useState(false)
-  const [addDirectoryDialogOpen, setAddDirectoryDialogOpen] = React.useState(false)
+  const [batchDialogOpen, setBatchDialogOpen] = React.useState(false)
   const [isAddingFile, setIsAddingFile] = React.useState(false)
-  const [isAddingDirectory, setIsAddingDirectory] = React.useState(false)
+  const [isBatchUploading, setIsBatchUploading] = React.useState(false)
   const [addError, setAddError] = React.useState(null)
   const [addSuccess, setAddSuccess] = React.useState(false)
-  const [fileFormData, setFileFormData] = React.useState({
-    file: null,
-    title: '',
-    composer: '',
-    performer: '',
-  })
-  const [directoryPath, setDirectoryPath] = React.useState('')
+  const [fileFormData, setFileFormData] = React.useState({ file: null, title: '', composer: '' })
+  const [batchFiles, setBatchFiles] = React.useState([])
 
   // Initialize edited references when data loads
   React.useEffect(() => {
     if (references.length > 0) {
       const initialEdited = {}
       references.forEach((ref) => {
-        initialEdited[ref.id] = {
+        initialEdited[ref.reference_id] = {
           title: ref.title || '',
           composer: ref.composer || '',
-          performer: ref.performer || '',
         }
       })
       setEditedReferences(initialEdited)
@@ -91,9 +80,12 @@ const ReferenceLibraryPage = () => {
     }))
   }, [])
 
-  const handleTitleClick = React.useCallback((refId) => {
-    navigate(`/reference/${refId}`)
-  }, [navigate])
+  const handleTitleClick = React.useCallback(
+    (refId) => {
+      navigate(`/reference/${refId}`)
+    },
+    [navigate],
+  )
 
   const handleSave = async () => {
     setIsSaving(true)
@@ -101,27 +93,15 @@ const ReferenceLibraryPage = () => {
     setSaveSuccess(false)
 
     try {
-      // Collect all changes
       const updates = []
       for (const refId in editedReferences) {
         const edited = editedReferences[refId]
-        const original = references.find((r) => r.id === parseInt(refId))
-        
+        const original = references.find((r) => r.reference_id === refId)
         if (!original) continue
 
-        // Check if any field changed
-        const hasChanges =
-          edited.title !== (original.title || '') ||
-          edited.composer !== (original.composer || '') ||
-          edited.performer !== (original.performer || '')
-
+        const hasChanges = edited.title !== (original.title || '') || edited.composer !== (original.composer || '')
         if (hasChanges) {
-          updates.push({
-            refId: parseInt(refId),
-            title: edited.title,
-            composer: edited.composer,
-            performer: edited.performer,
-          })
+          updates.push({ refId, title: edited.title, composer: edited.composer })
         }
       }
 
@@ -131,36 +111,14 @@ const ReferenceLibraryPage = () => {
         return
       }
 
-      // Save all updates
-      const updatePromises = updates.map((update) =>
-        fetch(`/api/v1/references/${update.refId}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            title: update.title || null,
-            composer: update.composer || null,
-            performer: update.performer || null,
-          }),
-        }).then((response) => {
-          if (!response.ok) {
-            throw new Error(`Failed to update reference ${update.refId}: ${response.statusText}`)
-          }
-          return response.json()
-        })
-      )
-
-      await Promise.all(updatePromises)
+      await Promise.all(updates.map((update) => updateReference(update.refId, { title: update.title, composer: update.composer })))
 
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 3000)
-      
-      // Refetch references to get updated data
       refetch()
-    } catch (error) {
-      console.error('Error saving references:', error)
-      setSaveError(error.message || 'Failed to save references')
+    } catch (err) {
+      console.error('Error saving references:', err)
+      setSaveError(err.message || 'Failed to save references')
     } finally {
       setIsSaving(false)
     }
@@ -177,79 +135,51 @@ const ReferenceLibraryPage = () => {
     setAddSuccess(false)
 
     try {
-      const formData = new FormData()
-      formData.append('file', fileFormData.file)
-      if (fileFormData.title) formData.append('title', fileFormData.title)
-      if (fileFormData.composer) formData.append('composer', fileFormData.composer)
-      if (fileFormData.performer) formData.append('performer', fileFormData.performer)
-
-      const response = await fetch('/api/v1/references', {
-        method: 'POST',
-        body: formData,
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ detail: response.statusText }))
-        throw new Error(errorData.detail || 'Failed to add reference')
-      }
-
-      await response.json()
+      await uploadReference(fileFormData.file, { title: fileFormData.title, composer: fileFormData.composer })
       setAddSuccess(true)
       setTimeout(() => {
         setAddSuccess(false)
         setAddFileDialogOpen(false)
-        setFileFormData({ file: null, title: '', composer: '', performer: '' })
+        setFileFormData({ file: null, title: '', composer: '' })
       }, 2000)
-
-      // Refetch references to get updated data
       refetch()
-    } catch (error) {
-      console.error('Error adding file:', error)
-      setAddError(error.message || 'Failed to add file')
+    } catch (err) {
+      console.error('Error adding file:', err)
+      setAddError(err.message || 'Failed to add file')
     } finally {
       setIsAddingFile(false)
     }
   }
 
-  const handleAddDirectory = async () => {
-    if (!directoryPath.trim()) {
-      setAddError('Please enter a directory path')
+  const handleBatchUpload = async () => {
+    if (batchFiles.length === 0) {
+      setAddError('Please select at least one file')
       return
     }
 
-    setIsAddingDirectory(true)
+    setIsBatchUploading(true)
     setAddError(null)
     setAddSuccess(false)
 
     try {
-      const response = await fetch('/api/v1/references/scan-directory', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ directory_path: directoryPath.trim() }),
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ detail: response.statusText }))
-        throw new Error(errorData.detail || 'Failed to scan directory')
-      }
-
-      await response.json()
+      const result = await uploadReferenceBatch(batchFiles)
       setAddSuccess(true)
+      setAddError(
+        result.failed_count > 0
+          ? `${result.ingested_count} ingested, ${result.duplicate_count} duplicate, ${result.failed_count} failed.`
+          : null,
+      )
       setTimeout(() => {
         setAddSuccess(false)
-        setAddDirectoryDialogOpen(false)
-        setDirectoryPath('')
-      }, 2000)
-
-      // Refetch references to get updated data
+        setBatchDialogOpen(false)
+        setBatchFiles([])
+      }, 2500)
       refetch()
-    } catch (error) {
-      console.error('Error adding directory:', error)
-      setAddError(error.message || 'Failed to scan directory')
+    } catch (err) {
+      console.error('Error uploading batch:', err)
+      setAddError(err.message || 'Failed to upload files')
     } finally {
-      setIsAddingDirectory(false)
+      setIsBatchUploading(false)
     }
   }
 
@@ -258,7 +188,7 @@ const ReferenceLibraryPage = () => {
     if (file) {
       setFileFormData((prev) => ({
         ...prev,
-        file: file,
+        file,
         title: prev.title || file.name.replace(/\.(mid|midi)$/i, ''),
       }))
     }
@@ -280,15 +210,8 @@ const ReferenceLibraryPage = () => {
               onChange={(e) => handleFieldChange(refId, 'title', e.target.value)}
               onClick={(e) => e.stopPropagation()}
               onFocus={(e) => e.stopPropagation()}
-              sx={{
-                width: '100%',
-                '& .MuiInput-input': {
-                  cursor: 'text',
-                },
-              }}
-              inputProps={{
-                style: { cursor: 'text' },
-              }}
+              sx={{ width: '100%', '& .MuiInput-input': { cursor: 'text' } }}
+              inputProps={{ style: { cursor: 'text' } }}
             />
           )
         },
@@ -313,30 +236,10 @@ const ReferenceLibraryPage = () => {
         },
       },
       {
-        field: 'performer',
-        headerName: 'Performer',
-        flex: 1.5,
-        sortable: true,
-        renderCell: (params) => {
-          const refId = params.row.id
-          const edited = editedReferences[refId]
-          return (
-            <Input
-              value={edited?.performer || params.row.performer || ''}
-              onChange={(e) => handleFieldChange(refId, 'performer', e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-              onFocus={(e) => e.stopPropagation()}
-              sx={{ width: '100%' }}
-            />
-          )
-        },
-      },
-      {
-        field: 'avg_accuracy',
+        field: 'accuracy_percent',
         headerName: 'Accuracy (%)',
         flex: 1,
         sortable: true,
-        editable: false,
         type: 'number',
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
@@ -345,11 +248,10 @@ const ReferenceLibraryPage = () => {
         },
       },
       {
-        field: 'avg_notes_per_second',
+        field: 'notes_per_second',
         headerName: 'Notes/s',
         flex: 0.8,
         sortable: true,
-        editable: false,
         type: 'number',
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
@@ -358,11 +260,10 @@ const ReferenceLibraryPage = () => {
         },
       },
       {
-        field: 'avg_normalized_dtw_cost',
-        headerName: 'Norm. Cost',
+        field: 'alignment_cost',
+        headerName: 'Alignment Cost',
         flex: 1,
         sortable: true,
-        editable: false,
         type: 'number',
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
@@ -371,24 +272,22 @@ const ReferenceLibraryPage = () => {
         },
       },
       {
-        field: 'avg_timing_error',
+        field: 'avg_timing_error_ms',
         headerName: 'Timing Err (ms)',
         flex: 1.2,
         sortable: true,
-        editable: false,
         type: 'number',
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
           if (value == null) return 'N/A'
-          return (Number(value) * 1000).toFixed(1)
+          return Number(value).toFixed(1)
         },
       },
       {
-        field: 'avg_togetherness_score',
+        field: 'avg_togetherness',
         headerName: 'Togetherness',
         flex: 1,
         sortable: true,
-        editable: false,
         type: 'number',
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
@@ -397,70 +296,57 @@ const ReferenceLibraryPage = () => {
         },
       },
       {
-        field: 'total_practice_count',
+        field: 'times_performed',
         headerName: 'Times Performed',
         flex: 1,
         sortable: true,
-        editable: false,
         type: 'number',
-        valueFormatter: (params) => {
-          const value = params?.value !== undefined ? params.value : params
-          if (value == null || value === 0) return '0'
-          return value.toString()
-        },
       },
       {
         field: 'filename',
         headerName: 'Filename',
         flex: 2,
         sortable: true,
-        editable: false,
       },
       {
         field: 'actions',
         headerName: 'Actions',
         flex: 0.5,
         sortable: false,
-        editable: false,
-        renderCell: (params) => {
-          const refId = params.row.id
-          return (
-            <Stack direction="row" spacing={1}>
-              <IconButton
-                size="small"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handleTitleClick(refId)
-                }}
-                aria-label="View reference details"
-                color="primary"
-              >
-                <VisibilityIcon fontSize="small" />
-              </IconButton>
-            </Stack>
-          )
-        },
+        renderCell: (params) => (
+          <IconButton
+            size="small"
+            onClick={(e) => {
+              e.stopPropagation()
+              handleTitleClick(params.row.id)
+            }}
+            aria-label="View reference details"
+            color="primary"
+          >
+            <VisibilityIcon fontSize="small" />
+          </IconButton>
+        ),
       },
     ],
     [editedReferences, handleFieldChange, handleTitleClick],
   )
 
-  // Transform references for DataGrid
-  const rows = React.useMemo(() => {
-    return references.map((ref) => ({
-      id: ref.id,
-      title: ref.title || '',
-      composer: ref.composer || '',
-      performer: ref.performer || '',
-      filename: ref.filename || '',
-      avg_accuracy: ref.avg_accuracy,
-      avg_notes_per_second: ref.avg_notes_per_second,
-      avg_normalized_dtw_cost: ref.avg_normalized_dtw_cost,
-      avg_timing_error: ref.avg_timing_error,
-      avg_togetherness_score: ref.avg_togetherness_score,
-      total_practice_count: ref.total_practice_count || 0,
-    }))
-  }, [references])
+  const rows = React.useMemo(
+    () =>
+      references.map((ref) => ({
+        id: ref.reference_id,
+        title: ref.title || '',
+        composer: ref.composer || '',
+        filename: ref.filename || '',
+        accuracy_percent: ref.accuracy_percent,
+        notes_per_second: ref.notes_per_second,
+        alignment_cost: ref.alignment_cost,
+        avg_timing_error_ms: ref.avg_timing_error_ms,
+        avg_togetherness: ref.avg_togetherness,
+        times_performed: ref.times_performed || 0,
+      })),
+    [references],
+  )
 
   if (isLoading) {
     return (
@@ -476,9 +362,7 @@ const ReferenceLibraryPage = () => {
   if (isError) {
     return (
       <Box sx={{ p: 3 }}>
-        <Alert severity="error">
-          {error?.message || 'Failed to load references.'}
-        </Alert>
+        <Alert severity="error">{error?.message || 'Failed to load references.'}</Alert>
       </Box>
     )
   }
@@ -494,21 +378,11 @@ const ReferenceLibraryPage = () => {
             </Typography>
           </Box>
           <Stack direction="row" spacing={2}>
-            <Button
-              variant="outlined"
-              color="primary"
-              onClick={() => setAddFileDialogOpen(true)}
-              startIcon={<AddIcon />}
-            >
+            <Button variant="outlined" color="primary" onClick={() => setAddFileDialogOpen(true)} startIcon={<AddIcon />}>
               Add File
             </Button>
-            <Button
-              variant="outlined"
-              color="primary"
-              onClick={() => setAddDirectoryDialogOpen(true)}
-              startIcon={<FolderIcon />}
-            >
-              Add Directory
+            <Button variant="outlined" color="primary" onClick={() => setBatchDialogOpen(true)} startIcon={<UploadFileIcon />}>
+              Add Multiple Files
             </Button>
             <Button
               variant="contained"
@@ -536,14 +410,14 @@ const ReferenceLibraryPage = () => {
 
         {(addError || addSuccess) && (
           <Alert
-            severity={addSuccess ? 'success' : 'error'}
+            severity={addSuccess && !addError ? 'success' : 'error'}
             sx={{ mb: 2 }}
             onClose={() => {
               setAddError(null)
               setAddSuccess(false)
             }}
           >
-            {addSuccess ? 'Operation completed successfully!' : addError}
+            {addError || 'Operation completed successfully!'}
           </Alert>
         )}
 
@@ -553,11 +427,7 @@ const ReferenceLibraryPage = () => {
             columns={columns}
             disableRowSelectionOnClick
             sortingOrder={['asc', 'desc']}
-            initialState={{
-              sorting: {
-                sortModel: [{ field: 'title', sort: 'asc' }],
-              },
-            }}
+            initialState={{ sorting: { sortModel: [{ field: 'title', sort: 'asc' }] } }}
             sx={{ width: '100%' }}
           />
         </Box>
@@ -589,12 +459,6 @@ const ReferenceLibraryPage = () => {
               onChange={(e) => setFileFormData((prev) => ({ ...prev, composer: e.target.value }))}
               fullWidth
             />
-            <TextField
-              label="Performer"
-              value={fileFormData.performer}
-              onChange={(e) => setFileFormData((prev) => ({ ...prev, performer: e.target.value }))}
-              fullWidth
-            />
             {addError && (
               <Alert severity="error" onClose={() => setAddError(null)}>
                 {addError}
@@ -603,36 +467,35 @@ const ReferenceLibraryPage = () => {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => {
-            setAddFileDialogOpen(false)
-            setFileFormData({ file: null, title: '', composer: '', performer: '' })
-            setAddError(null)
-          }}>
+          <Button
+            onClick={() => {
+              setAddFileDialogOpen(false)
+              setFileFormData({ file: null, title: '', composer: '' })
+              setAddError(null)
+            }}
+          >
             Cancel
           </Button>
-          <Button
-            onClick={handleAddFile}
-            variant="contained"
-            disabled={isAddingFile || !fileFormData.file}
-            startIcon={isAddingFile ? <CircularProgress size={20} /> : null}
-          >
+          <Button onClick={handleAddFile} variant="contained" disabled={isAddingFile || !fileFormData.file} startIcon={isAddingFile ? <CircularProgress size={20} /> : null}>
             {isAddingFile ? 'Adding...' : 'Add File'}
           </Button>
         </DialogActions>
       </Dialog>
 
-      {/* Add Directory Dialog */}
-      <Dialog open={addDirectoryDialogOpen} onClose={() => setAddDirectoryDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Add Directory of References</DialogTitle>
+      {/* Add Multiple Files Dialog (replaces the old server-filesystem directory scan --
+          the batch upload endpoint is the browser-native equivalent). */}
+      <Dialog open={batchDialogOpen} onClose={() => setBatchDialogOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Add Multiple Reference Files</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField
-              label="Directory Path"
-              value={directoryPath}
-              onChange={(e) => setDirectoryPath(e.target.value)}
+              type="file"
+              label="MIDI Files"
+              InputLabelProps={{ shrink: true }}
+              inputProps={{ accept: '.mid,.midi', multiple: true }}
+              onChange={(e) => setBatchFiles(Array.from(e.target.files || []))}
               fullWidth
-              placeholder="Enter the full path to the directory"
-              helperText="All MIDI files (.mid, .midi) in this directory will be added to the library"
+              helperText={batchFiles.length > 0 ? `${batchFiles.length} file(s) selected` : 'Select all the MIDI files to add at once'}
             />
             {addError && (
               <Alert severity="error" onClose={() => setAddError(null)}>
@@ -642,20 +505,22 @@ const ReferenceLibraryPage = () => {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => {
-            setAddDirectoryDialogOpen(false)
-            setDirectoryPath('')
-            setAddError(null)
-          }}>
+          <Button
+            onClick={() => {
+              setBatchDialogOpen(false)
+              setBatchFiles([])
+              setAddError(null)
+            }}
+          >
             Cancel
           </Button>
           <Button
-            onClick={handleAddDirectory}
+            onClick={handleBatchUpload}
             variant="contained"
-            disabled={isAddingDirectory || !directoryPath.trim()}
-            startIcon={isAddingDirectory ? <CircularProgress size={20} /> : null}
+            disabled={isBatchUploading || batchFiles.length === 0}
+            startIcon={isBatchUploading ? <CircularProgress size={20} /> : null}
           >
-            {isAddingDirectory ? 'Scanning...' : 'Scan Directory'}
+            {isBatchUploading ? 'Uploading...' : 'Upload'}
           </Button>
         </DialogActions>
       </Dialog>
@@ -664,4 +529,3 @@ const ReferenceLibraryPage = () => {
 }
 
 export default ReferenceLibraryPage
-

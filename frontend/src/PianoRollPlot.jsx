@@ -300,10 +300,14 @@ const PianoRollPlot = React.memo(({
     ]
 
     const modeItems = {
+      // Pitch/dynamics/evenness carry only a magnitude from the new backend
+      // (no "too high vs too low" direction -- see colorModes.js), so their
+      // legends describe severity, not direction.
       pitch: [
         { name: 'Correct Note', color: COLOR_MAP['0'] },
-        { name: 'Too High', color: COLOR_MAP['+++'] },
-        { name: 'Too Low', color: COLOR_MAP['---'] },
+        { name: 'Off by 1 semitone', color: COLOR_MAP['+'] },
+        { name: 'Off by 2-3 semitones', color: COLOR_MAP['++'] },
+        { name: 'Off by 4+ semitones', color: COLOR_MAP['+++'] },
       ],
       timing: [
         { name: 'Early', color: COLOR_MAP['---'] },
@@ -312,12 +316,13 @@ const PianoRollPlot = React.memo(({
       ],
       dynamics: [
         { name: 'Smooth', color: COLOR_MAP['0'] },
+        { name: 'Somewhat Jerky', color: COLOR_MAP['++'] },
         { name: 'Jerky', color: COLOR_MAP['+++'] },
       ],
       evenness: [
-        { name: 'Slowing', color: COLOR_MAP['---'] },
-        { name: 'Steady', color: COLOR_MAP['0'] },
-        { name: 'Accelerating', color: COLOR_MAP['+++'] },
+        { name: 'Steady Tempo', color: COLOR_MAP['0'] },
+        { name: 'Somewhat Uneven', color: COLOR_MAP['++'] },
+        { name: 'Uneven Tempo', color: COLOR_MAP['+++'] },
       ],
       velocity: [
         { name: 'pp', color: COLOR_MAP['---'] },

@@ -30,6 +30,8 @@ from app.alignment.chord_alignment import (
     chord_distance,
     interpolate_time_map,
     local_align,
+    match_query_length,
+    meets_average_score,
     top_k_matches,
 )
 from app.alignment.chord_grouping import NoteChord, group_performance_chords, group_reference_chords
@@ -113,7 +115,6 @@ class DTWSequenceAligner(SequenceAligner):
 
             ref_class = self._reference_class(reference.title)
             threshold = self.min_average_score.get(ref_class, self.min_average_score["default"])
-            min_score = threshold * len(reference_chords)
             matches = top_k_matches(
                 [chord.pitches for chord in reference_chords],
                 [chord.pitches for chord in practice_chords],
@@ -123,7 +124,8 @@ class DTWSequenceAligner(SequenceAligner):
                 match_bonus=self.match_bonus,
                 mismatch_penalty=self.mismatch_penalty,
                 k=self.coarse_max_matches_per_reference,
-                min_score=min_score,
+                min_average_score=threshold,
+                min_query_length=self.min_reference_chords,
             )
 
             reference_candidates = [
@@ -163,7 +165,11 @@ class DTWSequenceAligner(SequenceAligner):
             match_bonus=self.match_bonus,
             mismatch_penalty=self.mismatch_penalty,
         )
-        if match is None or match.score < threshold * len(reference_chords):
+        if match is None:
+            return []
+        if match_query_length(match) < self.min_reference_chords:
+            return []
+        if not meets_average_score(match, min_average_score=threshold, match_bonus=self.match_bonus):
             return []
 
         query_onsets = [chord.onset for chord in reference_chords]
@@ -197,8 +203,7 @@ class DTWSequenceAligner(SequenceAligner):
         ]
         start_time = min(practice_notes[idx].onset for idx in matched_note_indices)
         end_time = max(practice_notes[idx].onset + practice_notes[idx].duration for idx in matched_note_indices)
-        query_length = match.query_range[1] - match.query_range[0] + 1
-        confidence = self._score_to_confidence(match.score, query_length)
+        confidence = self._score_to_confidence(match.score, match_query_length(match))
         return SegmentBoundary(
             reference_id=reference.reference_id,
             start_time=round(start_time, 3),

@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.practices import router as practices_router
 from app.api.routes.references import router as references_router
@@ -24,6 +25,13 @@ def create_app() -> FastAPI:
         title=settings.service_name,
         version=settings.service_version,
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
     install_error_handlers(app)
     install_request_logging(app)

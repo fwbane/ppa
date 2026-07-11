@@ -78,6 +78,23 @@ def test_error_mapping_for_validation_not_found_and_processing_failures():
         engine.dispose()
 
 
+def test_model_validator_value_error_serializes_to_422_not_500():
+    """A model_validator raising ValueError (e.g. a bad time range) must map to
+    a JSON-serializable 422, not crash the error handler on the raw exception
+    object pydantic embeds in errors()[i]['ctx']."""
+    client, app, engine = _build_client_with_test_db()
+    try:
+        response = client.put("/api/references/some-id", json={})
+        assert response.status_code == 422
+        payload = response.json()
+        assert payload["error"] == "request_validation_error"
+        assert payload["details"]
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
 def test_request_logging_records_upload_pipeline(caplog):
     client, app, engine = _build_client_with_test_db()
     try:

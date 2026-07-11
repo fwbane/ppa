@@ -83,9 +83,9 @@ function App() {
         <Toolbar />
         <Routes>
           <Route path="/" element={<HomePage />} />
-          <Route path="/sessions/:sessionId" element={<SessionPage />} />
+          <Route path="/sessions/:practiceId" element={<SessionPage />} />
           <Route
-            path="/sessions/:sessionId/performances/:performanceId"
+            path="/sessions/:practiceId/performances/:segmentId"
             element={<PerformanceDetailPage />}
           />
           <Route

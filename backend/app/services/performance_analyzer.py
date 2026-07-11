@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from statistics import fmean
+from statistics import fmean, median, pstdev
 
 from app.schemas.note import AlignedNote, NoteEvent
+from app.schemas.practice import AggregateStats, MetricStatBundle
 from app.services.metrics import (
     build_reference_clusters,
     compute_dynamic_jerkiness,
     compute_error_cost,
     compute_expected_start_times,
+    compute_match_counts,
     compute_tempo_evenness,
     compute_tempo_ratios_for_pairs,
     compute_togetherness_score,
@@ -110,20 +112,29 @@ class PerformanceAnalyzer:
 
         return sorted(aligned, key=lambda note: (note.onset, note.pitch))
 
-    def aggregate_performance_stats(self, aligned_notes: list[AlignedNote]) -> dict[str, float]:
-        """Roll up per-note analytics for practice/reference library summaries."""
+    def aggregate_performance_stats(
+        self,
+        aligned_notes: list[AlignedNote],
+        reference_notes: list[NoteEvent] | None = None,
+    ) -> AggregateStats:
+        """Roll up per-note analytics for practice/reference library summaries.
+
+        ``reference_notes`` is optional: pass it for a single performance's
+        own reference (single practice + segment/reference context) to get
+        match-classification counts (matched/wrong/missed/extra) alongside
+        the metrics. Pooled/historical aggregates across many practices
+        should omit it -- there's no single reference note list a "missed"
+        count could mean anything against once notes from many takes are
+        pooled together.
+        """
         if not aligned_notes:
-            return {
-                "note_count": 0.0,
-                "accuracy_percent": 0.0,
-                "notes_per_second": 0.0,
-                "alignment_cost": 0.0,
-                "average_error_cost": 0.0,
-                "avg_timing_error_ms": 0.0,
-                "avg_togetherness": 0.0,
-                "avg_dynamic_jerkiness": 0.0,
-                "avg_tempo_evenness": 0.0,
-            }
+            if reference_notes:
+                match_counts = compute_match_counts([], reference_notes)
+                return AggregateStats(
+                    missed_count=int(match_counts.get("missed_count", 0)),
+                    percent_right_notes=match_counts.get("percent_right_notes", 0.0),
+                )
+            return AggregateStats()
 
         durations = [(note.onset + note.duration) for note in aligned_notes]
         timeline_ms = max(max(durations) - min(note.onset for note in aligned_notes), 1.0)
@@ -131,29 +142,64 @@ class PerformanceAnalyzer:
         mean_error_cost = self._mean(note.error_cost for note in aligned_notes if note.error_cost is not None)
         accuracy = 100.0 * (1.0 - min(max(mean_error_cost, 0.0), 1.0))
 
-        return {
-            "note_count": round(note_count, 3),
-            "accuracy_percent": round(accuracy, 3),
-            "notes_per_second": round(note_count / (timeline_ms / 1000.0), 3),
-            "alignment_cost": round(mean_error_cost, 6),
-            "average_error_cost": round(mean_error_cost, 6),
-            "avg_timing_error_ms": round(
+        match_counts = compute_match_counts(aligned_notes, reference_notes) if reference_notes is not None else {}
+
+        return AggregateStats(
+            note_count=round(note_count, 3),
+            accuracy_percent=round(accuracy, 3),
+            notes_per_second=round(note_count / (timeline_ms / 1000.0), 3),
+            alignment_cost=round(mean_error_cost, 6),
+            average_error_cost=round(mean_error_cost, 6),
+            avg_timing_error_ms=round(
                 self._mean(abs(note.signed_timing_error) for note in aligned_notes if note.signed_timing_error is not None),
                 6,
             ),
-            "avg_togetherness": round(
+            avg_togetherness=round(
                 compute_togetherness_score(aligned_notes=aligned_notes, cluster_window_ms=self.cluster_window_ms),
                 6,
             ),
-            "avg_dynamic_jerkiness": round(
+            avg_dynamic_jerkiness=round(
                 self._mean(note.dynamic_jerkiness for note in aligned_notes if note.dynamic_jerkiness is not None),
                 6,
             ),
-            "avg_tempo_evenness": round(
+            avg_tempo_evenness=round(
                 self._mean(note.tempo_evenness for note in aligned_notes if note.tempo_evenness is not None),
                 6,
             ),
-        }
+            matched_count=int(match_counts.get("matched_count", 0)),
+            wrong_pitch_count=int(match_counts.get("wrong_pitch_count", 0)),
+            missed_count=int(match_counts.get("missed_count", 0)),
+            extra_count=int(match_counts.get("extra_count", 0)),
+            percent_right_notes=match_counts.get("percent_right_notes", 0.0),
+            timing_error_stats=self._stat_bundle(
+                note.signed_timing_error for note in aligned_notes if note.signed_timing_error is not None
+            ),
+            pitch_error_stats=self._stat_bundle(
+                note.pitch_mismatch_error for note in aligned_notes if note.pitch_mismatch_error is not None
+            ),
+            duration_error_stats=self._stat_bundle(
+                note.duration_error for note in aligned_notes if note.duration_error is not None
+            ),
+            jerkiness_stats=self._stat_bundle(
+                note.dynamic_jerkiness for note in aligned_notes if note.dynamic_jerkiness is not None
+            ),
+            tempo_evenness_stats=self._stat_bundle(
+                note.tempo_evenness for note in aligned_notes if note.tempo_evenness is not None
+            ),
+        )
+
+    @staticmethod
+    def _stat_bundle(values) -> MetricStatBundle:
+        values_list = list(values)
+        if not values_list:
+            return MetricStatBundle()
+        return MetricStatBundle(
+            mean=round(fmean(values_list), 6),
+            median=round(median(values_list), 6),
+            stdev=round(pstdev(values_list), 6),
+            min=round(min(values_list), 6),
+            max=round(max(values_list), 6),
+        )
 
     def _normalize_alignment_map(
         self,

@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     api_prefix: str = Field(default="/api")
     debug: bool = Field(default=False)
     database_url: str = Field(default="sqlite:///./backend.db")
+    cors_origins: str = Field(default="http://localhost:5173,http://localhost:3000")
 
     @field_validator("api_prefix")
     @classmethod
@@ -30,6 +31,10 @@ class Settings(BaseSettings):
         if not value.startswith("/"):
             raise ValueError("api_prefix must start with '/'")
         return value.rstrip("/") or "/"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
 @lru_cache

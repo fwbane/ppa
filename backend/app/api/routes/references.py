@@ -23,6 +23,8 @@ from app.schemas.reference import (
     ReferenceUploadFileResult,
     ReferenceUploadResponse,
     TrendTimelinePoint,
+    UpdateReferenceRequest,
+    UpdateReferenceResponse,
 )
 from app.services.performance_analyzer import PerformanceAnalyzer
 from app.services.reference_ingestion_service import ReferenceIngestionService
@@ -59,11 +61,11 @@ def list_references(
                 title=reference.title,
                 composer=reference.composer,
                 times_performed=times_performed,
-                accuracy_percent=aggregate["accuracy_percent"] if has_history else None,
-                notes_per_second=aggregate["notes_per_second"] if has_history else None,
-                alignment_cost=aggregate["alignment_cost"] if has_history else None,
-                avg_timing_error_ms=aggregate["avg_timing_error_ms"] if has_history else None,
-                avg_togetherness=aggregate["avg_togetherness"] if has_history else None,
+                accuracy_percent=aggregate.accuracy_percent if has_history else None,
+                notes_per_second=aggregate.notes_per_second if has_history else None,
+                alignment_cost=aggregate.alignment_cost if has_history else None,
+                avg_timing_error_ms=aggregate.avg_timing_error_ms if has_history else None,
+                avg_togetherness=aggregate.avg_togetherness if has_history else None,
                 filename=reference.filename,
             )
         )
@@ -109,12 +111,12 @@ def get_reference_detail(
             ReferencePerformanceHistoryItem(
                 practice_id=practice_id,
                 performed_at=performed_at,
-                accuracy_percent=aggregate["accuracy_percent"] if has_notes else None,
-                average_error_cost=aggregate["average_error_cost"] if has_notes else None,
-                notes_per_second=aggregate["notes_per_second"] if has_notes else None,
-                alignment_cost=aggregate["alignment_cost"] if has_notes else None,
-                avg_timing_error_ms=aggregate["avg_timing_error_ms"] if has_notes else None,
-                avg_togetherness=aggregate["avg_togetherness"] if has_notes else None,
+                accuracy_percent=aggregate.accuracy_percent if has_notes else None,
+                average_error_cost=aggregate.average_error_cost if has_notes else None,
+                notes_per_second=aggregate.notes_per_second if has_notes else None,
+                alignment_cost=aggregate.alignment_cost if has_notes else None,
+                avg_timing_error_ms=aggregate.avg_timing_error_ms if has_notes else None,
+                avg_togetherness=aggregate.avg_togetherness if has_notes else None,
             )
         )
 
@@ -127,6 +129,29 @@ def get_reference_detail(
         trend_timeline=[TrendTimelinePoint(timestamp=timestamp, value=value) for timestamp, value in trend_timeline],
         performance_history=performance_history,
     )
+
+
+@router.put("/{reference_id}", response_model=UpdateReferenceResponse)
+def update_reference(
+    reference_id: str,
+    payload: UpdateReferenceRequest,
+    db: Session = Depends(get_db),
+) -> UpdateReferenceResponse:
+    reference = db.get(ReferencePiece, reference_id)
+    if reference is None:
+        raise NotFoundError(
+            code="reference_not_found",
+            message=f"Reference '{reference_id}' not found.",
+        )
+
+    if payload.title is not None:
+        reference.title = payload.title
+    if payload.composer is not None:
+        reference.composer = payload.composer
+    db.commit()
+    logger.info("reference_metadata_updated reference_id=%s", reference_id)
+
+    return UpdateReferenceResponse(reference_id=reference.id, title=reference.title, composer=reference.composer)
 
 
 @router.post("/upload", response_model=ReferenceUploadResponse, status_code=status.HTTP_201_CREATED)

@@ -20,11 +20,20 @@ const SPAN_PALETTE = [
 
 /**
  * Get a consistent color for a reference ID.
- * @param {number} refId - The reference ID
+ * @param {string | number} refId - The reference ID (new backend uses UUID strings)
  * @returns {string} Hex color string
  */
 export function getSpanColor(refId) {
   if (refId == null) return '#CCCCCC'
-  return SPAN_PALETTE[refId % SPAN_PALETTE.length]
+  if (typeof refId === 'number') {
+    return SPAN_PALETTE[refId % SPAN_PALETTE.length]
+  }
+  // String (UUID) id: hash to a stable index so the same reference always
+  // gets the same color without assuming a numeric id.
+  let hash = 0
+  for (let i = 0; i < refId.length; i += 1) {
+    hash = (hash * 31 + refId.charCodeAt(i)) | 0
+  }
+  return SPAN_PALETTE[Math.abs(hash) % SPAN_PALETTE.length]
 }
 

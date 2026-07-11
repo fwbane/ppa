@@ -1,24 +1,25 @@
 import { useQuery } from '@tanstack/react-query'
+import { listReferences } from '../api/client'
 
 /**
- * Transforms backend reference data to match FileTable format
- * @param {Array} references - Raw reference data from backend
+ * Transforms backend reference data to match FileTable format.
+ * @param {Array} items - ReferenceSummary rows from GET /api/references
  * @returns {Array} Transformed references with id, title, date, status
  */
-const transformReferences = (references) => {
-  return references.map((ref) => {
-    // Extract date from filename if it contains a date pattern (YYYY-MM-DD or YYYYMMDD)
+const transformReferences = (items) => {
+  return items.map((ref) => {
+    // Extract date from filename if it contains a date pattern (YYYY-MM-DD or YYYYMMDD).
+    // The new backend, like the old one, doesn't send a reference date field directly.
     let date = null
     if (ref.filename) {
       const dateMatch = ref.filename.match(/(\d{4})-?(\d{2})-?(\d{2})/)
       if (dateMatch) {
-        // Format as YYYY-MM-DD
         date = `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`
       }
     }
 
     return {
-      id: `ref-${ref.id}`,
+      id: `ref-${ref.reference_id}`,
       title: ref.title || ref.filename || 'Untitled',
       date: date || 'N/A',
       status: 'Curated',
@@ -27,14 +28,8 @@ const transformReferences = (references) => {
 }
 
 const fetchReferences = async () => {
-  const response = await fetch('/api/v1/references')
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch references: ${response.statusText}`)
-  }
-
-  const data = await response.json()
-  return transformReferences(data)
+  const { items } = await listReferences()
+  return transformReferences(items)
 }
 
 export const useReferences = () => {
@@ -43,4 +38,3 @@ export const useReferences = () => {
     queryFn: fetchReferences,
   })
 }
-

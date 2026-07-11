@@ -161,6 +161,25 @@ def local_align(
     )
 
 
+def match_query_length(match: LocalAlignmentMatch) -> int:
+    """Number of query items spanned by a match (inclusive range)."""
+    return match.query_range[1] - match.query_range[0] + 1
+
+
+def meets_average_score(match: LocalAlignmentMatch, *, min_average_score: float, match_bonus: float) -> bool:
+    """Check a match's score per query item spanned, not its raw total score.
+
+    A match's raw score scales with how much of the query it covers, so
+    comparing it against a threshold sized for the *entire* query
+    unfairly penalizes a genuinely good match over a shorter span (e.g. a
+    manually-selected practice segment covering only part of a reference).
+    Normalizing by the match's own query span makes the threshold
+    meaningful regardless of how much of the query it happens to cover.
+    """
+    query_length = match_query_length(match)
+    return match.score >= min_average_score * match_bonus * query_length
+
+
 def top_k_matches(
     query: Sequence[T],
     series: Sequence[T],
@@ -171,9 +190,17 @@ def top_k_matches(
     match_bonus: float = 1.0,
     mismatch_penalty: float = 1.0,
     k: int = 8,
-    min_score: float = 0.0,
+    min_average_score: float = 0.0,
+    min_query_length: int = 1,
 ) -> list[LocalAlignmentMatch]:
     """Extract up to ``k`` non-overlapping local alignments.
+
+    ``min_average_score`` is a per-query-item threshold (score divided by
+    the matched span's own length), not a raw score -- see
+    ``meets_average_score``. ``min_query_length`` additionally rejects
+    matches spanning too few query items, since a length-normalized
+    threshold alone can let a tiny, incidentally well-matching span
+    through.
 
     Each accepted match's series range is masked out before searching for
     the next one, so repeated/restarted material in ``series`` (e.g. a
@@ -193,7 +220,11 @@ def top_k_matches(
             mismatch_penalty=mismatch_penalty,
             series_mask=mask,
         )
-        if match is None or match.score < min_score:
+        if match is None:
+            break
+        if match_query_length(match) < min_query_length:
+            break
+        if not meets_average_score(match, min_average_score=min_average_score, match_bonus=match_bonus):
             break
         matches.append(match)
         start, end = match.series_range

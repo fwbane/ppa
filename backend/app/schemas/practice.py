@@ -72,6 +72,46 @@ class AddSegmentResponse(BaseModel):
     segments: list[SegmentBoundary]
 
 
+class MetricStatBundle(BaseModel):
+    """Distribution summary for one error metric across a set of notes."""
+
+    mean: float = 0.0
+    median: float = 0.0
+    stdev: float = 0.0
+    min: float = 0.0
+    max: float = 0.0
+
+
+class AggregateStats(BaseModel):
+    """Rolled-up performance metrics, computed server-side so the frontend stays thin."""
+
+    note_count: float = 0.0
+    accuracy_percent: float = 0.0
+    notes_per_second: float = 0.0
+    alignment_cost: float = 0.0
+    average_error_cost: float = 0.0
+    avg_timing_error_ms: float = 0.0
+    avg_togetherness: float = 0.0
+    avg_dynamic_jerkiness: float = 0.0
+    avg_tempo_evenness: float = 0.0
+
+    # Match-classification counts. Only populated when the caller supplies the
+    # full reference note list for this specific performance (see
+    # PerformanceAnalyzer.aggregate_performance_stats); pooled/historical
+    # aggregates across many practices leave these at 0.
+    matched_count: int = 0
+    wrong_pitch_count: int = 0
+    missed_count: int = 0
+    extra_count: int = 0
+    percent_right_notes: float = 0.0
+
+    timing_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    pitch_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    duration_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    jerkiness_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    tempo_evenness_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+
+
 class PerformanceDetailResponse(BaseModel):
     """Payload for the dual-roll performance analytical view."""
 
@@ -79,4 +119,4 @@ class PerformanceDetailResponse(BaseModel):
     reference_id: str
     performance_notes: list[AlignedNote]
     reference_notes: list[AlignedNote]
-    aggregate_stats: dict[str, float] = Field(default_factory=dict)
+    aggregate_stats: AggregateStats = Field(default_factory=AggregateStats)
