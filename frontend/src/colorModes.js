@@ -220,6 +220,8 @@ function colorOneNote(note, mode, baseline, { missed = false, extra = false } = 
 
 function toViewModel(note, style) {
   return {
+    ref_note_index: note.ref_note_index ?? null,
+    perf_note_index: note.perf_note_index ?? note.note_index ?? null,
     pitch: note.pitch,
     start_time: note.start_time ?? note.onset,
     end_time: note.end_time ?? note.onset + (note.duration ?? 0),
@@ -241,17 +243,23 @@ export function colorPerformanceNotes({ referenceNotes = [], performanceNotes = 
 
   const refByIndex = new Map(referenceNotes.map((n) => [n.ref_note_index, n]))
 
-  const coloredReference = referenceNotes.map((note) => {
+  const coloredReference = referenceNotes.map((note, index) => {
     const missed = isMissedReferenceNote(note)
-    return toViewModel(note, colorOneNote(note, vizType, referenceBaseline, { missed }))
+    return toViewModel(
+      { ...note, ref_note_index: note.ref_note_index ?? note.note_index ?? index },
+      colorOneNote(note, vizType, referenceBaseline, { missed }),
+    )
   })
 
-  const coloredPerformance = performanceNotes.map((note) => {
+  const coloredPerformance = performanceNotes.map((note, index) => {
     const extra = isExtraPerformanceNote(note)
     const style = colorOneNote(note, vizType, baseline, { extra })
     const refNote = !extra ? refByIndex.get(note.ref_note_index) : null
     return {
-      ...toViewModel(note, style),
+      ...toViewModel(
+        { ...note, perf_note_index: note.perf_note_index ?? note.note_index ?? index },
+        style,
+      ),
       ref_start_time: refNote ? (refNote.start_time ?? refNote.onset) : null,
       ref_end_time: refNote ? (refNote.end_time ?? refNote.onset + (refNote.duration ?? 0)) : null,
     }

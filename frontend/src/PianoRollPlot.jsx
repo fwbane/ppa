@@ -44,6 +44,7 @@ const PianoRollPlot = React.memo(({
   const [perfXRange, setPerfXRange] = React.useState(null)
   const [refYRange, setRefYRange] = React.useState(null)
   const [sharedYRange, setSharedYRange] = React.useState(null)
+  const [hoveredLink, setHoveredLink] = React.useState(null)
 
   const midiToNoteName = React.useCallback((midi) => {
     if (typeof midi !== 'number' || Number.isNaN(midi)) return ''
@@ -99,6 +100,10 @@ const PianoRollPlot = React.memo(({
       ])
     }
   }, [refRange.xMin, refRange.xMax, perfRange.xMin, perfRange.xMax, refRange.yMin, refRange.yMax, perfRange.yMin, perfRange.yMax, refXRange, perfXRange, refYRange, sharedYRange, xRange, mode])
+
+  React.useEffect(() => {
+    setHoveredLink(null)
+  }, [referenceNotes, performanceNotes, mode, vizType])
 
   const calculateRefRangeFromPerf = React.useCallback((pMin, pMax) => {
     const visiblePerfNotes = performanceNotes.filter((n) =>
@@ -211,7 +216,39 @@ const PianoRollPlot = React.memo(({
     }, 16)
   }, [calculatePerfRangeFromRef, calculateRefRangeFromPerf, refRange, perfRange, onXRangeChange, mode])
 
-  const traceFromNotes = React.useCallback((notes, name, xaxis, yaxis) => {
+  const buildHoveredOpacity = React.useCallback(
+    (notes, noteKind) => {
+      const defaultOpacities = notes.map((n) => n.opacity ?? 1)
+      if (!hoveredLink) return defaultOpacities
+
+      const dimmed = 0.2
+      return notes.map((note, idx) => {
+        const noteRefIndex = note.ref_note_index ?? idx
+        const notePerfIndex = note.perf_note_index ?? idx
+
+        // Keep the hovered subplot at full intensity; only dim the opposite one.
+        if (
+          (hoveredLink.source === 'ref' && noteKind === 'ref') ||
+          (hoveredLink.source === 'perf' && noteKind === 'perf')
+        ) {
+          return note.opacity ?? 1
+        }
+
+        let highlighted = false
+        if (hoveredLink.source === 'ref') {
+          highlighted = hoveredLink.refNoteIndex != null && noteRefIndex === hoveredLink.refNoteIndex
+        } else if (hoveredLink.source === 'perf') {
+          highlighted = hoveredLink.refNoteIndex != null && noteRefIndex === hoveredLink.refNoteIndex
+        }
+
+        if (highlighted) return 1
+        return Math.max(0.05, (note.opacity ?? 1) * dimmed)
+      })
+    },
+    [hoveredLink],
+  )
+
+  const traceFromNotes = React.useCallback((notes, noteKind, name, xaxis, yaxis) => {
     if (!notes || notes.length === 0) {
       return null
     }
@@ -226,10 +263,14 @@ const PianoRollPlot = React.memo(({
       base: starts,
       x: widths,
       y: notes.map((n) => (n.pitch ?? 0) + 0.5),
+      customdata: notes.map((note, idx) => ([
+        note.ref_note_index ?? idx,
+        note.perf_note_index ?? idx,
+      ])),
       width: 1,
       marker: {
         color: notes.map((n) => n.color ?? '#bdbdbd'),
-        opacity: notes.map((n) => n.opacity ?? 1),
+        opacity: buildHoveredOpacity(notes, noteKind),
         line: { width: 0 },
       },
       hovertext: notes.map((n) => n.hover_text ?? ''),
@@ -240,16 +281,66 @@ const PianoRollPlot = React.memo(({
       yaxis,
       showlegend: false,
     }
-  }, [])
+  }, [buildHoveredOpacity])
 
   const traces = React.useMemo(() => {
-    const refTrace = traceFromNotes(referenceNotes, 'Reference', 'x', 'y')
+    const refTrace = traceFromNotes(referenceNotes, 'ref', 'Reference', 'x', 'y')
     if (mode === 'single') {
       return [refTrace].filter(Boolean)
     }
-    const perfTrace = traceFromNotes(performanceNotes, 'Performance', 'x2', 'y2')
+    const perfTrace = traceFromNotes(performanceNotes, 'perf', 'Performance', 'x2', 'y2')
     return [refTrace, perfTrace].filter(Boolean)
   }, [performanceNotes, referenceNotes, traceFromNotes, mode])
+
+  const handleHover = React.useCallback((event) => {
+    const point = event?.points?.[0]
+    if (!point) return
+
+    const traceCount = mode === 'single' ? 1 : 2
+    if (point.curveNumber >= traceCount) return
+
+    const pointIndex = Number(point.pointNumber ?? point.pointIndex)
+    if (!Number.isFinite(pointIndex) || pointIndex < 0) return
+    const roundedIndex = Math.round(pointIndex)
+
+    const customRefIndex = Array.isArray(point.customdata) ? point.customdata[0] : null
+    const customPerfIndex = Array.isArray(point.customdata) ? point.customdata[1] : null
+    const resolvedRefIndex =
+      customRefIndex != null ? Number(customRefIndex) : roundedIndex
+    const resolvedPerfIndex =
+      customPerfIndex != null ? Number(customPerfIndex) : roundedIndex
+
+    if (point.curveNumber === 0) {
+      const hoveredRef = referenceNotes[roundedIndex]
+      if (!hoveredRef) return
+      setHoveredLink({
+        source: 'ref',
+        refNoteIndex: Number.isFinite(resolvedRefIndex)
+          ? resolvedRefIndex
+          : (hoveredRef.ref_note_index ?? roundedIndex),
+        perfNoteIndex: null,
+      })
+      return
+    }
+
+    if (point.curveNumber === 1) {
+      const hoveredPerf = performanceNotes[roundedIndex]
+      if (!hoveredPerf) return
+      setHoveredLink({
+        source: 'perf',
+        refNoteIndex: Number.isFinite(resolvedRefIndex)
+          ? resolvedRefIndex
+          : (hoveredPerf.ref_note_index ?? null),
+        perfNoteIndex: Number.isFinite(resolvedPerfIndex)
+          ? resolvedPerfIndex
+          : (hoveredPerf.perf_note_index ?? roundedIndex),
+      })
+    }
+  }, [mode, performanceNotes, referenceNotes])
+
+  const handleUnhover = React.useCallback(() => {
+    setHoveredLink(null)
+  }, [])
 
   const visibleRefRange = React.useMemo(() => ({
     xMin: refXRange?.[0] ?? refRange.xMin,
@@ -436,6 +527,8 @@ const PianoRollPlot = React.memo(({
     <Plot
       data={plotData}
       onRelayout={handleRelayout}
+      onHover={handleHover}
+      onUnhover={handleUnhover}
       layout={layout}
       config={config}
       style={plotStyle}
