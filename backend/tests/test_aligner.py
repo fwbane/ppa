@@ -277,3 +277,44 @@ def test_segmentation_service_supports_aligner_injection_contract():
     )
     assert mock_aligner.fine_called
     assert mapping == [(1, 2), (2, 3)]
+
+
+def test_coarse_align_short_incidental_fragment_does_not_outrank_full_match():
+    """A short coincidental fragment of one reference must not outrank (or
+    even survive alongside) a genuine full-length match of another.
+
+    Regression for the coverage bug: before coverage-weighting, a 3-of-20
+    chord fragment scored a perfect per-chord average and produced a
+    confidence-1.0 boundary, burying real full matches. See
+    ``coarse_min_reference_coverage`` in ``dtw_aligner``.
+    """
+    full_ref = [_note(f"f-{i}", pitch=60 + i, onset=i * 400.0) for i in range(20)]
+    other_ref = [_note(f"o-{i}", pitch=40 + i, onset=i * 400.0) for i in range(20)]
+    practice = [_note(f"p-{i}", pitch=60 + i, onset=i * 400.0) for i in range(20)]
+    # Only 3 of other_ref's 20 chords appear -> coverage 0.15, below the floor.
+    practice += [_note(f"q-{i}", pitch=40 + i, onset=12000.0 + i * 400.0) for i in range(3)]
+
+    boundaries = DTWSequenceAligner().coarse_align(
+        practice_notes=practice,
+        reference_library=[
+            ReferencePiece(reference_id="full", notes=full_ref, title="full etude"),
+            ReferencePiece(reference_id="other", notes=other_ref, title="other etude"),
+        ],
+    )
+    found = {b.reference_id for b in boundaries}
+    assert "full" in found
+    assert "other" not in found  # incidental 15% fragment filtered by the coverage floor
+
+
+def test_coarse_align_confidence_scales_with_reference_coverage():
+    """Confidence reflects how much of the reference was matched: a cleanly
+    played first-half should land near 0.5, not 1.0."""
+    ref = [_note(f"r-{i}", pitch=60 + i, onset=i * 400.0) for i in range(20)]
+    practice = [_note(f"p-{i}", pitch=60 + i, onset=i * 400.0) for i in range(10)]  # first 10/20
+
+    boundaries = DTWSequenceAligner().coarse_align(
+        practice_notes=practice,
+        reference_library=[ReferencePiece(reference_id="ref", notes=ref, title="etude")],
+    )
+    assert len(boundaries) == 1
+    assert 0.4 <= boundaries[0].confidence_score <= 0.65

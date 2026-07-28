@@ -10,11 +10,13 @@ from app.api.routes.references import router as references_router
 from app.core.config import get_settings, validate_settings_on_startup
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging, install_request_logging
+from app.db.migrate import run_migrations_to_head
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_settings_on_startup()
+    run_migrations_to_head()
     yield
 
 

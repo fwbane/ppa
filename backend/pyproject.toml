@@ -27,6 +27,10 @@ dependencies = [
 dev = [
   "httpx>=0.28.0,<1.0.0",
   "pytest>=8.0.0,<9.0.0",
+  # Imported directly by the offline alignment_eval harness (Tier-1 manifest
+  # loader). Previously only present transitively via uvicorn[standard];
+  # declared here so the harness does not silently break if that changes.
+  "pyyaml>=6.0.0,<7.0.0",
 ]
 
 [tool.pytest.ini_options]

@@ -1,0 +1,37 @@
+# Tier-1 manifest: real practice files and the references they are known to
+# contain. This is human-supplied ground truth (reference-level only), used
+# by alignment_eval.runner.run_tier1 -- see HANDOFF.md section 3.
+
+20241004_scales.mid:
+  # Play order verified against real coarse_align output (chromatic C up to
+  # B), NOT alphabetical as originally guessed in HANDOFF.md -- each cluster
+  # of overlapping coarse matches peaks in confidence on one key and the
+  # cluster order below is chromatic. See HANDOFF.md open item and the final
+  # report for how this was confirmed.
+  contains:
+    - C_major_scale
+    - C_major_scale_01
+    - Db_major_scale_01
+    - D_major_scale_01
+    - Eb_major_scale_01
+    - E_major_scale_01
+    - F_major_scale_01
+    - Gb_major_scale_01
+    - G_major_scale_01
+    - Ab_major_scale_01
+    - A_major_scale_01
+    - Bb_major_scale_01
+    - B_major_scale_01
+  ordered: true
+  # C_major_scale.mid and C_major_scale_01.mid are near-duplicates recorded
+  # for the same single played C scale. Matching either (or both) should not
+  # be scored as a false positive/negative -- see ManifestEntry.canonicalize.
+  alias_groups:
+    - [C_major_scale, C_major_scale_01]
+
+20251203_wtc2_prelude7.mid:
+  contains: [bach_wtc2_Prelude7]
+  has_repeat: true # restart at ~90-120s; detected structurally by Tier 2, not by timestamp.
+
+20251203_wtc2_prelude7_fixed.mid:
+  contains: [bach_wtc2_Prelude7]
