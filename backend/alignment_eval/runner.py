@@ -270,8 +270,11 @@ def run_tier2(
     """Differential prelude7 (broken restart vs. fixed) check -- no labels
     needed, only the relative comparison. Records:
     - ``tier2.prelude7.coverage_fixed_ge_broken`` (1.0/0.0)
-    - ``tier2.prelude7.repeat_detected_in_broken`` (1.0/0.0, via ``repeat_evidence``)
-    plus the raw coverage/repeat-count numbers behind those booleans.
+    plus the raw coverage numbers behind it, and the raw repeat counts
+    (informational only -- see ``repeat_evidence``'s docstring: the
+    broken file's restart is a short replayed passage, not a full second
+    playthrough, so ">=2 coarse matches" was never a valid invariant for
+    this file and is not gated on).
     """
     if PRELUDE7_BROKEN_FILE not in boundaries_by_file or PRELUDE7_FIXED_FILE not in boundaries_by_file:
         notes.append("tier2: prelude7 broken/fixed pair missing from Tier 1 run, skipping differential")
@@ -302,4 +305,3 @@ def run_tier2(
     out_metrics["tier2.prelude7.coverage_fixed_ge_broken"] = 1.0 if fixed_coverage >= broken_coverage else 0.0
     out_metrics["tier2.prelude7.broken_repeat_count"] = float(broken_repeats)
     out_metrics["tier2.prelude7.fixed_repeat_count"] = float(fixed_repeats)
-    out_metrics["tier2.prelude7.repeat_detected_in_broken"] = 1.0 if broken_repeats >= 2 else 0.0

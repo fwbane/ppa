@@ -29,10 +29,10 @@ from app.alignment.base import ReferencePiece, SequenceAligner
 from app.alignment.chord_alignment import (
     LocalAlignmentMatch,
     chord_distance,
+    glocal_align,
     interpolate_time_map,
     local_align,
     match_query_length,
-    meets_average_score,
     top_k_matches,
 )
 from app.alignment.chord_grouping import NoteChord, group_performance_chords, group_reference_chords
@@ -61,7 +61,13 @@ class DTWSequenceAligner(SequenceAligner):
         coarse_max_matches_per_reference: int = 8,
         min_average_score: float = 0.65,
         min_average_score_overrides: Mapping[str, float] | None = None,
-        fine_min_average_score: float = 0.25,
+        # This is now a mean-Jaccard-similarity threshold over the chords
+        # glocal_align actually matched (see fine_align), not a per-chord
+        # average over the full forced query span -- calibrated against
+        # real repro data: known-good real matches land at 0.72-0.96, a
+        # wrong reference scores no match at all (raw score <= 0, rejected
+        # before this check is even reached).
+        fine_min_average_score: float = 0.6,
         fine_min_average_score_overrides: Mapping[str, float] | None = None,
         note_window_ms: float = 200.0,
         max_pitch_distance: float = 12.0,
@@ -94,6 +100,19 @@ class DTWSequenceAligner(SequenceAligner):
         # coarse_align_seed_prefilter_plan.md for the design rationale.
         seed_kmer_length: int = 7,
         seed_window_padding_chords: int = 50,
+        # A real occurrence can have an internal stretch with zero exact
+        # k-mer hits -- e.g. a fast alternating passage the reference keeps
+        # as single notes but the performance grouper merges into chords
+        # (see trill_alignment_investigation.md), which breaks every
+        # k-length exact pitch run through it. That splits what should be
+        # one window into two, and each half then only finds a fragment of
+        # the true match. This tolerance lets nearby windows for the *same*
+        # reference bridge such a gap and get searched as one window, at the
+        # cost of a somewhat larger (but still bounded, nowhere near
+        # full-practice-length) search. Deliberately larger than
+        # seed_window_padding_chords, which is sized for ordinary boundary
+        # slop, not a whole dropped passage.
+        seed_window_stitch_chords: int = 250,
     ):
         self.reference_chord_window_ms = reference_chord_window_ms
         self.performance_chord_adjacent_gap_ms = performance_chord_adjacent_gap_ms
@@ -109,12 +128,13 @@ class DTWSequenceAligner(SequenceAligner):
         self.coarse_min_reference_coverage = coarse_min_reference_coverage
         self.seed_kmer_length = max(1, seed_kmer_length)
         self.seed_window_padding_chords = max(0, seed_window_padding_chords)
+        self.seed_window_stitch_chords = max(0, seed_window_stitch_chords)
 
         # A repertoire-class override knob: scales/arpeggios are highly
         # repetitive and prone to false-positive matches against unrelated
         # material, so they get a stricter (higher) minimum average score.
         score_defaults = {"arp": 0.72, "scale": 0.72, "default": min_average_score}
-        fine_score_defaults = {"arp": 0.55, "scale": 0.55, "default": fine_min_average_score}
+        fine_score_defaults = {"arp": 0.68, "scale": 0.68, "default": fine_min_average_score}
         self.min_average_score = {**score_defaults, **(dict(min_average_score_overrides) if min_average_score_overrides else {})}
         self.fine_min_average_score = {
             **fine_score_defaults,
@@ -178,9 +198,24 @@ class DTWSequenceAligner(SequenceAligner):
                     if coverage < self.coarse_min_reference_coverage:
                         continue
                     global_match = self._offset_match(match, window_start)
-                    reference_candidates.append(
-                        self._boundary_from_match(reference, practice_notes, practice_chords, global_match, coverage)
+                    boundary = self._boundary_from_match(
+                        reference, practice_notes, practice_chords, global_match, coverage, ref_class, threshold
                     )
+                    if boundary is not None:
+                        reference_candidates.append(boundary)
+
+                glocal_boundary = self._glocal_rescore_boundary(
+                    reference,
+                    practice_notes,
+                    practice_chords,
+                    reference_chords,
+                    window_start,
+                    window_end,
+                    threshold,
+                    ref_class,
+                )
+                if glocal_boundary is not None:
+                    reference_candidates.append(glocal_boundary)
             candidates.extend(self._dedupe_overlapping_boundaries(reference_candidates))
 
         return sorted(candidates, key=lambda boundary: (boundary.start_time, -boundary.confidence_score))
@@ -253,16 +288,16 @@ class DTWSequenceAligner(SequenceAligner):
             )
             for position in hit_positions
         ]
-        return self._merge_windows(padded)
+        return self._merge_windows(padded, gap_tolerance=self.seed_window_stitch_chords)
 
-    def _merge_windows(self, windows: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    def _merge_windows(self, windows: list[tuple[int, int]], gap_tolerance: int = 0) -> list[tuple[int, int]]:
         if not windows:
             return []
         ordered = sorted(windows)
         merged = [ordered[0]]
         for start, end in ordered[1:]:
             last_start, last_end = merged[-1]
-            if start <= last_end:
+            if start <= last_end + gap_tolerance:
                 merged[-1] = (last_start, max(last_end, end))
             else:
                 merged.append((start, end))
@@ -298,7 +333,7 @@ class DTWSequenceAligner(SequenceAligner):
 
         ref_class = self._reference_class(reference_title)
         threshold = self.fine_min_average_score.get(ref_class, self.fine_min_average_score["default"])
-        match = local_align(
+        match = glocal_align(
             [chord.pitches for chord in reference_chords],
             [chord.pitches for chord in practice_chords],
             distance_fn=chord_distance,
@@ -309,9 +344,21 @@ class DTWSequenceAligner(SequenceAligner):
         )
         if match is None:
             return []
-        if match_query_length(match) < self.min_reference_chords:
+        # glocal_align forces the query (reference) to be fully spanned, so
+        # match_query_length is always len(reference_chords) -- a bad patch
+        # or a genuinely unplayed remainder shows up as bounded gap cost
+        # baked into match.score, not as a shorter query_range. That makes
+        # "score averaged over the full forced span" a meaningless quality
+        # signal (it dilutes with however much of the reference had to be
+        # gapped through). Quality is judged instead on the chords that
+        # actually got a real (diagonal) correspondence.
+        if not match.pairs:
             return []
-        if not meets_average_score(match, min_average_score=threshold, match_bonus=self.match_bonus):
+        mean_similarity = sum(
+            1.0 - chord_distance(reference_chords[ref_idx].pitches, practice_chords[practice_idx].pitches)
+            for ref_idx, practice_idx in match.pairs
+        ) / len(match.pairs)
+        if mean_similarity < threshold:
             return []
 
         query_onsets = [chord.onset for chord in reference_chords]
@@ -339,24 +386,121 @@ class DTWSequenceAligner(SequenceAligner):
         practice_chords: list[NoteChord],
         match: LocalAlignmentMatch,
         coverage: float,
-    ) -> SegmentBoundary:
-        series_start, series_end = match.series_range
-        matched_note_indices = [
-            idx for chord in practice_chords[series_start : series_end + 1] for idx in chord.note_indices
-        ]
-        start_time = min(practice_notes[idx].onset for idx in matched_note_indices)
-        end_time = max(practice_notes[idx].onset + practice_notes[idx].duration for idx in matched_note_indices)
+        ref_class: str,
+        threshold: float,
+    ) -> SegmentBoundary | None:
         # Confidence blends how *well* the matched span scored with how *much*
         # of the reference it covered, so a short-but-perfect incidental
         # fragment cannot outrank a long, genuinely-good match. Coverage is
         # already clamped to the floor in ``coarse_align``; cap at 1.0 for
         # safety against tiny end-gap rounding.
         confidence = self._score_to_confidence(match.score, match_query_length(match)) * min(coverage, 1.0)
+        # top_k_matches already gated on the *raw* average score (quality of
+        # the matched span alone); a low-coverage match can still clear that
+        # gate and land here with a materially lower *reported* confidence.
+        # Scales/arps are short and share most of their notes with an
+        # adjacent key or the other hand's version of the same key (see
+        # coarse_align_glocal_rescore_plan.md's Db/Gb-major-scale case and
+        # its arp/lh-vs-rh analogue), so this is exactly where that
+        # incidental overlap shows up as a phantom low-confidence match.
+        # "default"-class pieces don't have this specific overlap problem,
+        # so they're left on the lenient (quality-only) gate.
+        if ref_class in ("arp", "scale") and confidence < threshold:
+            return None
+        start_time, end_time = self._time_span_from_series_range(match, practice_notes, practice_chords)
         return SegmentBoundary(
             reference_id=reference.reference_id,
             start_time=round(start_time, 3),
             end_time=round(max(end_time, start_time + 1.0), 3),
             confidence_score=round(confidence, 4),
+        )
+
+    def _time_span_from_series_range(
+        self,
+        match: LocalAlignmentMatch,
+        practice_notes: list[NoteEvent],
+        practice_chords: list[NoteChord],
+    ) -> tuple[float, float]:
+        series_start, series_end = match.series_range
+        matched_note_indices = [
+            idx for chord in practice_chords[series_start : series_end + 1] for idx in chord.note_indices
+        ]
+        start_time = min(practice_notes[idx].onset for idx in matched_note_indices)
+        end_time = max(practice_notes[idx].onset + practice_notes[idx].duration for idx in matched_note_indices)
+        return start_time, end_time
+
+    def _glocal_rescore_boundary(
+        self,
+        reference: ReferencePiece,
+        practice_notes: list[NoteEvent],
+        practice_chords: list[NoteChord],
+        reference_chords: list[NoteChord],
+        window_start: int,
+        window_end: int,
+        threshold: float,
+        ref_class: str,
+    ) -> SegmentBoundary | None:
+        """Re-score a candidate window with ``glocal_align`` (forced full
+        reference span, no interior zero-floor) as a second opinion beside
+        the restart-capable ``local_align`` search above.
+
+        ``local_align``/``top_k_matches`` can truncate at a bad
+        grouping-mismatch patch -- e.g. a fast alternating passage the
+        reference keeps as single notes but the performance grouper merges
+        into chords -- exactly the way ``fine_align`` used to before its
+        glocal fix, losing coverage and therefore confidence for a piece
+        that's genuinely, almost entirely, present (see
+        coarse_align_glocal_rescore_plan.md). This runs once per window
+        (not top_k_matches' up-to-k loop) and is added as one more boundary
+        candidate alongside local_align's; ``_dedupe_overlapping_boundaries``
+        picks whichever of the two (by confidence) wins for any overlapping
+        span, so genuinely separate local matches (distinct repeats) are
+        untouched when this scores lower or doesn't overlap them.
+        """
+        window_chords = practice_chords[window_start:window_end]
+        match = glocal_align(
+            [chord.pitches for chord in reference_chords],
+            [chord.pitches for chord in window_chords],
+            distance_fn=chord_distance,
+            gap_open=self.gap_open,
+            gap_extend=self.gap_extend,
+            match_bonus=self.match_bonus,
+            mismatch_penalty=self.mismatch_penalty,
+        )
+        if match is None or not match.pairs:
+            return None
+
+        coverage = len(match.pairs) / len(reference_chords)
+        if coverage < self.coarse_min_reference_coverage:
+            return None
+
+        mean_similarity = sum(
+            1.0 - chord_distance(reference_chords[ref_idx].pitches, window_chords[practice_idx].pitches)
+            for ref_idx, practice_idx in match.pairs
+        ) / len(match.pairs)
+        if mean_similarity < threshold:
+            return None
+
+        confidence = mean_similarity * min(coverage, 1.0)
+        # Quality-only gating (above) exists so a genuinely-present piece
+        # whose *coverage* got knocked down by a grouping-mismatch patch
+        # (the trill case this rescore targets) still surfaces despite a
+        # diluted confidence -- that's specific to "default"-class pieces.
+        # Scales/arps don't have that failure mode, and closely related
+        # keys share most of their notes (e.g. Db/Gb major share 6 of 7),
+        # so the same leniency here just admits a neighboring-key scale as
+        # a low-but-nonzero-confidence phantom match. Hold arp/scale to the
+        # *reported* confidence clearing the threshold, not just quality.
+        if ref_class in ("arp", "scale") and confidence < threshold:
+            return None
+
+        global_match = self._offset_match(match, window_start)
+        start_time, end_time = self._time_span_from_series_range(global_match, practice_notes, practice_chords)
+        return SegmentBoundary(
+            reference_id=reference.reference_id,
+            start_time=round(start_time, 3),
+            end_time=round(max(end_time, start_time + 1.0), 3),
+            confidence_score=round(min(max(confidence, 0.0), 1.0), 4),
         )
 
     def _score_to_confidence(self, score: float, query_length: int) -> float:

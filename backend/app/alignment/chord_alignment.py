@@ -161,6 +161,119 @@ def local_align(
     )
 
 
+def glocal_align(
+    query: Sequence[T],
+    series: Sequence[T],
+    *,
+    distance_fn: Callable[[T, T], float],
+    gap_open: float,
+    gap_extend: float,
+    match_bonus: float = 1.0,
+    mismatch_penalty: float = 1.0,
+) -> LocalAlignmentMatch | None:
+    """Fitting ("glocal") alignment: the query is spanned start-to-end; the
+    series has a free start and free end (need not be fully consumed).
+
+    Unlike ``local_align``'s Smith-Waterman, the interior is never reset to
+    zero -- once the alignment has a start, a bad patch in the middle costs
+    a bounded affine gap rather than giving the DP a "restart here" option,
+    so a local alignment can no longer silently truncate at a bad patch and
+    discard genuinely-matching material after it (see
+    SEMIGLOBAL_SPEC.md). Used by ``fine_align`` only; ``coarse_align`` keeps
+    ``local_align`` for finding/bounding candidate segments in the first
+    place, where "restart anywhere" is the desired behavior.
+    """
+    n, m = len(query), len(series)
+    if n == 0 or m == 0:
+        return None
+
+    scale = match_bonus + mismatch_penalty
+
+    h = [[0.0] * (m + 1) for _ in range(n + 1)]
+    e = [[NEG_INF] * (m + 1) for _ in range(n + 1)]
+    f = [[NEG_INF] * (m + 1) for _ in range(n + 1)]
+    ptr_h = [[_STOP] * (m + 1) for _ in range(n + 1)]
+    ptr_e = [[_GAP_OPEN] * (m + 1) for _ in range(n + 1)]
+    ptr_f = [[_GAP_OPEN] * (m + 1) for _ in range(n + 1)]
+
+    # Row 0 is free (query hasn't started yet, series may be at any
+    # position at zero cost). Column 0 for i>0 is real, gap-priced cost:
+    # explaining i query items with zero series items consumed so far.
+    for i in range(1, n + 1):
+        h[i][0] = -gap_open - gap_extend * (i - 1)
+        f[i][0] = h[i][0]
+        ptr_h[i][0] = _FROM_F
+        ptr_f[i][0] = _GAP_OPEN if i == 1 else _GAP_EXTEND
+
+    for i in range(1, n + 1):
+        query_item = query[i - 1]
+        h_prev_row = h[i - 1]
+        f_prev_row = f[i - 1]
+        h_row = h[i]
+        e_row = e[i]
+        f_row = f[i]
+        ptr_h_row = ptr_h[i]
+        ptr_e_row = ptr_e[i]
+        ptr_f_row = ptr_f[i]
+
+        for j in range(1, m + 1):
+            f_open = h_prev_row[j] - gap_open
+            f_extend = f_prev_row[j] - gap_extend
+            if f_open >= f_extend:
+                f_row[j] = f_open
+                ptr_f_row[j] = _GAP_OPEN
+            else:
+                f_row[j] = f_extend
+                ptr_f_row[j] = _GAP_EXTEND
+
+            e_open = h_row[j - 1] - gap_open
+            e_extend = e_row[j - 1] - gap_extend
+            if e_open >= e_extend:
+                e_row[j] = e_open
+                ptr_e_row[j] = _GAP_OPEN
+            else:
+                e_row[j] = e_extend
+                ptr_e_row[j] = _GAP_EXTEND
+
+            similarity = 1.0 - distance_fn(query_item, series[j - 1])
+            diag_score = h_prev_row[j - 1] + (similarity * scale - mismatch_penalty)
+
+            # No zero alternative here -- unlike local_align, the path can
+            # never "restart"; every cell must be reached via a real match
+            # or gap continuation from what came before.
+            if diag_score >= e_row[j] and diag_score >= f_row[j]:
+                best, ptr = diag_score, _DIAG
+            elif e_row[j] >= f_row[j]:
+                best, ptr = e_row[j], _FROM_E
+            else:
+                best, ptr = f_row[j], _FROM_F
+            h_row[j] = best
+            ptr_h_row[j] = ptr
+
+    # Free end: the query must be fully consumed (row n), but the series
+    # may end anywhere -- pick whichever series position best explains the
+    # whole query.
+    best_score = NEG_INF
+    best_j = 0
+    for j in range(0, m + 1):
+        if h[n][j] > best_score:
+            best_score = h[n][j]
+            best_j = j
+
+    if best_score <= 0.0:
+        return None
+
+    pairs, query_span, series_span = _traceback_glocal(
+        h=h, ptr_h=ptr_h, ptr_e=ptr_e, ptr_f=ptr_f, start_i=n, start_j=best_j
+    )
+    return LocalAlignmentMatch(
+        score=best_score,
+        query_range=query_span,
+        series_range=series_span,
+        pairs=tuple(pairs),
+    )
+
+
 def match_query_length(match: LocalAlignmentMatch) -> int:
     """Number of query items spanned by a match (inclusive range)."""
     return match.query_range[1] - match.query_range[0] + 1
@@ -285,6 +398,51 @@ def _traceback(
     while True:
         if state == "H":
             if h[i][j] <= 0.0:
+                break
+            ptr = ptr_h[i][j]
+            if ptr == _DIAG:
+                pairs.append((i - 1, j - 1))
+                i, j = i - 1, j - 1
+            elif ptr == _FROM_E:
+                state = "E"
+            else:
+                state = "F"
+        elif state == "E":
+            opened = ptr_e[i][j] == _GAP_OPEN
+            j -= 1
+            if opened:
+                state = "H"
+        else:  # state == "F"
+            opened = ptr_f[i][j] == _GAP_OPEN
+            i -= 1
+            if opened:
+                state = "H"
+
+    pairs.reverse()
+    query_span = (i, end_i - 1)
+    series_span = (j, end_j - 1)
+    return pairs, query_span, series_span
+
+
+def _traceback_glocal(
+    *,
+    h: list[list[float]],
+    ptr_h: list[list[int]],
+    ptr_e: list[list[int]],
+    ptr_f: list[list[int]],
+    start_i: int,
+    start_j: int,
+) -> tuple[list[tuple[int, int]], tuple[int, int], tuple[int, int]]:
+    """Same state machine as ``_traceback``, but stops at the free-start
+    boundary (``i == 0``) instead of ``h[i][j] <= 0`` -- ``glocal_align``
+    has no zero-floor to stop at."""
+    pairs: list[tuple[int, int]] = []
+    i, j = start_i, start_j
+    end_i, end_j = i, j
+    state = "H"
+    while True:
+        if state == "H":
+            if i == 0:
                 break
             ptr = ptr_h[i][j]
             if ptr == _DIAG:
