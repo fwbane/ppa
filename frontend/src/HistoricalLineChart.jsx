@@ -124,6 +124,15 @@ const HistoricalLineChart = ({
       .sort((a, b) => a.timestamp - b.timestamp)
   }, [data, formatDate])
 
+  // Multiple rows (e.g. several takes within one practice) can share the
+  // exact same timestamp -- recharts' auto tick generation emits duplicate
+  // React keys in that case (two ticks at the same value/position). Passing
+  // an explicit, de-duplicated tick list sidesteps that.
+  const xTicks = React.useMemo(() => {
+    const unique = Array.from(new Set(chartData.map((item) => item.timestamp)))
+    return unique.sort((a, b) => a - b)
+  }, [chartData])
+
   const yDomain = React.useMemo(() => {
     if (!chartData.length) {
       return yDomainMin !== null && yDomainMax !== null
@@ -176,6 +185,7 @@ const HistoricalLineChart = ({
           type="number"
           scale="time"
           domain={['dataMin', 'dataMax']}
+          ticks={xTicks}
           height={60}
         />
         <YAxis

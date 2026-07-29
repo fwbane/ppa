@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from statistics import fmean, median, pstdev
 
-from app.schemas.note import AlignedNote, NoteEvent
-from app.schemas.practice import AggregateStats, MetricStatBundle
+from app.schemas.note import AggregateStats, AlignedNote, MetricStatBundle, NoteEvent
 from app.services.metrics import (
     build_reference_clusters,
     compute_dynamic_jerkiness,
@@ -13,6 +12,7 @@ from app.services.metrics import (
     compute_expected_start_times,
     compute_match_counts,
     compute_tempo_evenness,
+    compute_tempo_ratio_delta,
     compute_tempo_ratios_for_pairs,
     compute_togetherness_score,
 )
@@ -68,6 +68,7 @@ class PerformanceAnalyzer:
             practice_notes=practice_notes,
         )
         evenness = compute_tempo_evenness(ratios=ratios)
+        tempo_ratio_delta = compute_tempo_ratio_delta(ratios=ratios)
 
         aligned: list[AlignedNote] = []
         for pos, (practice_idx, reference_idx) in enumerate(valid_pairs):
@@ -77,11 +78,15 @@ class PerformanceAnalyzer:
 
             expected_start_time = expected_by_practice_idx.get(practice_idx, practice_note.onset)
             signed_timing_error = practice_note.onset - expected_start_time
-            pitch_mismatch_error = float(abs(practice_note.pitch - reference_note.pitch))
+            # Signed (positive = played sharp/too-high, negative = played
+            # flat/too-low) -- compute_error_cost below re-abs()es this, so
+            # the magnitude-based error scoring is unaffected by the sign.
+            pitch_mismatch_error = float(practice_note.pitch - reference_note.pitch)
             expected_duration = reference_note.duration * local_tempo_ratio
             duration_error = practice_note.duration - expected_duration
             dynamic_jerkiness = jerk_by_practice_idx.get(practice_idx, 0.0)
             tempo_evenness = evenness[pos] if pos < len(evenness) else 1.0
+            note_tempo_ratio_delta = tempo_ratio_delta[pos] if pos < len(tempo_ratio_delta) else 0.0
             error_cost = compute_error_cost(
                 signed_timing_error=signed_timing_error,
                 pitch_mismatch_error=pitch_mismatch_error,
@@ -106,6 +111,7 @@ class PerformanceAnalyzer:
                     duration_error=round(duration_error, 6),
                     dynamic_jerkiness=round(dynamic_jerkiness, 6),
                     tempo_evenness=round(tempo_evenness, 6),
+                    tempo_ratio_delta=round(note_tempo_ratio_delta, 6),
                     error_cost=round(error_cost, 6),
                 )
             )
@@ -186,7 +192,33 @@ class PerformanceAnalyzer:
             tempo_evenness_stats=self._stat_bundle(
                 note.tempo_evenness for note in aligned_notes if note.tempo_evenness is not None
             ),
+            # Raw MIDI velocity, including unmatched/"extra" notes -- matches
+            # the frontend's velocity histogram scope (all performance notes).
+            velocity_stats=self._stat_bundle(note.velocity for note in aligned_notes),
+            cluster_offset_stats=self._stat_bundle(self._cluster_onset_offsets(aligned_notes)),
         )
+
+    @staticmethod
+    def _cluster_onset_offsets(aligned_notes: list[AlignedNote]) -> list[float]:
+        """Per-note onset offset from its chord cluster's centroid onset.
+
+        Only notes with a cluster_id are eligible (aligner only assigns one
+        to matched notes -- see calculate_note_metrics above), and only
+        clusters with 2+ notes have a meaningful centroid.
+        """
+        grouped: dict[int, list[AlignedNote]] = {}
+        for note in aligned_notes:
+            if note.cluster_id is None:
+                continue
+            grouped.setdefault(note.cluster_id, []).append(note)
+
+        offsets: list[float] = []
+        for group in grouped.values():
+            if len(group) < 2:
+                continue
+            centroid = fmean(note.onset for note in group)
+            offsets.extend(note.onset - centroid for note in group)
+        return offsets
 
     @staticmethod
     def _stat_bundle(values) -> MetricStatBundle:

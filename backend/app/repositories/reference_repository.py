@@ -42,7 +42,17 @@ class ReferenceRepository:
         return items, total
 
     def get_historical_note_averages(self, reference_id: str) -> list[dict[str, float | int]]:
-        """Aggregate historical metric rollups grouped by mapped reference-note index."""
+        """Aggregate historical metric rollups grouped by mapped reference-note index.
+
+        TODO: this re-scans and re-aggregates PerformanceNote rows from
+        scratch on every call. It's a single indexed grouped query (not an
+        N+1), so it's left on-the-fly for now, but if a reference's practice
+        history grows large this is a good candidate to materialize into a
+        per-(reference_id, ref_note_index) aggregate table updated
+        incrementally on segment write/delete -- the same precompute pattern
+        already applied to Segment/PracticeSession/ReferencePiece.aggregate_stats
+        (see practices.py's _recompute_*_aggregate_stats).
+        """
         rows = self.db.execute(
             select(
                 PerformanceNote.mapped_ref_note_index,
@@ -51,6 +61,9 @@ class ReferenceRepository:
                 PerformanceNote.cluster_id,
                 PerformanceNote.dynamic_jerkiness,
                 PerformanceNote.tempo_evenness,
+                PerformanceNote.pitch_mismatch_error,
+                PerformanceNote.velocity,
+                PerformanceNote.duration_error,
             )
             .join(Segment, Segment.id == PerformanceNote.segment_id)
             .where(Segment.reference_id == reference_id)
@@ -73,6 +86,9 @@ class ReferenceRepository:
             cluster_ids = [int(row[3]) for row in values if row[3] is not None]
             jerkiness = [float(row[4]) for row in values if row[4] is not None]
             tempo_evenness = [float(row[5]) for row in values if row[5] is not None]
+            pitch_mismatches = [float(row[6]) for row in values if row[6] is not None]
+            velocities = [float(row[7]) for row in values if row[7] is not None]
+            duration_errors = [float(row[8]) for row in values if row[8] is not None]
 
             mean_error = _safe_mean(error_costs)
             stddev_error = float(pstdev(error_costs)) if len(error_costs) > 1 else 0.0
@@ -89,6 +105,9 @@ class ReferenceRepository:
                     "avg_jerkiness": _safe_mean(jerkiness),
                     "avg_tempo_evenness": _safe_mean(tempo_evenness),
                     "avg_accuracy": avg_accuracy,
+                    "avg_pitch_mismatch": _safe_mean(pitch_mismatches),
+                    "avg_velocity": _safe_mean(velocities),
+                    "avg_duration_error": _safe_mean(duration_errors),
                 }
             )
 

@@ -78,9 +78,9 @@ function pitchMode(note) {
   const value = note.pitch_mismatch_error
   return {
     value,
-    signed: false,
+    signed: true,
     thresholds: [0, 1, 3], // correct / 1 semitone / 2-3 semitones / 4+ semitones, per PRD
-    describe: (v) => (v > 0 ? `${v.toFixed(0)} semitone(s) off` : 'correct pitch'),
+    describe: (v) => (v === 0 ? 'correct pitch' : `${Math.abs(v).toFixed(0)} semitone(s) too ${v > 0 ? 'high' : 'low'}`),
   }
 }
 
@@ -112,12 +112,16 @@ function dynamicsMode(note) {
 }
 
 function evennessMode(note) {
-  const unevenness = note.tempo_evenness != null ? 1 - note.tempo_evenness : null
+  // Signed change in local tempo ratio vs. the previous note (see
+  // compute_tempo_ratio_delta) -- unlike tempo_evenness (an unsigned 0-1
+  // smoothness score that also feeds compute_error_cost server-side and
+  // must stay unsigned), this field exists purely to give this mode a
+  // direction, mirroring dev's "Slowing"/"Accelerating" legend.
   return {
-    value: unevenness,
-    signed: false,
+    value: note.tempo_ratio_delta,
+    signed: true,
     thresholds: [0.05, 0.15, 0.35],
-    describe: (v) => `tempo evenness ${(1 - v).toFixed(2)}`,
+    describe: (v) => `${v > 0 ? 'accelerating' : v < 0 ? 'slowing' : 'steady'} (${v > 0 ? '+' : ''}${v.toFixed(3)} tempo ratio)`,
   }
 }
 
@@ -276,6 +280,12 @@ export function colorPerformanceNotes({ referenceNotes = [], performanceNotes = 
 // color rather than fabricating data that isn't there.
 
 const HISTORICAL_MODE_HANDLERS = {
+  pitch: {
+    thresholds: [0, 1, 3],
+    signed: true,
+    getValue: (avg) => avg.avg_pitch_mismatch,
+    describe: (v) => (v === 0 ? 'usually correct pitch' : `avg ${Math.abs(v).toFixed(1)} semitone(s) too ${v > 0 ? 'high' : 'low'}`),
+  },
   timing: {
     thresholds: [20, 50, 100],
     signed: true,
@@ -294,6 +304,26 @@ const HISTORICAL_MODE_HANDLERS = {
     getValue: (avg) => (avg.avg_tempo_evenness != null ? 1 - avg.avg_tempo_evenness : null),
     describe: (v) => `avg tempo evenness ${(1 - v).toFixed(2)}`,
   },
+  // Deviation of this note's historical average velocity from the piece's
+  // own historical average velocity across all notes -- same "deviation
+  // from a baseline" shape as the single-performance velocityMode above,
+  // just computed from HistoricalNoteAverage.avg_velocity instead of raw
+  // performance-note velocities.
+  velocity: {
+    thresholds: [5, 15, 30],
+    signed: true,
+    buildBaseline: (averages) => ({
+      velocityMean: mean(averages.map((avg) => avg.avg_velocity).filter((v) => Number.isFinite(v))),
+    }),
+    getValue: (avg, { velocityMean }) => (Number.isFinite(avg.avg_velocity) ? avg.avg_velocity - velocityMean : null),
+    describe: (v) => `avg velocity ${v > 0 ? '+' : ''}${v.toFixed(0)} vs piece avg`,
+  },
+  duration: {
+    thresholds: [30, 80, 200],
+    signed: true,
+    getValue: (avg) => avg.avg_duration_error,
+    describe: (v) => `avg ${v > 0 ? '+' : ''}${v.toFixed(0)}ms duration`,
+  },
   cluster: {
     thresholds: [0.15, 0.35, 0.6],
     signed: false,
@@ -310,13 +340,11 @@ const HISTORICAL_MODE_HANDLERS = {
 }
 
 /**
- * Color reference notes for the aggregated "trouble spots" view. `vizType`
- * values without a corresponding historical field (pitch, velocity,
- * duration -- HistoricalNoteAverage doesn't track these per-note) fall back
- * to the "overall" mean-error mode.
+ * Color reference notes for the aggregated "trouble spots" view.
  */
 export function colorHistoricalReferenceNotes({ referenceNotes = [], historicalNoteAverages = [], vizType }) {
   const handler = HISTORICAL_MODE_HANDLERS[vizType] || HISTORICAL_MODE_HANDLERS.overall
+  const baseline = handler.buildBaseline ? handler.buildBaseline(historicalNoteAverages) : {}
   const byIndex = new Map(historicalNoteAverages.map((avg) => [avg.ref_note_index, avg]))
 
   return referenceNotes.map((note, index) => {
@@ -333,7 +361,7 @@ export function colorHistoricalReferenceNotes({ referenceNotes = [], historicalN
         hover_text: `Pitch ${note.pitch} (${midiToNoteName(note.pitch)}) • never practiced`,
       })
     }
-    const value = handler.getValue(avg)
+    const value = handler.getValue(avg, baseline)
     const color = colorForResult({ value, signed: handler.signed, thresholds: handler.thresholds })
     const detail = value == null ? 'no data' : handler.describe(value)
     return toViewModel(note, {

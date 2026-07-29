@@ -11,26 +11,30 @@ import { colorHistoricalReferenceNotes } from './colorModes.js'
 
 const MS_PER_SECOND = 1000
 
-// Modes with a real matching field on HistoricalNoteAverage (see
-// colorModes.js's HISTORICAL_MODE_HANDLERS) -- unlike the per-performance
-// view, there's no historical pitch/velocity/duration average tracked per
-// note, so this dropdown only offers what's actually backed by data.
+// Every mode here has a matching field on HistoricalNoteAverage (see
+// colorModes.js's HISTORICAL_MODE_HANDLERS) -- same 7 modes as the
+// single-performance view (VIZ_MODE_OPTIONS in colorModes.js).
 const COLOR_MODE_OPTIONS = [
   { value: 'overall', label: 'Trouble Spots (avg error)' },
+  { value: 'pitch', label: 'Pitch / Wrong Notes' },
   { value: 'timing', label: 'Timing Accuracy' },
   { value: 'dynamics', label: 'Dynamic evenness' },
   { value: 'evenness', label: 'Tempo evenness' },
-  { value: 'cluster', label: 'Togetherness' },
+  { value: 'velocity', label: 'Note velocity' },
+  { value: 'cluster', label: 'Cluster tracking (togetherness)' },
+  { value: 'duration', label: 'Duration' },
 ]
 
-// ReferencePerformanceHistoryItem (per-practice trend) has its own, smaller
-// field set -- separate from the per-note color modes above.
+// Controls only which metric the trend line chart plots -- the Historical
+// Practice Details table below always shows every metric as its own fixed
+// column, independent of this selection.
 const TREND_METRIC_OPTIONS = [
   { value: 'accuracy_percent', label: 'Accuracy (%)', formatter: (v) => `${Number(v).toFixed(1)}%`, yMin: 0, yMax: 100 },
   { value: 'avg_timing_error_ms', label: 'Timing Error (ms)', formatter: (v) => `${Number(v).toFixed(1)}ms` },
   { value: 'alignment_cost', label: 'Alignment Cost', formatter: (v) => Number(v).toFixed(4) },
   { value: 'notes_per_second', label: 'Notes/s', formatter: (v) => Number(v).toFixed(2) },
   { value: 'avg_togetherness', label: 'Togetherness', formatter: (v) => Number(v).toFixed(3) },
+  { value: 'avg_dynamic_jerkiness', label: 'Dynamic Jerkiness', formatter: (v) => Number(v).toFixed(3) },
 ]
 
 /**
@@ -83,7 +87,7 @@ const ReferenceDetailsView = () => {
   const historyRows = React.useMemo(
     () =>
       (referenceData?.performance_history || []).map((entry) => ({
-        id: entry.practice_id,
+        id: entry.segment_id,
         ...entry,
         date: entry.performed_at,
       })),
@@ -134,7 +138,7 @@ const ReferenceDetailsView = () => {
       {
         field: 'date',
         headerName: 'Date',
-        flex: 1.2,
+        flex: 1.1,
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
           if (!value) return ''
@@ -142,15 +146,21 @@ const ReferenceDetailsView = () => {
         },
       },
       {
-        field: trendMetric,
-        headerName: trendConfig.label,
-        flex: 1,
+        field: 'note_count',
+        headerName: 'Notes',
+        flex: 0.6,
+        type: 'number',
+        sortable: true,
+      },
+      {
+        field: 'accuracy_percent',
+        headerName: 'Accuracy (%)',
+        flex: 0.9,
         type: 'number',
         sortable: true,
         valueFormatter: (params) => {
           const value = params?.value !== undefined ? params.value : params
-          if (value == null) return ''
-          return trendConfig.formatter(value)
+          return value == null ? '' : `${value.toFixed(1)}%`
         },
       },
       {
@@ -176,22 +186,45 @@ const ReferenceDetailsView = () => {
         },
       },
       {
+        field: 'avg_timing_error_ms',
+        headerName: 'Timing Err (ms)',
+        flex: 1,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          return value == null ? '' : Number(value).toFixed(1)
+        },
+      },
+      {
+        field: 'avg_togetherness',
+        headerName: 'Togetherness',
+        flex: 0.9,
+        type: 'number',
+        sortable: true,
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          return value == null ? '' : value.toFixed(3)
+        },
+      },
+      {
         field: 'actions',
         headerName: 'Actions',
         flex: 0.5,
         sortable: false,
         renderCell: (params) => (
-          // ReferencePerformanceHistoryItem pools every take within a
-          // practice into one row (see finding #1 in the integration plan),
-          // so this links to the session rather than a specific segment --
-          // pick the exact take to inspect from there.
-          <IconButton size="small" color="primary" aria-label="View session" onClick={() => navigate(`/sessions/${params.row.practice_id}`)}>
+          <IconButton
+            size="small"
+            color="primary"
+            aria-label="View take"
+            onClick={() => navigate(`/sessions/${params.row.practice_id}/performances/${params.row.segment_id}`)}
+          >
             <LaunchIcon fontSize="small" />
           </IconButton>
         ),
       },
     ],
-    [navigate, trendMetric, trendConfig],
+    [navigate],
   )
 
   if (isLoading) {
@@ -331,7 +364,7 @@ const ReferenceDetailsView = () => {
           Historical Practice Details
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Each row pools every take of this reference within one practice session.
+          Each row is one take (detected segment) of this reference.
         </Typography>
         {historyRows.length === 0 ? (
           <Typography variant="body2" color="text.secondary">
@@ -344,7 +377,11 @@ const ReferenceDetailsView = () => {
               columns={historyColumns}
               disableRowSelectionOnClick
               sortingOrder={['asc', 'desc']}
-              initialState={{ sorting: { sortModel: [{ field: 'date', sort: 'asc' }] } }}
+              pageSizeOptions={[10, 25, 50]}
+              initialState={{
+                sorting: { sortModel: [{ field: 'date', sort: 'asc' }] },
+                pagination: { paginationModel: { pageSize: 25 } },
+              }}
             />
           </Box>
         )}

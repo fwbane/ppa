@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.core.errors import NotFoundError, ProcessingError, ValidationDomainError
-from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
+from app.db.models import PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.reference_repository import ReferenceRepository
-from app.schemas.note import AlignedNote, NoteEvent
+from app.schemas.note import AggregateStats, NoteEvent
 from app.schemas.reference import (
     HistoricalNoteAverage,
     ReferenceDetailResponse,
@@ -26,11 +26,9 @@ from app.schemas.reference import (
     UpdateReferenceRequest,
     UpdateReferenceResponse,
 )
-from app.services.performance_analyzer import PerformanceAnalyzer
 from app.services.reference_ingestion_service import ReferenceIngestionService
 
 router = APIRouter(prefix="/references", tags=["references"])
-_performance_analyzer = PerformanceAnalyzer()
 logger = logging.getLogger(__name__)
 
 
@@ -45,10 +43,11 @@ def list_references(
 
     items: list[ReferenceSummary] = []
     for reference in references:
-        performance_rows = _performance_rows_for_reference(db, reference.id)
-        aligned_notes = [_performance_row_to_aligned(row) for row in performance_rows]
-        aggregate = _performance_analyzer.aggregate_performance_stats(aligned_notes)
-        has_history = bool(performance_rows)
+        # aggregate_stats is computed once whenever a segment referencing
+        # this piece changes (see practices.py's
+        # _recompute_reference_aggregate_stats) -- not recomputed from raw
+        # notes on every list request.
+        aggregate = AggregateStats(**reference.aggregate_stats) if reference.aggregate_stats else None
         times_performed = int(
             db.scalar(
                 select(func.count(func.distinct(Segment.practice_id))).where(Segment.reference_id == reference.id)
@@ -61,11 +60,11 @@ def list_references(
                 title=reference.title,
                 composer=reference.composer,
                 times_performed=times_performed,
-                accuracy_percent=aggregate.accuracy_percent if has_history else None,
-                notes_per_second=aggregate.notes_per_second if has_history else None,
-                alignment_cost=aggregate.alignment_cost if has_history else None,
-                avg_timing_error_ms=aggregate.avg_timing_error_ms if has_history else None,
-                avg_togetherness=aggregate.avg_togetherness if has_history else None,
+                accuracy_percent=aggregate.accuracy_percent if aggregate else None,
+                notes_per_second=aggregate.notes_per_second if aggregate else None,
+                alignment_cost=aggregate.alignment_cost if aggregate else None,
+                avg_timing_error_ms=aggregate.avg_timing_error_ms if aggregate else None,
+                avg_togetherness=aggregate.avg_togetherness if aggregate else None,
                 filename=reference.filename,
             )
         )
@@ -93,30 +92,32 @@ def get_reference_detail(
         raise ValidationDomainError(code="invalid_trend_mode", message=str(exc)) from exc
 
     historical_rows = repository.get_historical_note_averages(reference_id)
-    practice_history = db.execute(
-        select(PracticeSession.id, PracticeSession.performed_at)
-        .join(Segment, Segment.practice_id == PracticeSession.id)
+    # One row per take (Segment), not pooled per practice -- each segment's
+    # aggregate_stats is already precomputed (see practices.py's
+    # _recompute_and_persist_performance_notes), so this is a plain read.
+    segment_history = db.execute(
+        select(Segment, PracticeSession.performed_at)
+        .join(PracticeSession, PracticeSession.id == Segment.practice_id)
         .where(Segment.reference_id == reference_id)
-        .group_by(PracticeSession.id, PracticeSession.performed_at)
-        .order_by(PracticeSession.performed_at.desc(), PracticeSession.id.desc())
+        .order_by(PracticeSession.performed_at.desc(), Segment.start_time.desc())
     ).all()
 
     performance_history: list[ReferencePerformanceHistoryItem] = []
-    for practice_id, performed_at in practice_history:
-        performance_rows = _performance_rows_for_practice_reference(db, practice_id, reference_id)
-        aligned_notes = [_performance_row_to_aligned(row) for row in performance_rows]
-        aggregate = _performance_analyzer.aggregate_performance_stats(aligned_notes)
-        has_notes = bool(performance_rows)
+    for segment, performed_at in segment_history:
+        stats = AggregateStats(**segment.aggregate_stats) if segment.aggregate_stats else None
         performance_history.append(
             ReferencePerformanceHistoryItem(
-                practice_id=practice_id,
+                practice_id=segment.practice_id,
+                segment_id=segment.id,
                 performed_at=performed_at,
-                accuracy_percent=aggregate.accuracy_percent if has_notes else None,
-                average_error_cost=aggregate.average_error_cost if has_notes else None,
-                notes_per_second=aggregate.notes_per_second if has_notes else None,
-                alignment_cost=aggregate.alignment_cost if has_notes else None,
-                avg_timing_error_ms=aggregate.avg_timing_error_ms if has_notes else None,
-                avg_togetherness=aggregate.avg_togetherness if has_notes else None,
+                note_count=int(stats.note_count) if stats else 0,
+                accuracy_percent=stats.accuracy_percent if stats else None,
+                average_error_cost=stats.average_error_cost if stats else None,
+                notes_per_second=stats.notes_per_second if stats else None,
+                alignment_cost=stats.alignment_cost if stats else None,
+                avg_timing_error_ms=stats.avg_timing_error_ms if stats else None,
+                avg_togetherness=stats.avg_togetherness if stats else None,
+                avg_dynamic_jerkiness=stats.avg_dynamic_jerkiness if stats else None,
             )
         )
 
@@ -208,47 +209,6 @@ async def upload_reference_batch(
         response.failed_count,
     )
     return response
-
-
-def _performance_rows_for_reference(db: Session, reference_id: str) -> list[PerformanceNote]:
-    return db.scalars(
-        select(PerformanceNote)
-        .join(Segment, Segment.id == PerformanceNote.segment_id)
-        .where(Segment.reference_id == reference_id)
-        .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
-    ).all()
-
-
-def _performance_rows_for_practice_reference(
-    db: Session,
-    practice_id: str,
-    reference_id: str,
-) -> list[PerformanceNote]:
-    return db.scalars(
-        select(PerformanceNote)
-        .join(Segment, Segment.id == PerformanceNote.segment_id)
-        .where(Segment.practice_id == practice_id, Segment.reference_id == reference_id)
-        .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
-    ).all()
-
-
-def _performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
-    return AlignedNote(
-        note_id=row.id,
-        pitch=row.pitch,
-        onset=row.onset,
-        duration=row.duration,
-        velocity=row.velocity,
-        ref_note_index=row.mapped_ref_note_index,
-        expected_start_time=row.expected_start_time,
-        cluster_id=row.cluster_id,
-        signed_timing_error=row.signed_timing_error,
-        pitch_mismatch_error=row.pitch_mismatch_error,
-        duration_error=row.duration_error,
-        dynamic_jerkiness=row.dynamic_jerkiness,
-        tempo_evenness=row.tempo_evenness,
-        error_cost=row.error_cost,
-    )
 
 
 def _reference_note_to_note_event(note: ReferenceNote) -> NoteEvent:

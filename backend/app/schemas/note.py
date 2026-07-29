@@ -24,7 +24,53 @@ class AlignedNote(NoteEvent):
     duration_error: float | None = None
     dynamic_jerkiness: float | None = None
     tempo_evenness: float | None = None
+    # Signed companion to tempo_evenness (which stays unsigned -- it feeds
+    # compute_error_cost's 0-1 assumption directly). Direction-only signal
+    # for coloring; see compute_tempo_ratio_delta.
+    tempo_ratio_delta: float | None = None
     error_cost: float | None = None
+
+
+class MetricStatBundle(BaseModel):
+    """Distribution summary for one error metric across a set of notes."""
+
+    mean: float = 0.0
+    median: float = 0.0
+    stdev: float = 0.0
+    min: float = 0.0
+    max: float = 0.0
+
+
+class AggregateStats(BaseModel):
+    """Rolled-up performance metrics, computed once at segment-write time and persisted."""
+
+    note_count: float = 0.0
+    accuracy_percent: float = 0.0
+    notes_per_second: float = 0.0
+    alignment_cost: float = 0.0
+    average_error_cost: float = 0.0
+    avg_timing_error_ms: float = 0.0
+    avg_togetherness: float = 0.0
+    avg_dynamic_jerkiness: float = 0.0
+    avg_tempo_evenness: float = 0.0
+
+    # Match-classification counts. Only populated when the caller supplies the
+    # full reference note list for this specific performance (see
+    # PerformanceAnalyzer.aggregate_performance_stats); pooled/historical
+    # aggregates across many practices leave these at 0.
+    matched_count: int = 0
+    wrong_pitch_count: int = 0
+    missed_count: int = 0
+    extra_count: int = 0
+    percent_right_notes: float = 0.0
+
+    timing_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    pitch_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    duration_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    jerkiness_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    tempo_evenness_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    velocity_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    cluster_offset_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
 
 
 class SegmentBoundary(BaseModel):
@@ -35,6 +81,11 @@ class SegmentBoundary(BaseModel):
     start_time: float = Field(ge=0)
     end_time: float = Field(gt=0)
     confidence_score: float = Field(ge=0, le=1)
+    # Computed once when the segment's performance notes are (re)persisted --
+    # see Segment.aggregate_stats and practices.py's
+    # _recompute_and_persist_performance_notes. None only for segments
+    # created before this field existed and never since re-saved.
+    aggregate_stats: AggregateStats | None = None
 
     @model_validator(mode="after")
     def validate_range(self) -> "SegmentBoundary":

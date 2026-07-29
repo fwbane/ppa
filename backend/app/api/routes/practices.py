@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
+import re
 import tempfile
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -15,7 +17,7 @@ from app.api.dependencies import get_db
 from app.core.errors import NotFoundError, ProcessingError
 from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.practice_repository import PracticeRepository
-from app.schemas.note import AlignedNote, NoteEvent, SegmentBoundary, SegmentNotesWindowResponse
+from app.schemas.note import AggregateStats, AlignedNote, NoteEvent, SegmentBoundary, SegmentNotesWindowResponse
 from app.schemas.practice import (
     AddSegmentRequest,
     AddSegmentResponse,
@@ -41,6 +43,10 @@ _performance_analyzer = PerformanceAnalyzer()
 @router.post("/upload", response_model=PracticeUploadAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
 async def upload_practice(
     file: UploadFile = File(...),
+    # The browser's File.lastModified for the selected file (ms since epoch),
+    # if the client sends it -- reflects the original file's OS modified time,
+    # which is usually the actual practice date, unlike server upload time.
+    client_modified_at: float | None = Form(default=None),
     db: Session = Depends(get_db),
 ) -> PracticeUploadAcceptedResponse:
     content = await file.read()
@@ -58,6 +64,7 @@ async def upload_practice(
         filename=stored_upload.original_filename,
         duration_ms=metadata.total_duration_ms,
         audio_url=stored_upload.absolute_path,
+        performed_at=_infer_performed_at(stored_upload.original_filename, client_modified_at),
     )
     db.add(practice)
     db.flush()
@@ -76,6 +83,7 @@ async def upload_practice(
     boundaries = _segmentation_service.detect_segments(notes, aligner_library)
     reference_by_id = {reference.id: reference for reference in references}
     seen_boundaries: set[tuple[str, float, float]] = set()
+    touched_reference_ids: set[str] = set()
     for boundary in boundaries:
         boundary_key = (
             boundary.reference_id,
@@ -85,6 +93,7 @@ async def upload_practice(
         if boundary_key in seen_boundaries:
             continue
         seen_boundaries.add(boundary_key)
+        touched_reference_ids.add(boundary.reference_id)
         _persist_segment_with_metrics(
             db=db,
             practice=practice,
@@ -103,6 +112,9 @@ async def upload_practice(
             ),
         )
 
+    _recompute_practice_aggregate_stats(db=db, practice=practice)
+    for reference_id in touched_reference_ids:
+        _recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
     db.commit()
     logger.info(
         "practice_upload_completed practice_id=%s segments=%s notes=%s",
@@ -124,37 +136,29 @@ def list_practices(
 
     items: list[PracticeSummary] = []
     for practice in practices:
-        note_count = int(
-            db.scalar(
-                select(func.count())
-                .select_from(PerformanceNote)
-                .join(Segment, Segment.id == PerformanceNote.segment_id)
-                .where(Segment.practice_id == practice.id)
-            )
-            or 0
-        )
         detected_references_count = int(
             db.scalar(
                 select(func.count(func.distinct(Segment.reference_id))).where(Segment.practice_id == practice.id)
             )
             or 0
         )
-        perf_notes = _performance_notes_for_practice(db, practice.id)
-        aggregate = _performance_analyzer.aggregate_performance_stats(perf_notes)
-        has_notes = bool(perf_notes)
+        # aggregate_stats is computed once whenever this practice's segments
+        # change (see _recompute_practice_aggregate_stats) -- not recomputed
+        # from raw notes on every list request.
+        aggregate = AggregateStats(**practice.aggregate_stats) if practice.aggregate_stats else None
         items.append(
             PracticeSummary(
                 practice_id=practice.id,
                 performed_at=practice.performed_at,
                 filename=practice.filename,
                 duration_ms=practice.duration_ms,
-                note_count=note_count,
+                note_count=int(aggregate.note_count) if aggregate else 0,
                 detected_references_count=detected_references_count,
-                accuracy_percent=aggregate.accuracy_percent if has_notes else None,
-                notes_per_second=aggregate.notes_per_second if has_notes else None,
-                alignment_cost=aggregate.alignment_cost if has_notes else None,
-                avg_timing_error_ms=aggregate.avg_timing_error_ms if has_notes else None,
-                avg_togetherness=aggregate.avg_togetherness if has_notes else None,
+                accuracy_percent=aggregate.accuracy_percent if aggregate else None,
+                notes_per_second=aggregate.notes_per_second if aggregate else None,
+                alignment_cost=aggregate.alignment_cost if aggregate else None,
+                avg_timing_error_ms=aggregate.avg_timing_error_ms if aggregate else None,
+                avg_togetherness=aggregate.avg_togetherness if aggregate else None,
             )
         )
 
@@ -228,6 +232,8 @@ def add_manual_segment(
         reference_title=reference.title,
         reference_timing_metadata=reference.timing_metadata,
     )
+    _recompute_practice_aggregate_stats(db=db, practice=practice)
+    _recompute_reference_aggregate_stats(db=db, reference_id=payload.reference_id)
     db.commit()
     logger.info("manual_segment_add_completed practice_id=%s reference_id=%s", practice_id, payload.reference_id)
 
@@ -280,6 +286,7 @@ def update_segment(
         payload.end_time,
     )
 
+    old_reference_id = segment.reference_id
     segment.reference_id = payload.reference_id
     segment.start_time = payload.start_time
     segment.end_time = payload.end_time
@@ -303,6 +310,10 @@ def update_segment(
         reference_title=reference.title,
         reference_timing_metadata=reference.timing_metadata,
     )
+    _recompute_practice_aggregate_stats(db=db, practice=practice)
+    _recompute_reference_aggregate_stats(db=db, reference_id=payload.reference_id)
+    if old_reference_id != payload.reference_id:
+        _recompute_reference_aggregate_stats(db=db, reference_id=old_reference_id)
     db.commit()
     logger.info("segment_update_completed practice_id=%s segment_id=%s", practice_id, segment_id)
 
@@ -332,7 +343,10 @@ def delete_segment(
             message=f"Segment '{segment_id}' not found for practice.",
         )
 
+    reference_id = segment.reference_id
     db.delete(segment)
+    _recompute_practice_aggregate_stats(db=db, practice=practice)
+    _recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
     db.commit()
     logger.info("segment_delete_completed practice_id=%s segment_id=%s", practice_id, segment_id)
 
@@ -428,6 +442,9 @@ def get_segment_performance_detail(
         reference_id=segment.reference_id,
         reference=reference,
         performance_notes=[_performance_row_to_aligned(row) for row in performance_rows],
+        # Already computed once and persisted when the segment's notes were
+        # last (re)aligned -- reuse it instead of rolling the stats up again.
+        precomputed_stats=AggregateStats(**segment.aggregate_stats) if segment.aggregate_stats else None,
     )
 
 
@@ -438,6 +455,7 @@ def _build_performance_detail_response(
     reference: ReferencePiece,
     performance_notes: list[AlignedNote],
     include_match_counts: bool = True,
+    precomputed_stats: AggregateStats | None = None,
 ) -> PerformanceDetailResponse:
     """Shared response builder for both the reference-pooled and segment-scoped views.
 
@@ -472,6 +490,10 @@ def _build_performance_detail_response(
             6,
         )
         note.tempo_evenness = round(sum(item.tempo_evenness or 0.0 for item in aligned_group) / len(aligned_group), 6)
+        note.tempo_ratio_delta = round(
+            sum(item.tempo_ratio_delta or 0.0 for item in aligned_group) / len(aligned_group),
+            6,
+        )
         note.cluster_id = aligned_group[0].cluster_id
         note.expected_start_time = round(
             sum(item.expected_start_time or note.onset for item in aligned_group) / len(aligned_group),
@@ -483,7 +505,9 @@ def _build_performance_detail_response(
         reference_id=reference_id,
         performance_notes=performance_notes,
         reference_notes=reference_notes,
-        aggregate_stats=_performance_analyzer.aggregate_performance_stats(
+        aggregate_stats=precomputed_stats
+        if precomputed_stats is not None
+        else _performance_analyzer.aggregate_performance_stats(
             performance_notes,
             reference_notes=_to_reference_events(reference.notes) if include_match_counts else None,
         ),
@@ -579,6 +603,13 @@ def _recompute_and_persist_performance_notes(
         reference_title=reference_title,
         reference_timing_metadata=reference_timing_metadata,
     )
+    # Roll up the aggregate stats once, here, and persist them on the segment
+    # -- callers (the practice detail response, the session table, etc.)
+    # read this back as-is rather than recomputing per request.
+    segment.aggregate_stats = _performance_analyzer.aggregate_performance_stats(
+        aligned_notes,
+        reference_notes=reference_notes,
+    ).model_dump()
     for note in aligned_notes:
         db.add(
             PerformanceNote(
@@ -595,9 +626,80 @@ def _recompute_and_persist_performance_notes(
                 duration_error=note.duration_error,
                 dynamic_jerkiness=note.dynamic_jerkiness,
                 tempo_evenness=note.tempo_evenness,
+                tempo_ratio_delta=note.tempo_ratio_delta,
                 error_cost=note.error_cost,
             )
         )
+
+
+def _recompute_practice_aggregate_stats(*, db: Session, practice: PracticeSession) -> None:
+    """Roll up AggregateStats across every segment's performance notes for
+    ``practice`` and persist it on the practice row.
+
+    Called once from each of the segment-mutating endpoints above
+    (upload, add, update, delete) -- list_practices reads this back as-is
+    rather than re-aggregating raw notes on every request.
+    """
+    db.flush()
+    perf_notes = _performance_notes_for_practice(db, practice.id)
+    practice.aggregate_stats = (
+        _performance_analyzer.aggregate_performance_stats(perf_notes).model_dump() if perf_notes else None
+    )
+
+
+def _recompute_reference_aggregate_stats(*, db: Session, reference_id: str) -> None:
+    """Roll up AggregateStats across every segment that plays this reference,
+    across every practice, and persist it on the reference row.
+
+    Called from the same segment-mutating endpoints as
+    _recompute_practice_aggregate_stats above -- list_references reads this
+    back as-is rather than re-aggregating raw notes on every request.
+    """
+    db.flush()
+    reference = db.get(ReferencePiece, reference_id)
+    if reference is None:
+        return
+    perf_notes = _performance_notes_for_reference(db, reference_id)
+    reference.aggregate_stats = (
+        _performance_analyzer.aggregate_performance_stats(perf_notes).model_dump() if perf_notes else None
+    )
+
+
+_FILENAME_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:[_\-]|\.|$)")
+
+
+def _parse_date_from_filename(filename: str) -> datetime | None:
+    """Extract a leading YYYYMMDD date from a filename, e.g. ``20250202_practice.mid``."""
+    match = _FILENAME_DATE_RE.match(filename)
+    if not match:
+        return None
+    year, month, day = (int(part) for part in match.groups())
+    try:
+        return datetime(year, month, day, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _infer_performed_at(filename: str, client_modified_at: float | None) -> datetime:
+    """Best-effort practice date: browser file mtime, then filename, then upload time.
+
+    Upload time (the default if neither source is available/valid) is
+    almost never the actual practice date -- it's just when the file
+    happened to be uploaded to this app.
+    """
+    if client_modified_at:
+        try:
+            from_mtime = datetime.fromtimestamp(client_modified_at / 1000.0, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            from_mtime = None
+        if from_mtime is not None and 1990 <= from_mtime.year <= datetime.now(timezone.utc).year + 1:
+            return from_mtime
+
+    from_filename = _parse_date_from_filename(filename)
+    if from_filename is not None:
+        return from_filename
+
+    return datetime.now(timezone.utc)
 
 
 def _read_practice_notes(practice: PracticeSession) -> list[NoteEvent]:
@@ -619,6 +721,7 @@ def _segment_to_schema(segment: Segment) -> SegmentBoundary:
         start_time=segment.start_time,
         end_time=segment.end_time,
         confidence_score=segment.confidence_score or 0.0,
+        aggregate_stats=AggregateStats(**segment.aggregate_stats) if segment.aggregate_stats else None,
     )
 
 
@@ -659,6 +762,7 @@ def _performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
         duration_error=row.duration_error,
         dynamic_jerkiness=row.dynamic_jerkiness,
         tempo_evenness=row.tempo_evenness,
+        tempo_ratio_delta=row.tempo_ratio_delta,
         error_cost=row.error_cost,
     )
 
@@ -680,6 +784,16 @@ def _performance_notes_for_practice(db: Session, practice_id: str) -> list[Align
         select(PerformanceNote)
         .join(Segment, Segment.id == PerformanceNote.segment_id)
         .where(Segment.practice_id == practice_id)
+        .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
+    ).all()
+    return [_performance_row_to_aligned(row) for row in rows]
+
+
+def _performance_notes_for_reference(db: Session, reference_id: str) -> list[AlignedNote]:
+    rows = db.scalars(
+        select(PerformanceNote)
+        .join(Segment, Segment.id == PerformanceNote.segment_id)
+        .where(Segment.reference_id == reference_id)
         .order_by(PerformanceNote.onset.asc(), PerformanceNote.pitch.asc(), PerformanceNote.id.asc())
     ).all()
     return [_performance_row_to_aligned(row) for row in rows]

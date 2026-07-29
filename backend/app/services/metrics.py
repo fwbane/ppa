@@ -91,6 +91,24 @@ def compute_tempo_ratios_for_pairs(
     return ratios
 
 
+def compute_tempo_ratio_delta(ratios: list[float]) -> list[float]:
+    """Signed change in local tempo ratio vs. the previous aligned note.
+
+    Positive = playing faster than the previous note's local pace
+    (accelerating), negative = slower (decelerating). Same input as
+    compute_tempo_evenness, but keeps the sign instead of collapsing it to
+    an unsigned smoothness score -- used only for direction-aware coloring
+    (see PerformanceAnalyzer/colorModes.js), not the evenness score itself.
+    """
+    if not ratios:
+        return []
+
+    deltas = [0.0]
+    for idx in range(1, len(ratios)):
+        deltas.append(ratios[idx] - ratios[idx - 1])
+    return deltas
+
+
 def compute_expected_start_times(
     ordered_alignment_pairs: list[tuple[int, int]],
     practice_notes: list[NoteEvent],

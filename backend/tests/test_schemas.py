@@ -149,9 +149,12 @@ def test_reference_detail_serialization_fixture():
         performance_history=[
             {
                 "practice_id": "p-123",
+                "segment_id": "s-1",
                 "performed_at": "2026-05-25T12:00:00Z",
+                "note_count": 42,
                 "accuracy_percent": 98.3,
                 "average_error_cost": 0.11,
+                "avg_dynamic_jerkiness": 0.08,
             }
         ],
     )
@@ -163,6 +166,9 @@ def test_reference_detail_serialization_fixture():
     assert payload["historical_note_averages"][0]["avg_jerkiness"] == 0.09
     assert payload["historical_note_averages"][0]["avg_tempo_evenness"] == 0.91
     assert payload["historical_note_averages"][0]["avg_accuracy"] == 0.98
+    assert payload["performance_history"][0]["segment_id"] == "s-1"
+    assert payload["performance_history"][0]["note_count"] == 42
+    assert payload["performance_history"][0]["avg_dynamic_jerkiness"] == 0.08
 
 
 def test_reference_summary_and_list_serialization_fixture():

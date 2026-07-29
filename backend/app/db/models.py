@@ -37,6 +37,11 @@ class ReferencePiece(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    # Rolled-up AggregateStats pooled across every segment that plays this
+    # reference, across every practice. Computed once whenever a segment
+    # referencing this piece changes (see practices.py's
+    # _recompute_reference_aggregate_stats) and read as-is thereafter.
+    aggregate_stats: Mapped[dict | None] = mapped_column(JSON)
 
     notes: Mapped[list["ReferenceNote"]] = relationship(
         back_populates="reference",
@@ -57,6 +62,10 @@ class PracticeSession(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
     audio_url: Mapped[str | None] = mapped_column(String(1024))
+    # Rolled-up AggregateStats pooled across every segment's performance
+    # notes, computed once whenever segments change (see practices.py's
+    # _recompute_practice_aggregate_stats) and read as-is thereafter.
+    aggregate_stats: Mapped[dict | None] = mapped_column(JSON)
 
     segments: Mapped[list["Segment"]] = relationship(
         back_populates="practice",
@@ -81,6 +90,10 @@ class Segment(Base):
     start_time: Mapped[float] = mapped_column(Float, nullable=False)
     end_time: Mapped[float] = mapped_column(Float, nullable=False)
     confidence_score: Mapped[float | None] = mapped_column(Float)
+    # Rolled-up AggregateStats (see app.schemas.note), computed once when
+    # this segment's PerformanceNote rows are (re)persisted and read as-is
+    # thereafter -- callers should never recompute this on retrieval.
+    aggregate_stats: Mapped[dict | None] = mapped_column(JSON)
 
     practice: Mapped[PracticeSession] = relationship(back_populates="segments")
     reference: Mapped[ReferencePiece] = relationship(back_populates="segments")
@@ -137,6 +150,7 @@ class PerformanceNote(Base):
     duration_error: Mapped[float | None] = mapped_column(Float)
     dynamic_jerkiness: Mapped[float | None] = mapped_column(Float)
     tempo_evenness: Mapped[float | None] = mapped_column(Float)
+    tempo_ratio_delta: Mapped[float | None] = mapped_column(Float)
     error_cost: Mapped[float | None] = mapped_column(Float)
 
     segment: Mapped[Segment] = relationship(back_populates="performance_notes")

@@ -99,6 +99,11 @@ export function listPractices({ limit = 25, offset = 0 } = {}) {
 export function uploadPractice(file) {
   const formData = new FormData()
   formData.append('file', file)
+  // file.lastModified (browser-reported OS mtime) lets the backend infer the
+  // actual practice date instead of defaulting to server upload time.
+  if (file.lastModified) {
+    formData.append('client_modified_at', String(file.lastModified))
+  }
   return request('/practices/upload', { method: 'POST', body: formData })
 }
 

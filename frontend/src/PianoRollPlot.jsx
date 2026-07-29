@@ -391,14 +391,21 @@ const PianoRollPlot = React.memo(({
     ]
 
     const modeItems = {
-      // Pitch/dynamics/evenness carry only a magnitude from the new backend
-      // (no "too high vs too low" direction -- see colorModes.js), so their
-      // legends describe severity, not direction.
+      // Dynamics still carries only a magnitude from the new backend (no
+      // "direction" concept -- dev's own legend never had one for this mode
+      // either, see PianoRollPlot.jsx on dev), so its legend describes
+      // severity, not direction. Pitch and evenness are signed, and (unlike
+      // timing/duration/cluster below) keep all 3 severity tiers per
+      // direction rather than collapsing to just the two extremes -- "how
+      // fast" matters as much as "which way" for both.
       pitch: [
+        { name: '4+ semitones too low', color: COLOR_MAP['---'] },
+        { name: '2-3 semitones too low', color: COLOR_MAP['--'] },
+        { name: '1 semitone too low', color: COLOR_MAP['-'] },
         { name: 'Correct Note', color: COLOR_MAP['0'] },
-        { name: 'Off by 1 semitone', color: COLOR_MAP['+'] },
-        { name: 'Off by 2-3 semitones', color: COLOR_MAP['++'] },
-        { name: 'Off by 4+ semitones', color: COLOR_MAP['+++'] },
+        { name: '1 semitone too high', color: COLOR_MAP['+'] },
+        { name: '2-3 semitones too high', color: COLOR_MAP['++'] },
+        { name: '4+ semitones too high', color: COLOR_MAP['+++'] },
       ],
       timing: [
         { name: 'Early', color: COLOR_MAP['---'] },
@@ -411,9 +418,13 @@ const PianoRollPlot = React.memo(({
         { name: 'Jerky', color: COLOR_MAP['+++'] },
       ],
       evenness: [
+        { name: 'Slowing rapidly', color: COLOR_MAP['---'] },
+        { name: 'Slowing moderately', color: COLOR_MAP['--'] },
+        { name: 'Slowing slightly', color: COLOR_MAP['-'] },
         { name: 'Steady Tempo', color: COLOR_MAP['0'] },
-        { name: 'Somewhat Uneven', color: COLOR_MAP['++'] },
-        { name: 'Uneven Tempo', color: COLOR_MAP['+++'] },
+        { name: 'Accelerating slightly', color: COLOR_MAP['+'] },
+        { name: 'Accelerating moderately', color: COLOR_MAP['++'] },
+        { name: 'Accelerating rapidly', color: COLOR_MAP['+++'] },
       ],
       velocity: [
         { name: 'pp', color: COLOR_MAP['---'] },

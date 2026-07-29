@@ -63,6 +63,9 @@ class HistoricalNoteAverage(BaseModel):
     avg_jerkiness: float | None = None
     avg_tempo_evenness: float | None = None
     avg_accuracy: float | None = None
+    avg_pitch_mismatch: float | None = None
+    avg_velocity: float | None = None
+    avg_duration_error: float | None = None
 
 
 class TrendTimelinePoint(BaseModel):
@@ -73,16 +76,19 @@ class TrendTimelinePoint(BaseModel):
 
 
 class ReferencePerformanceHistoryItem(BaseModel):
-    """A historical performance entry tied to this reference."""
+    """A historical performance entry for one take (segment) of this reference."""
 
     practice_id: str
+    segment_id: str
     performed_at: datetime
+    note_count: int = 0
     accuracy_percent: float | None = None
     average_error_cost: float | None = None
     notes_per_second: float | None = None
     alignment_cost: float | None = None
     avg_timing_error_ms: float | None = None
     avg_togetherness: float | None = None
+    avg_dynamic_jerkiness: float | None = None
 
 
 class ReferenceDetailResponse(BaseModel):

@@ -399,6 +399,7 @@ const PerformanceDetailPage = () => {
       case 'velocity':
         return (
           <Box>
+            <StatsTable stats={stats.velocity_stats} label="Note Velocity" />
             <Histogram values={velocityValues} color="#ff9800" label="MIDI Velocity" bucketSize={5} />
           </Box>
         )
@@ -412,6 +413,7 @@ const PerformanceDetailPage = () => {
       case 'cluster':
         return (
           <Box>
+            <StatsTable stats={stats.cluster_offset_stats} unit="ms" label="Cluster Onset Offset" />
             <Histogram values={clusterOffsets} color="#3f51b5" label="Cluster Onset Offset" unit="ms" bucketSize={5} />
           </Box>
         )

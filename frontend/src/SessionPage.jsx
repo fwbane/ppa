@@ -165,6 +165,7 @@ const SessionPage = () => {
       const ref = referenceById.get(seg.reference_id)
       const edit = segmentEdits[seg.segment_id]
       const resolvedTitle = ref?.title?.trim() || `Reference ${seg.reference_id}`
+      const stats = seg.aggregate_stats
       return {
         id: seg.segment_id,
         segment_id: seg.segment_id,
@@ -173,6 +174,12 @@ const SessionPage = () => {
         startTime: edit?.startTime ?? seg.start_time / MS_PER_SECOND,
         endTime: edit?.endTime ?? seg.end_time / MS_PER_SECOND,
         confidence: seg.confidence_score,
+        numNotes: stats?.note_count ?? null,
+        accuracy: stats?.accuracy_percent ?? null,
+        notesPerSecond: stats?.notes_per_second ?? null,
+        alignmentCost: stats?.alignment_cost ?? null,
+        timingError: stats?.avg_timing_error_ms ?? null,
+        togetherness: stats?.avg_togetherness ?? null,
         dirty: Boolean(edit),
       }
     })
@@ -320,6 +327,73 @@ const SessionPage = () => {
           const value = params?.value !== undefined ? params.value : params
           if (value == null) return ''
           return value.toFixed(2)
+        },
+      },
+      {
+        field: 'numNotes',
+        headerName: 'Notes',
+        flex: 0.7,
+        sortable: true,
+        type: 'number',
+      },
+      {
+        field: 'accuracy',
+        headerName: 'Accuracy (%)',
+        flex: 1,
+        sortable: true,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return `${value.toFixed(1)}%`
+        },
+      },
+      {
+        field: 'notesPerSecond',
+        headerName: 'Notes/s',
+        flex: 0.8,
+        sortable: true,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return value.toFixed(2)
+        },
+      },
+      {
+        field: 'alignmentCost',
+        headerName: 'Alignment Cost',
+        flex: 1,
+        sortable: true,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return value.toFixed(4)
+        },
+      },
+      {
+        field: 'timingError',
+        headerName: 'Timing Err (ms)',
+        flex: 1.2,
+        sortable: true,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return Number(value).toFixed(1)
+        },
+      },
+      {
+        field: 'togetherness',
+        headerName: 'Togetherness',
+        flex: 1,
+        sortable: true,
+        type: 'number',
+        valueFormatter: (params) => {
+          const value = params?.value !== undefined ? params.value : params
+          if (value == null) return 'N/A'
+          return value.toFixed(3)
         },
       },
       {
