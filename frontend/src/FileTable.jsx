@@ -1,21 +1,25 @@
 import * as React from 'react'
 import { DataGrid } from '@mui/x-data-grid'
 
+const DEFAULT_SECOND_COLUMN = { field: 'date', headerName: 'Date', flex: 1, sortable: true }
+
 /**
  * Reusable table for displaying files.
  *
  * Props:
- * - data: Array<{ id: string | number, title: string, date: string, status: string }>
+ * - data: Array<{ id: string | number, title: string, ... }>
  * - onRowClick: (row) => void
+ * - secondColumn: MUI DataGrid column def rendered after Title (default: a 'date' column)
+ * - extraColumns: additional MUI DataGrid column defs appended after that
  */
-const FileTable = ({ data, onRowClick }) => {
+const FileTable = ({ data, onRowClick, secondColumn = DEFAULT_SECOND_COLUMN, extraColumns = [] }) => {
   const columns = React.useMemo(
     () => [
       { field: 'title', headerName: 'Title', flex: 2, sortable: true },
-      { field: 'date', headerName: 'Date', flex: 1, sortable: true },
-      { field: 'status', headerName: 'Status', flex: 1, sortable: true },
+      secondColumn,
+      ...extraColumns,
     ],
-    [],
+    [secondColumn, extraColumns],
   )
 
   return (

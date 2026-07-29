@@ -54,6 +54,18 @@ def list_references(
             )
             or 0
         )
+        # Most recent take's own accuracy, distinct from `aggregate` above
+        # (which pools every historical take into one running average).
+        latest_segment_stats = db.scalar(
+            select(Segment.aggregate_stats)
+            .join(PracticeSession, PracticeSession.id == Segment.practice_id)
+            .where(Segment.reference_id == reference.id)
+            .order_by(PracticeSession.performed_at.desc(), Segment.start_time.desc())
+            .limit(1)
+        )
+        latest_accuracy_percent = (
+            AggregateStats(**latest_segment_stats).accuracy_percent if latest_segment_stats else None
+        )
         items.append(
             ReferenceSummary(
                 reference_id=reference.id,
@@ -61,6 +73,7 @@ def list_references(
                 composer=reference.composer,
                 times_performed=times_performed,
                 accuracy_percent=aggregate.accuracy_percent if aggregate else None,
+                latest_accuracy_percent=latest_accuracy_percent,
                 notes_per_second=aggregate.notes_per_second if aggregate else None,
                 alignment_cost=aggregate.alignment_cost if aggregate else None,
                 avg_timing_error_ms=aggregate.avg_timing_error_ms if aggregate else None,

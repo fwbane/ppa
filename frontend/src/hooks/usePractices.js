@@ -4,20 +4,25 @@ import { listPractices } from '../api/client'
 /**
  * Transforms backend practice data to match FileTable format.
  * @param {Array} items - PracticeSummary rows from GET /api/practices
- * @returns {Array} Transformed practices with id, title, date, status
+ * @returns {Array} Transformed practices with id, title, date, referencesDetected,
+ *   plus raw performedAt/accuracyPercent for the home page progress dashboard.
  */
 const transformPractices = (items) => {
   return items.map((practice) => ({
     id: practice.practice_id,
     title: practice.filename || 'Untitled practice',
     date: practice.performed_at ? practice.performed_at.slice(0, 10) : 'N/A',
-    status: practice.accuracy_percent != null ? 'Analyzed' : 'Processing',
+    referencesDetected: practice.detected_references_count ?? 0,
+    performedAt: practice.performed_at ?? null,
+    accuracyPercent: practice.accuracy_percent ?? null,
   }))
 }
 
 const fetchPractices = async () => {
-  const { items } = await listPractices()
-  return transformPractices(items)
+  // 200 is the backend's max page size (see practices.py) -- large enough
+  // to cover practice history for now without wiring up real pagination.
+  const { items, total } = await listPractices({ limit: 200 })
+  return { items: transformPractices(items), total }
 }
 
 export const usePractices = () => {

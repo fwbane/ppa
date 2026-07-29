@@ -3,9 +3,31 @@ import { Box, Grid, Paper, Typography, CircularProgress, Alert } from '@mui/mate
 import { useNavigate } from 'react-router-dom'
 import FileUploader from './FileUploader.jsx'
 import FileTable from './FileTable.jsx'
+import HistoricalLineChart from './HistoricalLineChart.jsx'
 import { usePractices } from './hooks/usePractices'
 import { useReferences } from './hooks/useReferences'
 import { uploadPractice } from './api/client'
+
+const REFERENCE_SECOND_COLUMN = {
+  field: 'mostRecentAccuracy',
+  headerName: 'Most Recent Accuracy',
+  flex: 1,
+  sortable: true,
+  type: 'number',
+  valueFormatter: (params) => {
+    const value = params?.value !== undefined ? params.value : params
+    if (value == null) return 'N/A'
+    return `${value.toFixed(1)}%`
+  },
+}
+
+const REFERENCE_COLUMNS = [
+  { field: 'timesPlayed', headerName: 'Times Played', flex: 1, sortable: true, type: 'number' },
+]
+
+const PRACTICE_COLUMNS = [
+  { field: 'referencesDetected', headerName: 'References Detected', flex: 1, sortable: true, type: 'number' },
+]
 
 /**
  * HomePage layout:
@@ -46,18 +68,22 @@ const HomePage = () => {
   }
 
   const {
-    data: practices = [],
+    data: practicesData,
     isLoading: isPracticesLoading,
     isError: isPracticesError,
     error: practicesError,
   } = usePractices()
+  const practices = React.useMemo(() => practicesData?.items ?? [], [practicesData])
+  const practicesTotal = practicesData?.total ?? practices.length
 
   const {
-    data: references = [],
+    data: referencesData,
     isLoading: isReferencesLoading,
     isError: isReferencesError,
     error: referencesError,
   } = useReferences()
+  const references = React.useMemo(() => referencesData?.items ?? [], [referencesData])
+  const referencesTotal = referencesData?.total ?? references.length
 
   const handlePreviousPracticeClick = (row) => {
     if (row?.id !== undefined && row?.id !== null) {
@@ -66,6 +92,7 @@ const HomePage = () => {
   }
 
   const goToReferenceLibrary = () => navigate('/reference-library')
+  const goToPracticeLibrary = () => navigate('/practice-library')
 
   const handleReferenceClick = (row) => {
     if (row?.id) {
@@ -74,6 +101,14 @@ const HomePage = () => {
       navigate(`/reference/${referenceId}`)
     }
   }
+
+  const accuracyTrend = React.useMemo(() => {
+    return practices
+      .filter((practice) => practice.accuracyPercent != null && practice.performedAt)
+      .map((practice) => ({ date: practice.performedAt, alignment_score: practice.accuracyPercent }))
+      .sort((a, b) => new Date(a.date) - new Date(b.date))
+      .slice(-15)
+  }, [practices])
 
   return (
     <Box
@@ -104,21 +139,28 @@ const HomePage = () => {
                   justifyContent: 'center',
                 }}
               >
-                <Typography
-                  variant="h6"
-                  gutterBottom
-                  sx={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
-                  tabIndex={0}
-                  role="link"
-                  onClick={goToReferenceLibrary}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      goToReferenceLibrary()
-                    }
-                  }}
-                >
-                  Reference Library
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                  <Typography
+                    variant="h6"
+                    gutterBottom
+                    sx={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                    tabIndex={0}
+                    role="link"
+                    onClick={goToReferenceLibrary}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        goToReferenceLibrary()
+                      }
+                    }}
+                  >
+                    Reference Library
+                  </Typography>
+                  {!isReferencesLoading && !isReferencesError && (
+                    <Typography variant="body2" color="text.secondary">
+                      {referencesTotal} {referencesTotal === 1 ? 'reference' : 'references'}
+                    </Typography>
+                  )}
+                </Box>
                 {isReferencesLoading && (
                   <Typography variant="body2" color="text.secondary">
                     Loading references...
@@ -129,10 +171,17 @@ const HomePage = () => {
                     {referencesError?.message || 'Failed to load references.'}
                   </Typography>
                 )}
-                {!isReferencesLoading && !isReferencesError && (
+                {!isReferencesLoading && !isReferencesError && references.length === 0 && (
+                  <Typography variant="body2" color="text.secondary">
+                    No references yet — visit the Reference Library to upload one.
+                  </Typography>
+                )}
+                {!isReferencesLoading && !isReferencesError && references.length > 0 && (
                   <FileTable
                     data={references}
                     onRowClick={handleReferenceClick}
+                    secondColumn={REFERENCE_SECOND_COLUMN}
+                    extraColumns={REFERENCE_COLUMNS}
                   />
                 )}
               </Paper>
@@ -150,9 +199,28 @@ const HomePage = () => {
                   justifyContent: 'center',
                 }}
               >
-                <Typography variant="h6" gutterBottom>
-                  Previous Practices
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+                  <Typography
+                    variant="h6"
+                    gutterBottom
+                    sx={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                    tabIndex={0}
+                    role="link"
+                    onClick={goToPracticeLibrary}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        goToPracticeLibrary()
+                      }
+                    }}
+                  >
+                    Previous Practices
+                  </Typography>
+                  {!isPracticesLoading && !isPracticesError && (
+                    <Typography variant="body2" color="text.secondary">
+                      {practicesTotal} {practicesTotal === 1 ? 'practice' : 'practices'}
+                    </Typography>
+                  )}
+                </Box>
                 {isPracticesLoading && (
                   <Typography variant="body2" color="text.secondary">
                     Loading practices...
@@ -163,10 +231,16 @@ const HomePage = () => {
                     {practicesError?.message || 'Failed to load practices.'}
                   </Typography>
                 )}
-                {!isPracticesLoading && !isPracticesError && (
+                {!isPracticesLoading && !isPracticesError && practices.length === 0 && (
+                  <Typography variant="body2" color="text.secondary">
+                    No practices yet — upload a recording to analyze your first practice.
+                  </Typography>
+                )}
+                {!isPracticesLoading && !isPracticesError && practices.length > 0 && (
                   <FileTable
                     data={practices}
                     onRowClick={handlePreviousPracticeClick}
+                    extraColumns={PRACTICE_COLUMNS}
                   />
                 )}
               </Paper>
@@ -174,46 +248,84 @@ const HomePage = () => {
           </Grid>
         </Grid>
 
-        {/* Right column: 60% (using 7/12 ≈ 58.3%) for upload area */}
+        {/* Right column: 60% (using 7/12 ≈ 58.3%), split into upload area and progress dashboard */}
         <Grid item xs={12} md={7} sx={{ height: '100%' }}>
-          <Paper
-            elevation={3}
-            sx={{
-              height: '100%',
-              p: 3,
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'flex-start',
-              alignItems: 'center',
-              gap: 2,
-            }}
+          <Grid
+            container
+            direction="column"
+            spacing={2}
+            sx={{ height: '100%' }}
           >
-            <Typography variant="h5" gutterBottom>
-              Upload Area
-            </Typography>
-            <Typography variant="body1" color="text.secondary" align="center">
-              This section will host the upload widget for practice recordings,
-              along with any related controls or status indicators.
-            </Typography>
-            {uploadError && (
-              <Alert severity="error" sx={{ width: '100%', maxWidth: 600 }}>
-                {uploadError}
-              </Alert>
-            )}
-            {isUploading && (
-              <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-                <CircularProgress />
-                <Typography variant="body2" color="text.secondary">
-                  Uploading and analyzing file...
+            <Grid item sx={{ flex: 3 }}>
+              <Paper
+                elevation={3}
+                sx={{
+                  height: '100%',
+                  p: 3,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'flex-start',
+                  alignItems: 'center',
+                  gap: 2,
+                }}
+              >
+                <Typography variant="h5" gutterBottom>
+                  Upload Area
                 </Typography>
-              </Box>
-            )}
-            <FileUploader
-              onFileSelected={handleFileSelected}
-              onAnalyze={handleAnalyze}
-              disabled={isUploading}
-            />
-          </Paper>
+                {uploadError && (
+                  <Alert severity="error" sx={{ width: '100%', maxWidth: 600 }}>
+                    {uploadError}
+                  </Alert>
+                )}
+                {isUploading && (
+                  <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+                    <CircularProgress />
+                    <Typography variant="body2" color="text.secondary">
+                      Uploading and analyzing file...
+                    </Typography>
+                  </Box>
+                )}
+                <FileUploader
+                  onFileSelected={handleFileSelected}
+                  onAnalyze={handleAnalyze}
+                  disabled={isUploading}
+                />
+              </Paper>
+            </Grid>
+
+            <Grid item sx={{ flex: 2 }}>
+              <Paper
+                elevation={3}
+                sx={{
+                  height: '100%',
+                  p: 2,
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                <Typography variant="h6" gutterBottom>
+                  Progress Overview
+                </Typography>
+                {accuracyTrend.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    Analyze a few practices to see your accuracy trend here.
+                  </Typography>
+                ) : (
+                  <HistoricalLineChart
+                    data={accuracyTrend}
+                    dataKey="alignment_score"
+                    color="#2e7d32"
+                    height={190}
+                    yAxisLabel="Accuracy %"
+                    lineName="Accuracy"
+                    valueFormatter={(value) => `${value.toFixed(1)}%`}
+                    yDomainMin={0}
+                    yDomainMax={100}
+                  />
+                )}
+              </Paper>
+            </Grid>
+          </Grid>
         </Grid>
       </Grid>
     </Box>

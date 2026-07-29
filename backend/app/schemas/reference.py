@@ -36,6 +36,7 @@ class ReferenceSummary(BaseModel):
     composer: str
     times_performed: int = Field(ge=0)
     accuracy_percent: float | None = None
+    latest_accuracy_percent: float | None = None
     notes_per_second: float | None = None
     alignment_cost: float | None = None
     avg_timing_error_ms: float | None = None
