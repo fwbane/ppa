@@ -11,6 +11,7 @@ import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
 import HomePage from './HomePage.jsx'
 import ReferenceDetailsView from './ReferenceDetailsView.jsx'
 import ReferenceLibraryPage from './ReferenceLibraryPage.jsx'
+import PracticeLibraryPage from './PracticeLibraryPage.jsx'
 import SessionPage from './SessionPage.jsx'
 import PerformanceDetailPage from './PerformanceDetailPage.jsx'
 
@@ -20,6 +21,7 @@ function App() {
 
   const navItems = [
     { label: 'Upload/Home', key: 'home', path: '/' },
+    { label: 'Practice Library', key: 'practice-library', path: '/practice-library' },
     { label: 'Reference Library', key: 'reference-library', path: '/reference-library' },
   ]
 
@@ -95,6 +97,10 @@ function App() {
           <Route
             path="/reference-library"
             element={<ReferenceLibraryPage />}
+          />
+          <Route
+            path="/practice-library"
+            element={<PracticeLibraryPage />}
           />
         </Routes>
       </Box>

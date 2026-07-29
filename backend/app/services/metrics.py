@@ -237,11 +237,11 @@ def compute_togetherness_score(
     cluster_window_ms: float = 50.0,
 ) -> float:
     """Compute togetherness from cluster-level onset compactness."""
-    grouped: dict[int, list[AlignedNote]] = {}
+    grouped: dict[tuple[str | None, int], list[AlignedNote]] = {}
     for note in aligned_notes:
         if note.cluster_id is None:
             continue
-        grouped.setdefault(note.cluster_id, []).append(note)
+        grouped.setdefault((note.segment_id, note.cluster_id), []).append(note)
 
     per_note_scores: list[float] = []
     for cluster_notes in grouped.values():

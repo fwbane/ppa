@@ -52,7 +52,7 @@ data/       Sample reference/ and performance/ MIDI files for local testing
 The backend ingests MIDI files, aligns a practice recording against the reference library, and serves per-note analytics over a REST API. The alignment pipeline (`backend/app/alignment/`) is:
 
 1. **Chord-set grouping** (`chord_grouping.py`) — group near-simultaneous notes into chord events, with different grouping strategies for the clean/quantized reference data vs. a human performance (which can roll a chord arbitrarily, or play a fast run that must *not* be mistaken for a chord).
-2. **Affine-gap local alignment** (`chord_alignment.py`) — a Smith–Waterman/Gotoh-style local sequence alignment over chord events (Jaccard pitch-set distance), used both to find where a reference occurs within a practice session and to build a chord-to-chord time map within a matched segment. Local alignment gives free start/end endpoints (so a student starting mid-piece or trailing off doesn't derail the whole match) and affine gaps mean a dropped measure costs one gap, not a cascade of misalignment.
+2. **Affine-gap chord alignment** (`chord_alignment.py`, Gotoh-style, Jaccard pitch-set distance) — two variants over the same DP, used at different stages. `coarse_align` uses Smith–Waterman-style **local** alignment (`local_align`) with free start/end on both sides, to find *where* (and whether) a reference occurs at all within a practice session, including restarting past a bad patch to find repeated/distinct occurrences. Once a segment is known to match a given reference, `fine_align` re-scores it with **glocal** alignment (`glocal_align`): the reference is spanned start-to-end while the performance side keeps free endpoints, so a bad patch in the middle (e.g. a trill) costs one bounded affine gap instead of giving local alignment's "restart from zero" an excuse to silently truncate the rest of a genuinely matching performance.
 3. **Windowed note assignment** (`note_assignment.py`) — resolves final note-to-note pairs via the Hungarian algorithm (`scipy.optimize.linear_sum_assignment`) over a small time window around each mapped chord, correctly handling rolled-vs-block chords, swapped note order, and one-wrong-note-in-a-chord without forcing an implausible pairing.
 
 This replaced an earlier raw-pitch DTW approach that struggled with chord asynchrony and boundary notes (see git history on this branch for the full before/after).
@@ -108,6 +108,7 @@ The API is available at `http://localhost:8000`, with interactive docs at `http:
 - `GET /api/practices` — list practice sessions
 - `POST /api/practices/upload` — upload a practice MIDI file; triggers automatic segmentation against the reference library
 - `GET /api/practices/{practice_id}` — practice detail (raw notes + detected segments)
+- `DELETE /api/practices/{practice_id}` — delete a practice and recompute aggregate stats for any references it touched
 - `POST /api/practices/{practice_id}/segments` — manually add a segment
 - `PUT /api/practices/{practice_id}/segments/{segment_id}` — update one segment's reference/time range and re-run alignment for it
 - `DELETE /api/practices/{practice_id}/segments/{segment_id}` — remove a segment
@@ -123,7 +124,7 @@ The API is available at `http://localhost:8000`, with interactive docs at `http:
 
 Settings are read from environment variables with a `BACKEND_` prefix (see `backend/app/core/config.py`), or from a `backend/.env` file:
 
-- `BACKEND_DATABASE_URL` — SQLAlchemy database URL (default: `sqlite:///./backend.db`)
+- `BACKEND_DATABASE_URL` — SQLAlchemy database URL (default: `backend/backend.db`, resolved to an absolute path so it's independent of your working directory)
 - `BACKEND_CORS_ORIGINS` — comma-separated allowed CORS origins (default: `http://localhost:5173,http://localhost:3000`)
 - `BACKEND_API_PREFIX` — API route prefix (default: `/api`)
 - `BACKEND_ENVIRONMENT` — `local` | `dev` | `staging` | `prod` (default: `local`)
@@ -148,6 +149,7 @@ npm run build   # output in frontend/dist/
 ### Frontend features
 
 - **Home Page**: upload a practice recording, browse the reference library and practice history
+- **Practice Library Page**: sortable table of every practice session (date, duration, note count, references detected, aggregate accuracy/timing/togetherness), jump into a session or delete it
 - **Session Page**: full-session piano roll, detected/added segments (one row per take, editable start/end times, delete), add a missed match manually
 - **Performance Detail Page**: dual reference/performance piano roll colored by analytical mode, per-metric stats and histograms, one page per take
 - **Reference Library Page**: inline metadata editing, single-file and multi-file upload
@@ -172,14 +174,19 @@ npm run test:ci   # one pre-existing suite fails in this environment -- see Limi
 
 There's also a real-data smoke script (`backend/scripts/alignment_real_data_smoke.py`) that uploads a folder of reference files plus a practice file against a running backend and sanity-checks the full pipeline end to end — useful after touching the alignment code.
 
+`backend/scripts/` also has a few one-off maintenance scripts, run as `python scripts/<name>.py` from `backend/`:
+
+- `ingest_practices_from_directory.py` — bulk-ingest every MIDI file in a directory (default: `data/performance`) as a practice session, reusing the same upload pipeline as the API; skips files already ingested
+- `backfill_practice_aggregate_stats.py`, `backfill_reference_aggregate_stats.py`, `backfill_segment_aggregate_stats.py` — recompute the precomputed `aggregate_stats` JSON columns for existing rows after the `AggregateStats` shape changes
+- `backfill_performed_at_from_filename.py`, `backfill_signed_pitch_mismatch.py`, `backfill_tempo_ratio_delta.py` — re-derive specific fields on existing rows after a one-time change in how that field is computed
+
 # 🚧 Limitations
 
 - **MIDI format only** — audio recordings are not supported.
 - **Alignment thresholds are untuned** — the chord grouping windows and affine-gap alignment thresholds (`backend/app/alignment/`) are reasonable starting points, not measured against a large corpus of real practice data. Expect to retune them.
-- **Trills throw off alignment (and can truncate a whole match)** — fast alternating-note passages get grouped into chords by timing alone, which can't tell a trill/tremolo apart from a genuine rolled chord. When that mismatches the reference badly enough, `fine_align`'s local alignment can give up and silently drop everything after that passage, even a legitimate rest-of-the-performance. Root-caused but not fixed; see [`trill_alignment_investigation.md`](trill_alignment_investigation.md) for the full writeup and candidate fixes.
+- **Trills can still tank coarse-align confidence** — fast alternating-note passages get grouped into chords by timing alone, which can't tell a trill/tremolo apart from a genuine rolled chord. `fine_align` no longer truncates a match because of this (it uses a "glocal" alignment — free series endpoints, but the reference is always fully spanned — so a bad patch costs a bounded gap instead of an excuse to give up on everything after it), but `coarse_align`'s "is this reference present at all" scoring still uses local alignment and can badly underscore a genuine match. Root-caused; see [`trill_alignment_investigation.md`](trill_alignment_investigation.md) for the original writeup and [`coarse_align_glocal_rescore_plan.md`](coarse_align_glocal_rescore_plan.md) for the validated-but-not-yet-implemented coarse-align fix.
 - **Practice analysis is slow** — uploading a practice can take several minutes, dominated by `coarse_align` scanning every reference in the library against the full practice (`backend/app/alignment/dtw_aligner.py`). See [`coarse_align_seed_prefilter_plan.md`](coarse_align_seed_prefilter_plan.md) for a proposed fix (not yet implemented).
 - **Audio playback is stubbed** — the player UI exists but isn't wired to a real audio source; MIDI files aren't natively audio, and this hasn't been prioritized yet.
-- **Reference history pools by practice, not by take** — `GET /api/references/{reference_id}` reports one history row per practice session; if that session contains multiple takes of the reference, they're pooled together in that row rather than broken out individually (the practice's own Session page *does* show every take separately).
 - **Single user** — no authentication or multi-user support.
 - **Frontend test coverage gap** — `PianoRollPlot`-dependent component tests can't run under the current `vitest`/`jsdom` setup without the `canvas` package and additional polyfills (`URL.createObjectURL`, etc.); this predates the rewrite and hasn't been fixed. Non-DOM logic (e.g. `colorModes.js`) has real unit test coverage.
 - **`dev-tools/` scripts predate this rewrite** — `dev-tools/format.sh` and `lint.sh` still target a top-level `src/` layout and `ruff`/`mypy` dependencies from before the backend moved to `backend/app/`; neither tool is currently part of `backend/pyproject.toml`. Use `uv run pytest` from `backend/` for now until those scripts (and dev dependencies) are updated.
@@ -188,11 +195,10 @@ There's also a real-data smoke script (`backend/scripts/alignment_real_data_smok
 
 - [ ] Retune alignment thresholds against a larger corpus of real practice recordings
 - [ ] Real audio playback (or in-browser MIDI synthesis) in the Performance/Session views
-- [ ] Per-take (not just per-practice) history rows on the Reference Details page
 - [ ] Sheet music visualization with error highlighting
 - [ ] Export functionality for analysis reports
 - [ ] User authentication and multi-user support
-- [ ] Fix trill/repeated-note misalignment in the chord-set aligner — see [`trill_alignment_investigation.md`](trill_alignment_investigation.md) for root cause and candidate approaches
+- [ ] Fix trill/repeated-note misalignment dragging down `coarse_align` confidence — see [`coarse_align_glocal_rescore_plan.md`](coarse_align_glocal_rescore_plan.md) for the validated fix (the `fine_align` half of this is already done)
 - [ ] Speed up practice upload/analysis with a raw-pitch seed prefilter — see [`coarse_align_seed_prefilter_plan.md`](coarse_align_seed_prefilter_plan.md); moving analysis to a background task instead of blocking the upload request is also worth considering independently
 - [ ] Restore `ruff`/`mypy` dev tooling and update `dev-tools/` scripts for the `backend/app/` layout
 

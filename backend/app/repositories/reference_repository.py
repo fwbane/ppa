@@ -44,14 +44,11 @@ class ReferenceRepository:
     def get_historical_note_averages(self, reference_id: str) -> list[dict[str, float | int]]:
         """Aggregate historical metric rollups grouped by mapped reference-note index.
 
-        TODO: this re-scans and re-aggregates PerformanceNote rows from
-        scratch on every call. It's a single indexed grouped query (not an
-        N+1), so it's left on-the-fly for now, but if a reference's practice
-        history grows large this is a good candidate to materialize into a
-        per-(reference_id, ref_note_index) aggregate table updated
-        incrementally on segment write/delete -- the same precompute pattern
-        already applied to Segment/PracticeSession/ReferencePiece.aggregate_stats
-        (see practices.py's _recompute_*_aggregate_stats).
+        Re-scans and re-aggregates PerformanceNote rows from scratch -- called
+        only from practices.py's _recompute_reference_note_averages on
+        segment write/delete, which persists the result on
+        ReferencePiece.note_averages. get_reference_detail reads that
+        persisted field directly rather than calling this on every request.
         """
         rows = self.db.execute(
             select(

@@ -42,6 +42,12 @@ class ReferencePiece(Base):
     # referencing this piece changes (see practices.py's
     # _recompute_reference_aggregate_stats) and read as-is thereafter.
     aggregate_stats: Mapped[dict | None] = mapped_column(JSON)
+    # Per-(reference_id, ref_note_index) historical error rollups -- one dict
+    # per matched reference note, shaped like HistoricalNoteAverage. Computed
+    # once whenever a segment referencing this piece changes (see
+    # practices.py's _recompute_reference_note_averages) and read as-is
+    # thereafter, same precompute-on-write pattern as aggregate_stats.
+    note_averages: Mapped[list | None] = mapped_column(JSON)
 
     notes: Mapped[list["ReferenceNote"]] = relationship(
         back_populates="reference",

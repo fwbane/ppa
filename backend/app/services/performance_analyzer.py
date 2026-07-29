@@ -142,8 +142,6 @@ class PerformanceAnalyzer:
                 )
             return AggregateStats()
 
-        durations = [(note.onset + note.duration) for note in aligned_notes]
-        timeline_ms = max(max(durations) - min(note.onset for note in aligned_notes), 1.0)
         note_count = float(len(aligned_notes))
         mean_error_cost = self._mean(note.error_cost for note in aligned_notes if note.error_cost is not None)
         accuracy = 100.0 * (1.0 - min(max(mean_error_cost, 0.0), 1.0))
@@ -153,7 +151,7 @@ class PerformanceAnalyzer:
         return AggregateStats(
             note_count=round(note_count, 3),
             accuracy_percent=round(accuracy, 3),
-            notes_per_second=round(note_count / (timeline_ms / 1000.0), 3),
+            notes_per_second=round(self._notes_per_second(aligned_notes), 3),
             alignment_cost=round(mean_error_cost, 6),
             average_error_cost=round(mean_error_cost, 6),
             avg_timing_error_ms=round(
@@ -204,13 +202,16 @@ class PerformanceAnalyzer:
 
         Only notes with a cluster_id are eligible (aligner only assigns one
         to matched notes -- see calculate_note_metrics above), and only
-        clusters with 2+ notes have a meaningful centroid.
+        clusters with 2+ notes have a meaningful centroid. cluster_id is only
+        unique within the segment it came from, so grouping keys on
+        (segment_id, cluster_id) to avoid merging unrelated chords from
+        different segments when notes are pooled across a practice/reference.
         """
-        grouped: dict[int, list[AlignedNote]] = {}
+        grouped: dict[tuple[str | None, int], list[AlignedNote]] = {}
         for note in aligned_notes:
             if note.cluster_id is None:
                 continue
-            grouped.setdefault(note.cluster_id, []).append(note)
+            grouped.setdefault((note.segment_id, note.cluster_id), []).append(note)
 
         offsets: list[float] = []
         for group in grouped.values():
@@ -269,4 +270,32 @@ class PerformanceAnalyzer:
         if not values_list:
             return 0.0
         return float(fmean(values_list))
+
+    @staticmethod
+    def _notes_per_second(aligned_notes: list[AlignedNote]) -> float:
+        """Sum each segment's own note count and onset span, then divide.
+
+        Note onsets are only meaningful relative to the recording they came
+        from -- a segment's onsets are positions within its practice's MIDI
+        file. Taking one min/max range over notes pooled from several
+        segments (e.g. a whole practice) or several practices (a reference's
+        pooled history) collapses distinct, non-overlapping timelines into a
+        single bogus span, understating the true elapsed playing time.
+        Grouping by segment_id first and summing each segment's own span
+        avoids that.
+        """
+        by_segment: dict[str | None, list[AlignedNote]] = {}
+        for note in aligned_notes:
+            by_segment.setdefault(note.segment_id, []).append(note)
+
+        total_notes = 0
+        total_timeline_ms = 0.0
+        for notes in by_segment.values():
+            total_notes += len(notes)
+            durations = [(note.onset + note.duration) for note in notes]
+            total_timeline_ms += max(max(durations) - min(note.onset for note in notes), 1.0)
+
+        if total_timeline_ms <= 0.0:
+            return 0.0
+        return total_notes / (total_timeline_ms / 1000.0)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -17,6 +18,7 @@ from app.api.dependencies import get_db
 from app.core.errors import NotFoundError, ProcessingError
 from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.practice_repository import PracticeRepository
+from app.repositories.reference_repository import ReferenceRepository
 from app.schemas.note import AggregateStats, AlignedNote, NoteEvent, SegmentBoundary, SegmentNotesWindowResponse
 from app.schemas.practice import (
     AddSegmentRequest,
@@ -34,6 +36,12 @@ from app.services.storage import StorageService
 
 router = APIRouter(prefix="/practices", tags=["practices"])
 logger = logging.getLogger(__name__)
+
+# Segments recognizing different references (e.g. a piece's right- and
+# left-hand arpeggio, which share most of their notes) whose time spans
+# overlap by at least this fraction of the shorter segment's duration are
+# treated as the same recognized event -- see _consolidate_overlapping_recognitions.
+_CROSS_REFERENCE_OVERLAP_RATIO = 0.8
 
 _storage_service = StorageService(str((Path(tempfile.gettempdir()) / "ppa2-practice-uploads").resolve()))
 _segmentation_service = SegmentationService()
@@ -112,14 +120,17 @@ async def upload_practice(
             ),
         )
 
+    dropped_segment_count = _consolidate_overlapping_recognitions(db=db, practice=practice)
+
     _recompute_practice_aggregate_stats(db=db, practice=practice)
     for reference_id in touched_reference_ids:
         _recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
+        _recompute_reference_note_averages(db=db, reference_id=reference_id)
     db.commit()
     logger.info(
         "practice_upload_completed practice_id=%s segments=%s notes=%s",
         practice.id,
-        len(boundaries),
+        len(boundaries) - dropped_segment_count,
         len(notes),
     )
     return PracticeUploadAcceptedResponse(practice_id=practice.id, status="processing")
@@ -189,6 +200,35 @@ def get_practice_detail(practice_id: str, db: Session = Depends(get_db)) -> Prac
     )
 
 
+@router.delete("/{practice_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_practice(practice_id: str, db: Session = Depends(get_db)) -> None:
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
+    affected_reference_ids = set(
+        db.scalars(select(Segment.reference_id).where(Segment.practice_id == practice_id).distinct()).all()
+    )
+    audio_path = practice.audio_url
+
+    db.delete(practice)
+    for reference_id in affected_reference_ids:
+        _recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
+        _recompute_reference_note_averages(db=db, reference_id=reference_id)
+    db.commit()
+
+    if audio_path:
+        try:
+            os.remove(audio_path)
+        except OSError:
+            pass
+
+    logger.info("practice_delete_completed practice_id=%s", practice_id)
+
+
 @router.post("/{practice_id}/segments", response_model=AddSegmentResponse)
 def add_manual_segment(
     practice_id: str,
@@ -234,6 +274,7 @@ def add_manual_segment(
     )
     _recompute_practice_aggregate_stats(db=db, practice=practice)
     _recompute_reference_aggregate_stats(db=db, reference_id=payload.reference_id)
+    _recompute_reference_note_averages(db=db, reference_id=payload.reference_id)
     db.commit()
     logger.info("manual_segment_add_completed practice_id=%s reference_id=%s", practice_id, payload.reference_id)
 
@@ -312,8 +353,10 @@ def update_segment(
     )
     _recompute_practice_aggregate_stats(db=db, practice=practice)
     _recompute_reference_aggregate_stats(db=db, reference_id=payload.reference_id)
+    _recompute_reference_note_averages(db=db, reference_id=payload.reference_id)
     if old_reference_id != payload.reference_id:
         _recompute_reference_aggregate_stats(db=db, reference_id=old_reference_id)
+        _recompute_reference_note_averages(db=db, reference_id=old_reference_id)
     db.commit()
     logger.info("segment_update_completed practice_id=%s segment_id=%s", practice_id, segment_id)
 
@@ -347,6 +390,7 @@ def delete_segment(
     db.delete(segment)
     _recompute_practice_aggregate_stats(db=db, practice=practice)
     _recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
+    _recompute_reference_note_averages(db=db, reference_id=reference_id)
     db.commit()
     logger.info("segment_delete_completed practice_id=%s segment_id=%s", practice_id, segment_id)
 
@@ -632,6 +676,56 @@ def _recompute_and_persist_performance_notes(
         )
 
 
+def _consolidate_overlapping_recognitions(*, db: Session, practice: PracticeSession) -> int:
+    """Drop lower-quality segments whose time span (mostly) overlaps a
+    higher-quality segment recognizing a different reference.
+
+    Some reference pieces share the large majority of their notes (e.g. a
+    piece's right- and left-hand arpeggio references), so a single played
+    passage can score as a match against more than one of them. Once every
+    candidate has been persisted with its confidence and alignment cost,
+    keep only the best-scoring segment per overlapping span: highest
+    confidence, breaking ties on lowest alignment cost.
+
+    Returns the number of segments dropped.
+    """
+    segments = db.scalars(select(Segment).where(Segment.practice_id == practice.id)).all()
+    if len(segments) < 2:
+        return 0
+
+    ordered = sorted(segments, key=_segment_consolidation_key)
+    kept: list[Segment] = []
+    dropped = 0
+    for candidate in ordered:
+        if any(_segments_mostly_overlap(candidate, other) for other in kept):
+            db.delete(candidate)
+            dropped += 1
+            continue
+        kept.append(candidate)
+
+    if dropped:
+        db.flush()
+    return dropped
+
+
+def _segment_consolidation_key(segment: Segment) -> tuple[float, float, float, float]:
+    confidence = segment.confidence_score if segment.confidence_score is not None else 0.0
+    alignment_cost = (segment.aggregate_stats or {}).get("alignment_cost")
+    if alignment_cost is None:
+        alignment_cost = float("inf")
+    return (-confidence, alignment_cost, segment.start_time, segment.end_time)
+
+
+def _segments_mostly_overlap(first: Segment, second: Segment) -> bool:
+    overlap = min(first.end_time, second.end_time) - max(first.start_time, second.start_time)
+    if overlap <= 0:
+        return False
+    shorter_duration = min(first.end_time - first.start_time, second.end_time - second.start_time)
+    if shorter_duration <= 0:
+        return False
+    return (overlap / shorter_duration) >= _CROSS_REFERENCE_OVERLAP_RATIO
+
+
 def _recompute_practice_aggregate_stats(*, db: Session, practice: PracticeSession) -> None:
     """Roll up AggregateStats across every segment's performance notes for
     ``practice`` and persist it on the practice row.
@@ -663,6 +757,21 @@ def _recompute_reference_aggregate_stats(*, db: Session, reference_id: str) -> N
     reference.aggregate_stats = (
         _performance_analyzer.aggregate_performance_stats(perf_notes).model_dump() if perf_notes else None
     )
+
+
+def _recompute_reference_note_averages(*, db: Session, reference_id: str) -> None:
+    """Roll up per-(reference_id, ref_note_index) historical error averages
+    and persist them on the reference row.
+
+    Called from the same segment-mutating endpoints as
+    _recompute_reference_aggregate_stats above -- get_reference_detail reads
+    this back as-is rather than re-aggregating raw notes on every request.
+    """
+    db.flush()
+    reference = db.get(ReferencePiece, reference_id)
+    if reference is None:
+        return
+    reference.note_averages = ReferenceRepository(db).get_historical_note_averages(reference_id)
 
 
 _FILENAME_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:[_\-]|\.|$)")
@@ -756,6 +865,7 @@ def _performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
         velocity=row.velocity,
         ref_note_index=row.mapped_ref_note_index,
         expected_start_time=row.expected_start_time,
+        segment_id=row.segment_id,
         cluster_id=row.cluster_id,
         signed_timing_error=row.signed_timing_error,
         pitch_mismatch_error=row.pitch_mismatch_error,

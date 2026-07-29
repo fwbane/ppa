@@ -62,7 +62,7 @@ const GlobalMinimap = ({ durationSec, spans, timeWindow, onTimeWindowChange }) =
       for (const span of spans) {
         const st = span.startTime ?? span.start_time ?? 0
         const et = span.endTime ?? span.end_time ?? st
-        const refId = span.ref_id
+        const refId = span.reference_id
         const x1 = timeToPx(st, w)
         const x2 = timeToPx(et, w)
         ctx.fillStyle = getSpanColor(refId)
@@ -231,7 +231,7 @@ const GlobalMinimap = ({ durationSec, spans, timeWindow, onTimeWindowChange }) =
           }}
         >
           <Box sx={{ fontWeight: 'bold', mb: 0.5 }}>
-            {hoveredSpan.title || hoveredSpan.ref_title || `Reference ${hoveredSpan.ref_id}`}
+            {hoveredSpan.title || `Reference ${hoveredSpan.reference_id}`}
           </Box>
           <Box>
             {formatTime(hoveredSpan.startTime ?? hoveredSpan.start_time ?? 0)} →{' '}

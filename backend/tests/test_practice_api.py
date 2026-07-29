@@ -9,7 +9,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.dependencies import get_db
-from app.db.models import Base
+from app.api.routes.practices import _consolidate_overlapping_recognitions
+from app.db.models import Base, PracticeSession, ReferencePiece, Segment
 from app.main import create_app
 
 
@@ -197,6 +198,184 @@ def test_practice_upload_persists_repeated_reference_segments():
         performance_payload = performance_response.json()
         assert len(performance_payload["performance_notes"]) >= 4
         assert "average_error_cost" in performance_payload["aggregate_stats"]
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def _make_practice_and_two_references(db):
+    practice = PracticeSession(filename="practice.mid", duration_ms=2000.0)
+    reference_a = ReferencePiece(
+        title="G_major_arp_rh", composer="Unknown", file_sha256="a" * 64, coarse_seed_signature=[]
+    )
+    reference_b = ReferencePiece(
+        title="G_major_arp_lh", composer="Unknown", file_sha256="b" * 64, coarse_seed_signature=[]
+    )
+    db.add_all([practice, reference_a, reference_b])
+    db.flush()
+    return practice, reference_a, reference_b
+
+
+def test_consolidate_overlapping_recognitions_keeps_higher_confidence_segment():
+    client, app, engine = _build_client_with_test_db()
+    try:
+        SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+        db = SessionLocal()
+        try:
+            practice, reference_a, reference_b = _make_practice_and_two_references(db)
+            worse = Segment(
+                practice_id=practice.id,
+                reference_id=reference_a.id,
+                start_time=0.0,
+                end_time=2.0,
+                confidence_score=0.7,
+                aggregate_stats={"alignment_cost": 5.0},
+            )
+            better = Segment(
+                practice_id=practice.id,
+                reference_id=reference_b.id,
+                start_time=0.05,
+                end_time=1.95,
+                confidence_score=0.92,
+                aggregate_stats={"alignment_cost": 1.2},
+            )
+            db.add_all([worse, better])
+            db.flush()
+
+            dropped = _consolidate_overlapping_recognitions(db=db, practice=practice)
+            db.commit()
+
+            assert dropped == 1
+            remaining = db.query(Segment).filter(Segment.practice_id == practice.id).all()
+            assert len(remaining) == 1
+            assert remaining[0].reference_id == reference_b.id
+        finally:
+            db.close()
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_consolidate_overlapping_recognitions_breaks_confidence_tie_on_alignment_cost():
+    client, app, engine = _build_client_with_test_db()
+    try:
+        SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+        db = SessionLocal()
+        try:
+            practice, reference_a, reference_b = _make_practice_and_two_references(db)
+            higher_cost = Segment(
+                practice_id=practice.id,
+                reference_id=reference_a.id,
+                start_time=0.0,
+                end_time=2.0,
+                confidence_score=0.85,
+                aggregate_stats={"alignment_cost": 4.0},
+            )
+            lower_cost = Segment(
+                practice_id=practice.id,
+                reference_id=reference_b.id,
+                start_time=0.0,
+                end_time=2.0,
+                confidence_score=0.85,
+                aggregate_stats={"alignment_cost": 0.5},
+            )
+            db.add_all([higher_cost, lower_cost])
+            db.flush()
+
+            dropped = _consolidate_overlapping_recognitions(db=db, practice=practice)
+            db.commit()
+
+            assert dropped == 1
+            remaining = db.query(Segment).filter(Segment.practice_id == practice.id).all()
+            assert len(remaining) == 1
+            assert remaining[0].reference_id == reference_b.id
+        finally:
+            db.close()
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_consolidate_overlapping_recognitions_leaves_barely_overlapping_segments():
+    client, app, engine = _build_client_with_test_db()
+    try:
+        SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+        db = SessionLocal()
+        try:
+            practice, reference_a, reference_b = _make_practice_and_two_references(db)
+            first = Segment(
+                practice_id=practice.id,
+                reference_id=reference_a.id,
+                start_time=0.0,
+                end_time=2.0,
+                confidence_score=0.8,
+                aggregate_stats={"alignment_cost": 2.0},
+            )
+            # Only a sliver of overlap (0.1s of a 2s span) -- well below the
+            # "mostly overlaps" threshold, so both should survive.
+            second = Segment(
+                practice_id=practice.id,
+                reference_id=reference_b.id,
+                start_time=1.9,
+                end_time=3.9,
+                confidence_score=0.9,
+                aggregate_stats={"alignment_cost": 1.0},
+            )
+            db.add_all([first, second])
+            db.flush()
+
+            dropped = _consolidate_overlapping_recognitions(db=db, practice=practice)
+            db.commit()
+
+            assert dropped == 0
+            remaining = db.query(Segment).filter(Segment.practice_id == practice.id).all()
+            assert len(remaining) == 2
+        finally:
+            db.close()
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_practice_delete_removes_practice_and_recomputes_reference_stats():
+    client, app, engine = _build_client_with_test_db()
+    try:
+        reference_midi = _build_midi_bytes([60, 62, 64, 65])
+        ref_response = client.post(
+            "/api/references/upload",
+            files={"file": ("reference.mid", reference_midi, "audio/midi")},
+        )
+        reference_id = ref_response.json()["result"]["reference_id"]
+
+        practice_midi = _build_midi_bytes([60, 62, 64, 65])
+        upload_response = client.post(
+            "/api/practices/upload",
+            files={"file": ("practice.mid", practice_midi, "audio/midi")},
+        )
+        practice_id = upload_response.json()["practice_id"]
+
+        list_response = client.get("/api/practices")
+        assert list_response.json()["total"] == 1
+
+        delete_response = client.delete(f"/api/practices/{practice_id}")
+        assert delete_response.status_code == 204
+
+        list_response = client.get("/api/practices")
+        assert list_response.json()["total"] == 0
+
+        detail_response = client.get(f"/api/practices/{practice_id}")
+        assert detail_response.status_code == 404
+
+        reference_detail = client.get(f"/api/references/{reference_id}")
+        assert reference_detail.status_code == 200
+        assert reference_detail.json()["performance_history"] == []
+
+        second_delete = client.delete(f"/api/practices/{practice_id}")
+        assert second_delete.status_code == 404
     finally:
         app.dependency_overrides.clear()
         Base.metadata.drop_all(engine)

@@ -18,6 +18,11 @@ class AlignedNote(NoteEvent):
 
     ref_note_index: int | None = None
     expected_start_time: float | None = None
+    # cluster_id is only unique within the segment/reference it was assigned
+    # from (see build_reference_clusters) -- callers that pool AlignedNotes
+    # across segments must key on (segment_id, cluster_id), not cluster_id
+    # alone, or unrelated chords from different segments get merged.
+    segment_id: str | None = None
     cluster_id: int | None = None
     signed_timing_error: float | None = None
     pitch_mismatch_error: float | None = None

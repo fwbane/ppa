@@ -41,6 +41,7 @@ def upgrade() -> None:
     sa.Column('seed_version', sa.Integer(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('aggregate_stats', sa.JSON(), nullable=True),
+    sa.Column('note_averages', sa.JSON(), nullable=True),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('file_sha256', name='uq_reference_pieces_file_sha256')
     )

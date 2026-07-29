@@ -91,7 +91,9 @@ def get_reference_detail(
     except ValueError as exc:
         raise ValidationDomainError(code="invalid_trend_mode", message=str(exc)) from exc
 
-    historical_rows = repository.get_historical_note_averages(reference_id)
+    # Precomputed on segment write/delete (see practices.py's
+    # _recompute_reference_note_averages) and read as-is here.
+    historical_rows = reference.note_averages or []
     # One row per take (Segment), not pooled per practice -- each segment's
     # aggregate_stats is already precomputed (see practices.py's
     # _recompute_and_persist_performance_notes), so this is a plain read.

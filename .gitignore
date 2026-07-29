@@ -1,3 +1,7 @@
 data/*
 *pyc
 tmp
+*.db
+*.db-journal
+*.db.bak-*
+.env

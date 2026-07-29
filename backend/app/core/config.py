@@ -1,17 +1,23 @@
 """Environment-driven service configuration."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Anchor to the backend package dir so paths are correct regardless of the
+# process's current working directory (e.g. `cd backend` vs. repo root).
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+DEFAULT_DATABASE_URL = f"sqlite:///{BACKEND_DIR / 'backend.db'}"
 
 
 class Settings(BaseSettings):
     """Runtime settings loaded from environment variables."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=BACKEND_DIR / ".env",
         env_prefix="BACKEND_",
         case_sensitive=False,
         extra="ignore",
@@ -22,7 +28,7 @@ class Settings(BaseSettings):
     environment: Literal["local", "dev", "staging", "prod"] = Field(default="local")
     api_prefix: str = Field(default="/api")
     debug: bool = Field(default=False)
-    database_url: str = Field(default="sqlite:///./backend.db")
+    database_url: str = Field(default=DEFAULT_DATABASE_URL)
     cors_origins: str = Field(default="http://localhost:5173,http://localhost:3000")
 
     @field_validator("api_prefix")

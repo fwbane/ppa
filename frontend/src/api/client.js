@@ -114,6 +114,10 @@ export function getPractice(practiceId) {
   }))
 }
 
+export function deletePractice(practiceId) {
+  return request(`/practices/${practiceId}`, { method: 'DELETE' })
+}
+
 export function addSegment(practiceId, { referenceId, startTime, endTime }) {
   return request(`/practices/${practiceId}/segments`, {
     method: 'POST',
