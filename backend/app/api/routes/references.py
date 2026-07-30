@@ -12,7 +12,7 @@ from app.api.dependencies import get_db
 from app.core.errors import NotFoundError, ProcessingError, ValidationDomainError
 from app.db.models import PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.reference_repository import ReferenceRepository
-from app.schemas.note import AggregateStats, NoteEvent
+from app.schemas.note import AggregateStats, AlignedNote, NoteEvent
 from app.schemas.reference import (
     HistoricalNoteAverage,
     ReferenceDetailResponse,
@@ -140,7 +140,7 @@ def get_reference_detail(
         reference_id=reference.id,
         title=reference.title,
         composer=reference.composer,
-        notes=[_reference_note_to_note_event(note) for note in sorted(reference.notes, key=lambda note: note.note_index)],
+        notes=_reference_notes_to_aligned_notes(reference.notes),
         historical_note_averages=[HistoricalNoteAverage(**row) for row in historical_rows],
         trend_timeline=[TrendTimelinePoint(timestamp=timestamp, value=value) for timestamp, value in trend_timeline],
         performance_history=performance_history,
@@ -234,3 +234,26 @@ def _reference_note_to_note_event(note: ReferenceNote) -> NoteEvent:
         duration=note.duration,
         velocity=note.velocity,
     )
+
+
+def _reference_notes_to_aligned_notes(notes: list[ReferenceNote]) -> list[AlignedNote]:
+    """Notes sorted by note_index, with cluster_id read off the persisted column.
+
+    cluster_id is computed once at ingestion time (see
+    ReferenceIngestionService.ingest_reference_file) and backfilled via
+    scripts/backfill_reference_note_cluster_ids.py whenever
+    build_reference_clusters' chord-detection window changes -- not
+    recomputed per request.
+    """
+    ordered = sorted(notes, key=lambda note: note.note_index)
+    return [
+        AlignedNote(
+            note_id=note.id,
+            pitch=note.pitch,
+            onset=note.onset,
+            duration=note.duration,
+            velocity=note.velocity,
+            cluster_id=note.cluster_id,
+        )
+        for note in ordered
+    ]

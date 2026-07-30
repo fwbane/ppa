@@ -1,0 +1,518 @@
+<title>Chord grouping: baseline vs reference-conditioned</title>
+<style>
+  :root {
+    --ground: #fbfaf8;
+    --panel: #ffffff;
+    --edge: #e2dfe8;
+    --edge-strong: #c8c3d4;
+    --text: #1e1b26;
+    --text-soft: #5f5a70;
+    --text-faint: #8b859c;
+    --reference: #6b6f9e;
+    --reference-soft: #6b6f9e26;
+    --baseline: #b8741f;
+    --baseline-soft: #b8741f1f;
+    --refcond: #16786b;
+    --refcond-soft: #16786b1f;
+    --flag: #ab3663;
+    --grid: #ece9f1;
+    --grid-accidental: #f4f2f7;
+
+    --display: Georgia, "Iowan Old Style", "Times New Roman", serif;
+    --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --data: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #14131a;
+      --panel: #1b1a23;
+      --edge: #2e2c3a;
+      --edge-strong: #443f55;
+      --text: #eeecf3;
+      --text-soft: #a9a3ba;
+      --text-faint: #776f8c;
+      --reference: #9598c9;
+      --reference-soft: #9598c92e;
+      --baseline: #e0a355;
+      --baseline-soft: #e0a35526;
+      --refcond: #45b3a2;
+      --refcond-soft: #45b3a226;
+      --flag: #e0709b;
+      --grid: #24222d;
+      --grid-accidental: #1e1c26;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground: #14131a;
+    --panel: #1b1a23;
+    --edge: #2e2c3a;
+    --edge-strong: #443f55;
+    --text: #eeecf3;
+    --text-soft: #a9a3ba;
+    --text-faint: #776f8c;
+    --reference: #9598c9;
+    --reference-soft: #9598c92e;
+    --baseline: #e0a355;
+    --baseline-soft: #e0a35526;
+    --refcond: #45b3a2;
+    --refcond-soft: #45b3a226;
+    --flag: #e0709b;
+    --grid: #24222d;
+    --grid-accidental: #1e1c26;
+  }
+
+  :root[data-theme="light"] {
+    --ground: #fbfaf8;
+    --panel: #ffffff;
+    --edge: #e2dfe8;
+    --edge-strong: #c8c3d4;
+    --text: #1e1b26;
+    --text-soft: #5f5a70;
+    --text-faint: #8b859c;
+    --reference: #6b6f9e;
+    --reference-soft: #6b6f9e26;
+    --baseline: #b8741f;
+    --baseline-soft: #b8741f1f;
+    --refcond: #16786b;
+    --refcond-soft: #16786b1f;
+    --flag: #ab3663;
+    --grid: #ece9f1;
+    --grid-accidental: #f4f2f7;
+  }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--text);
+    font-family: var(--body);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 1140px;
+    margin: 0 auto;
+    padding: 3rem 1.5rem 5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 2.75rem;
+  }
+
+  header { display: flex; flex-direction: column; gap: 0.85rem; }
+
+  .eyebrow {
+    font-family: var(--data);
+    font-size: 0.7rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  h1 {
+    font-family: var(--display);
+    font-weight: 400;
+    font-size: clamp(1.7rem, 4vw, 2.5rem);
+    line-height: 1.15;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  .lede { max-width: 66ch; color: var(--text-soft); margin: 0; }
+  .lede strong { color: var(--text); font-weight: 600; }
+
+  h2 {
+    font-family: var(--display);
+    font-weight: 400;
+    font-size: 1.4rem;
+    margin: 0;
+    text-wrap: balance;
+  }
+
+  section { display: flex; flex-direction: column; gap: 1.1rem; }
+
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.75rem;
+  }
+
+  .tile {
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 3px;
+    padding: 0.85rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .tile .label {
+    font-family: var(--data);
+    font-size: 0.66rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .tile .value {
+    font-family: var(--data);
+    font-size: 1.45rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tile .note { font-size: 0.78rem; color: var(--text-soft); }
+  .tile.is-reference { border-left: 3px solid var(--reference); }
+  .tile.is-baseline { border-left: 3px solid var(--baseline); }
+  .tile.is-refcond { border-left: 3px solid var(--refcond); }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.1rem;
+    font-size: 0.8rem;
+    color: var(--text-soft);
+    align-items: center;
+  }
+
+  .key { display: inline-flex; align-items: center; gap: 0.45rem; }
+  .swatch { width: 22px; height: 11px; border-radius: 1px; flex: none; }
+  .swatch.ref { border: 1.5px solid var(--reference); background: var(--reference-soft); }
+  .swatch.played { background: var(--text-soft); }
+  .swatch.changed { background: var(--flag); }
+  .swatch.base { background: var(--baseline-soft); border: 1px solid var(--baseline); }
+  .swatch.cond { background: var(--refcond-soft); border: 1px solid var(--refcond); }
+
+  .tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+  .tab {
+    font-family: var(--data);
+    font-size: 0.76rem;
+    padding: 0.4rem 0.7rem;
+    background: transparent;
+    color: var(--text-soft);
+    border: 1px solid var(--edge);
+    border-radius: 2px;
+    cursor: pointer;
+  }
+
+  .tab:hover { border-color: var(--edge-strong); color: var(--text); }
+  .tab[aria-selected="true"] {
+    background: var(--text);
+    color: var(--ground);
+    border-color: var(--text);
+  }
+  .tab:focus-visible { outline: 2px solid var(--reference); outline-offset: 2px; }
+
+  .roll-frame {
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 3px;
+    overflow-x: auto;
+  }
+
+  .roll-frame svg { display: block; }
+
+  .caption {
+    font-size: 0.82rem;
+    color: var(--text-soft);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.2rem;
+  }
+
+  .caption code {
+    font-family: var(--data);
+    font-size: 0.78rem;
+    color: var(--text);
+  }
+
+  table { border-collapse: collapse; width: 100%; font-size: 0.83rem; }
+
+  th {
+    text-align: left;
+    font-family: var(--data);
+    font-size: 0.66rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+    font-weight: 400;
+    padding: 0.4rem 0.7rem 0.4rem 0;
+    border-bottom: 1px solid var(--edge-strong);
+  }
+
+  td {
+    padding: 0.4rem 0.7rem 0.4rem 0;
+    border-bottom: 1px solid var(--edge);
+    font-variant-numeric: tabular-nums;
+  }
+
+  td.num { font-family: var(--data); }
+  .table-scroll { overflow-x: auto; }
+
+  .finding {
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-left: 3px solid var(--flag);
+    border-radius: 3px;
+    padding: 1rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+
+  .finding p { margin: 0; color: var(--text-soft); max-width: 68ch; }
+  .finding p strong { color: var(--text); font-weight: 600; }
+
+  .finding h3 {
+    margin: 0;
+    font-family: var(--body);
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
+
+  footer {
+    border-top: 1px solid var(--edge);
+    padding-top: 1.25rem;
+    font-size: 0.8rem;
+    color: var(--text-faint);
+  }
+
+  footer code { font-family: var(--data); color: var(--text-soft); }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Alignment probe · chord grouping</div>
+    <h1>What actually gets grouped into a chord</h1>
+    <p class="lede">
+      Hollow outlines are <strong>reference</strong> notes, placed at their mapped performance time.
+      Solid bars are notes the pianist <strong>played</strong>. The two ribbons beneath each roll show
+      how the same notes get carved into chord-events by today's timing-only grouping
+      (<strong>baseline</strong>) and by grouping gated on the reference's own chord size
+      (<strong>reference-conditioned</strong>). Windows are the regions where the two disagree most.
+    </p>
+  </header>
+
+  <section id="summary"></section>
+
+  <section>
+    <h2>Piano roll</h2>
+    <div class="legend">
+      <span class="key"><span class="swatch ref"></span> reference note</span>
+      <span class="key"><span class="swatch played"></span> played note</span>
+      <span class="key"><span class="swatch changed"></span> regrouped by reference-conditioning</span>
+      <span class="key"><span class="swatch base"></span> baseline group</span>
+      <span class="key"><span class="swatch cond"></span> reference-conditioned group</span>
+    </div>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="caption" id="caption"></div>
+    <div class="roll-frame"><svg id="roll" role="img" aria-label="Piano roll comparing chord groupings"></svg></div>
+  </section>
+
+  <section id="artifacts"></section>
+
+  <footer>
+    Generated by <code>alignment_eval/probes/export_grouping_view.py</code>. Reference durations are
+    scaled by one segment-wide tempo ratio, so outline lengths are indicative, not exact. Group
+    ribbons span each group's first to last <em>onset</em>.
+  </footer>
+</div>
+
+<script>
+  const DATA = __DATA__;
+
+  const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+  const ACCIDENTAL = new Set([1, 3, 6, 8, 10]);
+  const noteName = (p) => NOTE_NAMES[p % 12] + (Math.floor(p / 12) - 1);
+
+  const views = [];
+  DATA.forEach((ref) => {
+    ref.views.forEach((view, i) => {
+      views.push({ ...view, refTitle: ref.title, take: ref.take, index: i });
+    });
+  });
+
+  function renderSummary() {
+    const host = document.getElementById("summary");
+    const parts = DATA.map((ref) => {
+      const s = ref.stats;
+      return `
+        <h2>${ref.title}</h2>
+        <p class="lede">Worst-over-grouping take: <code style="font-family:var(--data)">${ref.take}</code>.
+        Both sides describe the same music, so their multi-note shares should roughly agree.</p>
+        <div class="tiles">
+          <div class="tile is-reference">
+            <span class="label">Reference</span>
+            <span class="value">${s.referenceMultiPct}%</span>
+            <span class="note">${s.referenceEvents} chord-events are multi-note</span>
+          </div>
+          <div class="tile is-baseline">
+            <span class="label">Baseline</span>
+            <span class="value">${s.baselineMultiPct}%</span>
+            <span class="note">${s.baselineEvents} chord-events from the same notes</span>
+          </div>
+          <div class="tile is-refcond">
+            <span class="label">Reference-conditioned</span>
+            <span class="value">${s.refcondMultiPct}%</span>
+            <span class="note">${s.refcondEvents} chord-events</span>
+          </div>
+          <div class="tile">
+            <span class="label">Notes regrouped</span>
+            <span class="value">${s.changedNotes}</span>
+            <span class="note">of ${s.totalNotes} in the segment</span>
+          </div>
+          <div class="tile">
+            <span class="label">Tie-ambiguous refs</span>
+            <span class="value">${s.flaggedArtifacts} / ${s.adjacencyCandidates}</span>
+            <span class="note">flagged as phantom, of zero-gap same-pitch pairs</span>
+          </div>
+        </div>`;
+    });
+    host.innerHTML = parts.join("");
+  }
+
+  function renderArtifacts() {
+    const host = document.getElementById("artifacts");
+    const rows = [];
+    DATA.forEach((ref) => {
+      ref.flagged.forEach((f) => {
+        rows.push(`<tr>
+          <td>${ref.title}</td>
+          <td class="num">${f.pitch}</td>
+          <td class="num">${(f.onset / 1000).toFixed(2)}s</td>
+          <td class="num">ref#${f.idx}</td>
+          <td class="num">${f.firstSeen}</td>
+          <td class="num">${f.secondSeen}</td>
+        </tr>`);
+      });
+    });
+
+    host.innerHTML = `
+      <h2>Suspected tie artifacts in the reference MIDI</h2>
+      <div class="finding">
+        <h3>A tie written as two note events leaves a phantom the pianist never strikes</h3>
+        <p>Detected as a zero-gap same-pitch adjacency whose <strong>second</strong> event the
+        performances attack far less often than the first. An absolute &ldquo;never attacked&rdquo;
+        rule under-detects, because a phantom still collects the occasional spurious pairing from its
+        neighbour &mdash; so the test is the ratio between the two events.</p>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr>
+            <th>Reference</th><th>Pitch</th><th>Onset</th><th>Index</th>
+            <th>1st event attacked</th><th>2nd event attacked</th>
+          </tr></thead>
+          <tbody>${rows.join("") || '<tr><td colspan="6">none flagged</td></tr>'}</tbody>
+        </table>
+      </div>`;
+  }
+
+  const LEFT = 46, TOP = 12, LANE_H = 26, LANE_GAP = 8, ROW = 9;
+
+  function renderRoll(view) {
+    const svg = document.getElementById("roll");
+    const pitches = [...view.notes.map(n => n.pitch), ...view.refNotes.map(n => n.pitch)];
+    const lo = Math.min(...pitches) - 1, hi = Math.max(...pitches) + 1;
+    const rows = hi - lo + 1;
+    const span = view.end - view.start;
+    const width = Math.max(880, Math.round(span * 0.19));
+    const rollH = rows * ROW;
+    const laneTop = TOP + rollH + 14;
+    const height = laneTop + LANE_H * 2 + LANE_GAP + 34;
+
+    const x = (t) => LEFT + ((t - view.start) / span) * (width - LEFT - 14);
+    const y = (p) => TOP + (hi - p) * ROW;
+
+    const bits = [];
+
+    // CSS custom properties are only reliable inside `style`, not in SVG
+    // presentation attributes, so every themed colour goes through style="".
+    const axisLabel = 'style="font-family:var(--data);fill:var(--text-faint)"';
+
+    for (let p = lo; p <= hi; p++) {
+      if (ACCIDENTAL.has(((p % 12) + 12) % 12)) {
+        bits.push(`<rect x="${LEFT}" y="${y(p)}" width="${width - LEFT - 14}" height="${ROW}" style="fill:var(--grid-accidental)"/>`);
+      }
+      if (p % 12 === 0) {
+        bits.push(`<line x1="${LEFT}" y1="${y(p) + ROW}" x2="${width - 14}" y2="${y(p) + ROW}" stroke-width="1" style="stroke:var(--grid)"/>`);
+        bits.push(`<text x="${LEFT - 6}" y="${y(p) + ROW - 1}" text-anchor="end" font-size="8" ${axisLabel}>${noteName(p)}</text>`);
+      }
+    }
+
+    for (let t = Math.ceil(view.start / 500) * 500; t <= view.end; t += 500) {
+      const isSecond = Math.round(t) % 1000 === 0;
+      bits.push(`<line x1="${x(t)}" y1="${TOP}" x2="${x(t)}" y2="${laneTop + LANE_H * 2 + LANE_GAP}" stroke-width="${isSecond ? 1.2 : 0.6}" style="stroke:var(--grid)"/>`);
+      if (isSecond) {
+        bits.push(`<text x="${x(t)}" y="${height - 8}" text-anchor="middle" font-size="9" ${axisLabel}>${(t / 1000).toFixed(1)}s</text>`);
+      }
+    }
+
+    view.refNotes.forEach((n) => {
+      const w = Math.max(3, x(n.onset + n.dur) - x(n.onset));
+      const stroke = n.flag ? "var(--flag)" : "var(--reference)";
+      const dash = n.flag ? ' stroke-dasharray="2 2"' : "";
+      bits.push(`<rect x="${x(n.onset)}" y="${y(n.pitch) + 0.6}" width="${w}" height="${ROW - 1.2}" stroke-width="1"${dash} rx="1" style="fill:var(--reference-soft);stroke:${stroke}"><title>reference ${noteName(n.pitch)} · chord of ${n.card}${n.flag ? " · suspected tie artifact" : ""}</title></rect>`);
+    });
+
+    view.notes.forEach((n) => {
+      const w = Math.max(2.5, x(n.onset + n.dur) - x(n.onset));
+      const fill = n.changed ? "var(--flag)" : "var(--text-soft)";
+      bits.push(`<rect x="${x(n.onset)}" y="${y(n.pitch) + 2.4}" width="${w}" height="${ROW - 4.8}" rx="1" style="fill:${fill}"><title>played ${noteName(n.pitch)} · ${n.dur.toFixed(0)}ms${n.changed ? " · regrouped" : ""}</title></rect>`);
+    });
+
+    const lanes = [
+      { groups: view.baseline, label: "baseline", color: "var(--baseline)", bg: "var(--baseline-soft)", top: laneTop },
+      { groups: view.refcond, label: "ref-cond", color: "var(--refcond)", bg: "var(--refcond-soft)", top: laneTop + LANE_H + LANE_GAP },
+    ];
+
+    lanes.forEach((lane) => {
+      bits.push(`<text x="${LEFT - 6}" y="${lane.top + LANE_H / 2 + 3}" text-anchor="end" font-size="8" ${axisLabel}>${lane.label}</text>`);
+      bits.push(`<line x1="${LEFT}" y1="${lane.top + LANE_H}" x2="${width - 14}" y2="${lane.top + LANE_H}" stroke-width="1" style="stroke:var(--grid)"/>`);
+      lane.groups.forEach((g) => {
+        const x0 = x(g.start);
+        const w = Math.max(4, x(g.end) - x0);
+        const multi = g.size > 1;
+        const fill = multi ? lane.bg : "transparent";
+        bits.push(`<rect x="${x0}" y="${lane.top + 4}" width="${w}" height="${LANE_H - 9}" stroke-width="${multi ? 1.2 : 0.7}" stroke-opacity="${multi ? 1 : 0.45}" rx="2" style="fill:${fill};stroke:${lane.color}"><title>${g.size} note${g.size > 1 ? "s" : ""}: ${g.pitches.map(noteName).join(" ")}</title></rect>`);
+        if (multi && w > 11) {
+          bits.push(`<text x="${x0 + w / 2}" y="${lane.top + LANE_H / 2 + 3}" text-anchor="middle" font-size="8.5" style="font-family:var(--data);fill:${lane.color}">${g.size}</text>`);
+        }
+      });
+    });
+
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("width", String(width));
+    svg.setAttribute("height", String(height));
+    svg.innerHTML = bits.join("");
+
+    const baseMulti = view.baseline.filter(g => g.size > 1).length;
+    const condMulti = view.refcond.filter(g => g.size > 1).length;
+    document.getElementById("caption").innerHTML = `
+      <span><code>${view.refTitle}</code> · ${view.take}</span>
+      <span>window <code>${(view.start / 1000).toFixed(1)}s&ndash;${(view.end / 1000).toFixed(1)}s</code></span>
+      <span><code>${view.notes.length}</code> played notes</span>
+      <span>baseline <code>${view.baseline.length}</code> events, <code>${baseMulti}</code> multi-note</span>
+      <span>ref-cond <code>${view.refcond.length}</code> events, <code>${condMulti}</code> multi-note</span>`;
+  }
+
+  function renderTabs() {
+    const host = document.getElementById("tabs");
+    host.innerHTML = views.map((v, i) =>
+      `<button class="tab" role="tab" aria-selected="${i === 0}" data-i="${i}">${v.refTitle.replace("bach_wtc", "WTC").replace("_Prelude", " P")} · ${(v.start / 1000).toFixed(0)}s · ${v.caption}</button>`
+    ).join("");
+    host.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        host.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", "false"));
+        btn.setAttribute("aria-selected", "true");
+        renderRoll(views[Number(btn.dataset.i)]);
+      });
+    });
+  }
+
+  renderSummary();
+  renderTabs();
+  renderArtifacts();
+  if (views.length) renderRoll(views[0]);
+</script>

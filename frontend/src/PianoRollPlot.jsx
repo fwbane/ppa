@@ -222,11 +222,26 @@ const PianoRollPlot = React.memo(({
       if (!hoveredLink) return defaultOpacities
 
       const dimmed = 0.2
+
+      // Cluster tracking (togetherness) mode: when the hovered note is part
+      // of a chord cluster, only its cluster-mates (in *either* subplot)
+      // stay lit -- everything else dims, including unrelated notes in the
+      // same subplot as the hovered note. This is the "gray out
+      // non-cluster-mates" view, and only applies in cluster tracking mode.
+      if (vizType === 'cluster' && hoveredLink.clusterId != null) {
+        return notes.map((note) => (
+          note.cluster_id === hoveredLink.clusterId
+            ? (note.opacity ?? 1)
+            : Math.max(0.05, (note.opacity ?? 1) * dimmed)
+        ))
+      }
+
+      // No cluster context: fall back to the original single-pair
+      // highlight -- keep the hovered subplot at full intensity, only dim
+      // the opposite one except for the matched ref/perf note.
       return notes.map((note, idx) => {
         const noteRefIndex = note.ref_note_index ?? idx
-        const notePerfIndex = note.perf_note_index ?? idx
 
-        // Keep the hovered subplot at full intensity; only dim the opposite one.
         if (
           (hoveredLink.source === 'ref' && noteKind === 'ref') ||
           (hoveredLink.source === 'perf' && noteKind === 'perf')
@@ -234,18 +249,12 @@ const PianoRollPlot = React.memo(({
           return note.opacity ?? 1
         }
 
-        let highlighted = false
-        if (hoveredLink.source === 'ref') {
-          highlighted = hoveredLink.refNoteIndex != null && noteRefIndex === hoveredLink.refNoteIndex
-        } else if (hoveredLink.source === 'perf') {
-          highlighted = hoveredLink.refNoteIndex != null && noteRefIndex === hoveredLink.refNoteIndex
-        }
-
+        const highlighted = hoveredLink.refNoteIndex != null && noteRefIndex === hoveredLink.refNoteIndex
         if (highlighted) return 1
         return Math.max(0.05, (note.opacity ?? 1) * dimmed)
       })
     },
-    [hoveredLink],
+    [hoveredLink, vizType],
   )
 
   const traceFromNotes = React.useCallback((notes, noteKind, name, xaxis, yaxis) => {
@@ -319,6 +328,7 @@ const PianoRollPlot = React.memo(({
           ? resolvedRefIndex
           : (hoveredRef.ref_note_index ?? roundedIndex),
         perfNoteIndex: null,
+        clusterId: hoveredRef.cluster_id ?? null,
       })
       return
     }
@@ -334,6 +344,7 @@ const PianoRollPlot = React.memo(({
         perfNoteIndex: Number.isFinite(resolvedPerfIndex)
           ? resolvedPerfIndex
           : (hoveredPerf.perf_note_index ?? roundedIndex),
+        clusterId: hoveredPerf.cluster_id ?? null,
       })
     }
   }, [mode, performanceNotes, referenceNotes])

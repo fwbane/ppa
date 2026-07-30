@@ -21,8 +21,20 @@ from app.services.metrics import (
 class PerformanceAnalyzer:
     """Compute aligned-note analytics and aggregate summary metrics."""
 
-    def __init__(self, cluster_window_ms: float = 50.0, timing_lookback_notes: int = 10):
-        self.cluster_window_ms = cluster_window_ms
+    def __init__(
+        self,
+        chord_cluster_window_ms: float = 15.0,
+        togetherness_window_ms: float = 50.0,
+        timing_lookback_notes: int = 10,
+    ):
+        # Tight window for detecting genuine chords in the (quantized)
+        # reference score -- see build_reference_clusters' docstring for why
+        # this must stay much smaller than togetherness_window_ms below.
+        self.chord_cluster_window_ms = chord_cluster_window_ms
+        # Looser window for scoring a performance note's onset deviation from
+        # its cluster's mean, tolerating human timing imprecision -- see
+        # compute_togetherness_score's docstring.
+        self.togetherness_window_ms = togetherness_window_ms
         self.timing_lookback_notes = timing_lookback_notes
 
     def calculate_note_metrics(
@@ -47,7 +59,7 @@ class PerformanceAnalyzer:
 
         cluster_by_reference_idx = build_reference_clusters(
             reference_notes=reference_notes,
-            cluster_window_ms=self.cluster_window_ms,
+            cluster_window_ms=self.chord_cluster_window_ms,
         )
         ratios = compute_tempo_ratios_for_pairs(
             ordered_alignment_pairs=valid_pairs,
@@ -159,7 +171,7 @@ class PerformanceAnalyzer:
                 6,
             ),
             avg_togetherness=round(
-                compute_togetherness_score(aligned_notes=aligned_notes, cluster_window_ms=self.cluster_window_ms),
+                compute_togetherness_score(aligned_notes=aligned_notes, cluster_window_ms=self.togetherness_window_ms),
                 6,
             ),
             avg_dynamic_jerkiness=round(

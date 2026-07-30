@@ -4,7 +4,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.schemas.note import NoteEvent
+from app.schemas.note import AlignedNote
 
 
 class UpdateReferenceRequest(BaseModel):
@@ -98,7 +98,7 @@ class ReferenceDetailResponse(BaseModel):
     reference_id: str
     title: str
     composer: str
-    notes: list[NoteEvent]
+    notes: list[AlignedNote]
     historical_note_averages: list[HistoricalNoteAverage]
     trend_timeline: list[TrendTimelinePoint]
     performance_history: list[ReferencePerformanceHistoryItem]

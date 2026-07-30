@@ -11,6 +11,11 @@ from sqlalchemy.orm import Session
 
 from app.db.models import PerformanceNote, PracticeSession, ReferencePiece, Segment
 
+# Historical per-note togetherness uses a tighter window than the
+# per-performance default in app.services.metrics
+# (build_reference_clusters / compute_togetherness_score, 50ms) -- 25ms here.
+_CLUSTER_WINDOW_MS = 25.0
+
 _TREND_METRIC_COLUMN_BY_MODE = {
     "timing": PerformanceNote.signed_timing_error,
     "pitch": PerformanceNote.pitch_mismatch_error,
@@ -41,7 +46,7 @@ class ReferenceRepository:
         total = int(self.db.scalar(select(func.count()).select_from(ReferencePiece)) or 0)
         return items, total
 
-    def get_historical_note_averages(self, reference_id: str) -> list[dict[str, float | int]]:
+    def get_historical_note_averages(self, reference_id: str) -> list[dict[str, float | int | None]]:
         """Aggregate historical metric rollups grouped by mapped reference-note index.
 
         Re-scans and re-aggregates PerformanceNote rows from scratch -- called
@@ -61,6 +66,8 @@ class ReferenceRepository:
                 PerformanceNote.pitch_mismatch_error,
                 PerformanceNote.velocity,
                 PerformanceNote.duration_error,
+                PerformanceNote.segment_id,
+                PerformanceNote.onset,
             )
             .join(Segment, Segment.id == PerformanceNote.segment_id)
             .where(Segment.reference_id == reference_id)
@@ -69,6 +76,20 @@ class ReferenceRepository:
         if not rows:
             return []
 
+        # Per-take cluster onset centroids, keyed by (segment_id, cluster_id)
+        # since cluster_id is only unique within one segment/take (see
+        # AlignedNote.cluster_id docstring) -- mirrors the grouping in
+        # metrics.compute_togetherness_score. A group needs 2+ members to mean
+        # anything; solo entries (the chord's other note(s) weren't matched in
+        # that take) are dropped rather than scored.
+        cluster_onsets: dict[tuple[str, int], list[float]] = defaultdict(list)
+        for row in rows:
+            cluster_id = row[3]
+            if cluster_id is None:
+                continue
+            cluster_onsets[(row[9], int(cluster_id))].append(float(row[10]))
+        cluster_means = {key: fmean(onsets) for key, onsets in cluster_onsets.items() if len(onsets) > 1}
+
         grouped: dict[int, list] = defaultdict(list)
         for row in rows:
             ref_note_index = row[0]
@@ -76,20 +97,36 @@ class ReferenceRepository:
                 continue
             grouped[int(ref_note_index)].append(row)
 
-        results: list[dict[str, float | int]] = []
+        results: list[dict[str, float | int | None]] = []
         for ref_note_index, values in sorted(grouped.items()):
             error_costs = [float(row[1]) for row in values if row[1] is not None]
             timing_errors = [float(row[2]) for row in values if row[2] is not None]
-            cluster_ids = [int(row[3]) for row in values if row[3] is not None]
             jerkiness = [float(row[4]) for row in values if row[4] is not None]
             tempo_evenness = [float(row[5]) for row in values if row[5] is not None]
             pitch_mismatches = [float(row[6]) for row in values if row[6] is not None]
             velocities = [float(row[7]) for row in values if row[7] is not None]
             duration_errors = [float(row[8]) for row in values if row[8] is not None]
 
+            # Real cross-performance togetherness: for every take where this
+            # note landed in a 2+ note cluster, how close was its onset to
+            # that take's cluster-mean onset (see compute_togetherness_score).
+            # Notes never played as part of a chord have no such score --
+            # None (not 0.0) so the UI can distinguish "always played alone"
+            # from "always played badly out of sync".
+            togetherness_scores = []
+            for row in values:
+                cluster_id = row[3]
+                if cluster_id is None:
+                    continue
+                mean_onset = cluster_means.get((row[9], int(cluster_id)))
+                if mean_onset is None:
+                    continue
+                offset = abs(float(row[10]) - mean_onset)
+                togetherness_scores.append(max(0.0, 1.0 - (offset / _CLUSTER_WINDOW_MS)))
+
             mean_error = _safe_mean(error_costs)
             stddev_error = float(pstdev(error_costs)) if len(error_costs) > 1 else 0.0
-            avg_togetherness = _safe_mean([1.0 for _ in cluster_ids]) if cluster_ids else 0.0
+            avg_togetherness = _safe_mean(togetherness_scores) if togetherness_scores else None
             avg_accuracy = max(0.0, 1.0 - min(mean_error, 1.0))
 
             results.append(

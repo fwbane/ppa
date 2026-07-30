@@ -163,7 +163,7 @@ function clusterMode(note, { clusterMeanOnset }) {
     return { value: null, unclustered: true }
   }
   const onset = note.start_time ?? note.onset ?? 0
-  const value = (onset - clusterMeanOnset.get(note.cluster_id)) * 1000 // seconds -> ms if onset is in seconds; harmless if already ms
+  const value = onset - clusterMeanOnset.get(note.cluster_id) // onset/start_time are already in ms at this stage
   return {
     value,
     signed: true,
@@ -200,12 +200,19 @@ function isExtraPerformanceNote(note) {
   return note.ref_note_index == null
 }
 
+// Appended to hover_text for every note that carries a cluster_id, regardless
+// of vizType, so the chord-cluster grouping is visible no matter which
+// analytical mode is selected -- not just when vizType === 'cluster'.
+function clusterTag(note) {
+  return note.cluster_id != null ? ` • cluster #${note.cluster_id}` : ''
+}
+
 function colorOneNote(note, mode, baseline, { missed = false, extra = false } = {}) {
   if (missed) {
-    return { color: MISSED_COLOR, opacity: 1, hover_text: `Missed: pitch ${note.pitch} (${midiToNoteName(note.pitch)})` }
+    return { color: MISSED_COLOR, opacity: 1, hover_text: `Missed: pitch ${note.pitch} (${midiToNoteName(note.pitch)})${clusterTag(note)}` }
   }
   if (extra) {
-    return { color: EXTRA_COLOR, opacity: 1, hover_text: `Extra note: pitch ${note.pitch} (${midiToNoteName(note.pitch)})` }
+    return { color: EXTRA_COLOR, opacity: 1, hover_text: `Extra note: pitch ${note.pitch} (${midiToNoteName(note.pitch)})${clusterTag(note)}` }
   }
   const handler = MODE_HANDLERS[mode] || MODE_HANDLERS.timing
   const result = handler.compute(note, baseline)
@@ -218,7 +225,7 @@ function colorOneNote(note, mode, baseline, { missed = false, extra = false } = 
   return {
     color,
     opacity: 1,
-    hover_text: `Pitch ${note.pitch} (${midiToNoteName(note.pitch)}) • ${detail}`,
+    hover_text: `Pitch ${note.pitch} (${midiToNoteName(note.pitch)}) • ${detail}${clusterTag(note)}`,
   }
 }
 
@@ -226,6 +233,7 @@ function toViewModel(note, style) {
   return {
     ref_note_index: note.ref_note_index ?? null,
     perf_note_index: note.perf_note_index ?? note.note_index ?? null,
+    cluster_id: note.cluster_id ?? null,
     pitch: note.pitch,
     start_time: note.start_time ?? note.onset,
     end_time: note.end_time ?? note.onset + (note.duration ?? 0),

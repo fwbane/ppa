@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import ReferenceNote, ReferencePiece
+from app.services.metrics import build_reference_clusters
 from app.services.midi_processor import MidiProcessingError, MidiProcessor
 from app.services.reference_seed_builder import ReferenceSeedBuilder
 
@@ -75,6 +76,7 @@ class ReferenceIngestionService:
         self.db.add(reference)
         self.db.flush()
 
+        cluster_by_index = build_reference_clusters(notes)
         for idx, note in enumerate(notes):
             self.db.add(
                 ReferenceNote(
@@ -84,6 +86,7 @@ class ReferenceIngestionService:
                     onset=note.onset,
                     duration=note.duration,
                     velocity=note.velocity,
+                    cluster_id=cluster_by_index.get(idx),
                 )
             )
 

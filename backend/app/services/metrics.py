@@ -10,9 +10,21 @@ from app.services.measure_timing import assign_measure_indices, reference_measur
 
 def build_reference_clusters(
     reference_notes: list[NoteEvent],
-    cluster_window_ms: float = 50.0,
+    cluster_window_ms: float = 15.0,
 ) -> dict[int, int | None]:
-    """Assign cluster IDs to reference notes using a strict '< window' rule."""
+    """Assign cluster IDs to reference notes using a strict '< window' rule.
+
+    This window is about detecting genuine chords in the (quantized) score --
+    true simultaneous notes have onsets within a few ms of each other, if not
+    exactly equal. It's deliberately tighter than compute_togetherness_score's
+    window below, which instead tolerates human performance timing
+    imprecision around an already-established cluster. Using the looser value
+    here too used to misclassify fast monophonic ornaments (trills, turns,
+    grace-note runs) as chords whenever their onset spacing happened to land
+    under the window, even though consecutive notes' durations don't overlap
+    at all -- see reference_repository.get_historical_note_averages and
+    PerformanceAnalyzer for the two window values' distinct call sites.
+    """
     if not reference_notes:
         return {}
 
@@ -236,7 +248,12 @@ def compute_togetherness_score(
     aligned_notes: list[AlignedNote],
     cluster_window_ms: float = 50.0,
 ) -> float:
-    """Compute togetherness from cluster-level onset compactness."""
+    """Compute togetherness from cluster-level onset compactness.
+
+    Unlike build_reference_clusters' window above, this one tolerates human
+    performance timing imprecision within an already-established cluster
+    (note.cluster_id), not chord-vs-not-a-chord detection -- keep it looser.
+    """
     grouped: dict[tuple[str | None, int], list[AlignedNote]] = {}
     for note in aligned_notes:
         if note.cluster_id is None:

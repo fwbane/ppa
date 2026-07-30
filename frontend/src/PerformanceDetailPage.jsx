@@ -21,32 +21,58 @@ import { colorPerformanceNotes, VIZ_MODE_OPTIONS } from './colorModes.js'
 
 const MS_PER_SECOND = 1000
 
-// Create histogram buckets from data
+const MAX_HISTOGRAM_BUCKETS = 40
+const HISTOGRAM_OUTLIER_TAIL = 0.02 // clip 2% off each tail when sizing buckets
+
+const percentile = (sortedValues, p) => {
+  const idx = p * (sortedValues.length - 1)
+  const lo = Math.floor(idx)
+  const hi = Math.ceil(idx)
+  if (lo === hi) return sortedValues[lo]
+  return sortedValues[lo] + (sortedValues[hi] - sortedValues[lo]) * (idx - lo)
+}
+
+// Create histogram buckets from data. Sizing buckets off the raw min/max lets
+// a handful of outliers stretch the bucket width until the bulk of the
+// distribution collapses into one or two bars (or, with a fixed bucket size,
+// explode the bucket count into hundreds that collapse to 0px wide in the
+// flex layout). Instead, size buckets off the 2nd-98th percentile range and
+// fold anything outside that window into the first/last bucket.
 const createHistogram = (values, bucketSize) => {
   if (!values || values.length === 0) return []
 
-  const min = Math.min(...values)
-  const max = Math.max(...values)
+  const sorted = [...values].sort((a, b) => a - b)
+  const min = sorted[0]
+  const max = sorted[sorted.length - 1]
+
+  const rangeLow = percentile(sorted, HISTOGRAM_OUTLIER_TAIL)
+  const rangeHigh = percentile(sorted, 1 - HISTOGRAM_OUTLIER_TAIL)
+  const range = rangeHigh - rangeLow
+  const effectiveBucketSize =
+    range > 0 ? Math.max(bucketSize, range / MAX_HISTOGRAM_BUCKETS) : bucketSize
+  bucketSize = effectiveBucketSize
 
   // Create bucket boundaries
-  const bucketMin = Math.floor(min / bucketSize) * bucketSize
-  const bucketMax = Math.ceil(max / bucketSize) * bucketSize
-  const numBuckets = Math.round((bucketMax - bucketMin) / bucketSize)
+  const bucketMin = Math.floor(rangeLow / bucketSize) * bucketSize
+  const bucketMax = Math.ceil(rangeHigh / bucketSize) * bucketSize
+  const numBuckets = Math.max(1, Math.round((bucketMax - bucketMin) / bucketSize))
 
   // Initialize buckets
   const buckets = []
-  for (let i = 0; i <= numBuckets; i++) {
+  for (let i = 0; i < numBuckets; i++) {
     const start = bucketMin + i * bucketSize
     const end = start + bucketSize
     buckets.push({ start, end, count: 0 })
   }
+  // Widen the edge buckets so their tooltip reflects the true extremes,
+  // since outliers beyond the percentile window fold into them.
+  buckets[0].start = Math.min(buckets[0].start, min)
+  buckets[buckets.length - 1].end = Math.max(buckets[buckets.length - 1].end, max)
 
-  // Fill buckets
+  // Fill buckets, clamping outliers on both ends into the edge buckets
   values.forEach((v) => {
-    const bucketIdx = Math.min(Math.floor((v - bucketMin) / bucketSize), numBuckets)
-    if (bucketIdx >= 0 && bucketIdx < buckets.length) {
-      buckets[bucketIdx].count++
-    }
+    const bucketIdx = Math.max(0, Math.min(Math.floor((v - bucketMin) / bucketSize), numBuckets - 1))
+    buckets[bucketIdx].count++
   })
 
   return buckets

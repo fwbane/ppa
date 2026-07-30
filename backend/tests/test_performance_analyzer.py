@@ -74,6 +74,28 @@ def test_cluster_detection_regression_around_50ms_boundary():
     assert clusters == {0: 1, 1: 1, 2: 2, 3: 2}
 
 
+def test_build_reference_clusters_default_window_does_not_merge_a_trill():
+    # Real onsets from a reference score: a genuine two-note chord (r1/r2, same
+    # onset) followed by a fast trill alternating pitch 75/74 every ~35.5ms.
+    # With the old 50ms default, consecutive trill notes were spuriously
+    # merged into "chords" despite each one's duration ending exactly as the
+    # next begins (zero overlap -- sequential, not simultaneous).
+    reference_notes = [
+        _note("r1", 46, 129579.813, duration=638.298),
+        _note("r2", 65, 129579.813, duration=638.298),
+        _note("trill1", 75, 129650.735, duration=35.461),
+        _note("trill2", 74, 129686.196, duration=35.461),
+        _note("trill3", 75, 129721.657, duration=35.461),
+    ]
+
+    clusters = build_reference_clusters(reference_notes)
+
+    assert clusters[0] == clusters[1] is not None  # the real chord still clusters
+    assert clusters[2] is None  # each trill note stands alone
+    assert clusters[3] is None
+    assert clusters[4] is None
+
+
 @pytest.mark.parametrize("tempo_scale", [0.5, 0.75, 1.0, 1.5, 2.0])
 def test_uniform_tempo_scaling_is_metric_stable(tempo_scale: float):
     reference_notes = [_note(f"r{idx}", 60 + idx, onset=idx * 200.0, duration=160.0) for idx in range(12)]
@@ -103,12 +125,14 @@ def test_uniform_tempo_scaling_is_metric_stable(tempo_scale: float):
 def test_performance_analyzer_outputs_required_fields_and_aggregate_stats():
     reference_notes = [
         _note("r1", 60, 0.0, duration=200.0, velocity=72),
-        _note("r2", 64, 20.0, duration=200.0, velocity=78),
+        # 5ms apart: a genuine chord under PerformanceAnalyzer's tight
+        # chord_cluster_window_ms (15ms) -- see build_reference_clusters.
+        _note("r2", 64, 5.0, duration=200.0, velocity=78),
         _note("r3", 67, 300.0, duration=180.0, velocity=81),
     ]
     practice_notes = [
         _note("p1", 60, 3.0, duration=210.0, velocity=70),
-        _note("p2", 63, 32.0, duration=180.0, velocity=88),
+        _note("p2", 63, 17.0, duration=180.0, velocity=88),
         _note("p3", 67, 315.0, duration=190.0, velocity=95),
     ]
     mapping = [(0, 0), (1, 1), (2, 2)]

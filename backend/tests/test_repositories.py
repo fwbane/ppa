@@ -258,6 +258,82 @@ def test_reference_repository_historical_averages_grouped_by_note(sqlite_engine)
         assert note_one["mean_error"] == pytest.approx(0.15)
         assert note_one["stddev_error"] == pytest.approx(0.05)
 
+        # note_one (pn-3, pn-5) never had a matched cluster-mate in any take,
+        # so it must read as "no togetherness data" (None), not a score of
+        # 0.0 -- solo notes shouldn't render as if they were badly out of
+        # sync (see reference_repository.get_historical_note_averages).
+        assert note_one["avg_togetherness"] is None
+
+
+def test_reference_repository_historical_togetherness_reflects_real_cluster_offsets(sqlite_engine):
+    with Session(sqlite_engine) as session:
+        reference = ReferencePiece(
+            id="ref-togetherness",
+            title="Chords",
+            composer="Composer C",
+            file_sha256="c" * 64,
+            coarse_seed_signature=[60, 64],
+            seed_version=1,
+            created_at=datetime(2026, 5, 20, 10, 0, tzinfo=timezone.utc),
+        )
+        practice = PracticeSession(
+            id="practice-togetherness",
+            filename="practice-togetherness.mid",
+            duration_ms=10_000.0,
+            performed_at=datetime(2026, 5, 21, 9, 0, tzinfo=timezone.utc),
+        )
+        segment = Segment(
+            id="segment-togetherness",
+            practice_id=practice.id,
+            reference_id=reference.id,
+            start_time=0.0,
+            end_time=800.0,
+            confidence_score=0.9,
+        )
+        session.add_all([reference, practice, segment])
+        session.flush()
+
+        # A two-note chord played 40ms apart -- genuinely out of sync, not
+        # just a byproduct of being clustered in the reference score.
+        session.add_all(
+            [
+                PerformanceNote(
+                    id="pn-together-1",
+                    segment_id=segment.id,
+                    pitch=60,
+                    onset=100.0,
+                    duration=180.0,
+                    velocity=80,
+                    mapped_ref_note_index=0,
+                    cluster_id=1,
+                    error_cost=0.1,
+                ),
+                PerformanceNote(
+                    id="pn-together-2",
+                    segment_id=segment.id,
+                    pitch=64,
+                    onset=140.0,
+                    duration=180.0,
+                    velocity=80,
+                    mapped_ref_note_index=1,
+                    cluster_id=1,
+                    error_cost=0.1,
+                ),
+            ]
+        )
+        session.commit()
+
+        repo = ReferenceRepository(session)
+        rows = repo.get_historical_note_averages("ref-togetherness")
+        by_index = {row["ref_note_index"]: row for row in rows}
+
+        # Cluster mean onset is 120.0; each note is 20ms off it, so
+        # score = 1.0 - 20/25 = 0.2 for both -- a real, sub-1.0 value,
+        # not the always-1.0-if-clustered value the old (buggy) binary
+        # implementation produced.
+        assert by_index[0]["avg_togetherness"] == pytest.approx(0.2)
+        assert by_index[1]["avg_togetherness"] == pytest.approx(0.2)
+
 
 def test_reference_repository_trend_timeline_grouped_by_day(sqlite_engine):
     with Session(sqlite_engine) as session:
