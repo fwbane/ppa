@@ -38,6 +38,19 @@ DEFAULT_DIRECTORY = Path(__file__).resolve().parents[2] / "data" / "performance"
 MIDI_SUFFIXES = {".mid", ".midi"}
 
 
+def _file_created_at(path: Path) -> float:
+    """Earliest OS-reported timestamp for a file.
+
+    Linux has no reliable birth time via os.stat, so this falls back to
+    st_ctime (inode metadata change time) -- still a better guess than
+    st_mtime for files that were just copied into place, since copying
+    across filesystems (as with a fresh `cp` into data/performance) can
+    reset mtime to the copy time.
+    """
+    stat = path.stat()
+    return getattr(stat, "st_birthtime", stat.st_ctime)
+
+
 def main() -> None:
     directory = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_DIRECTORY
     midi_paths = sorted(p for p in directory.iterdir() if p.suffix.lower() in MIDI_SUFFIXES)
@@ -78,7 +91,7 @@ def main() -> None:
                 filename=path.name,
                 duration_ms=metadata.total_duration_ms,
                 audio_url=str(path),
-                performed_at=_infer_performed_at(path.name, None),
+                performed_at=_infer_performed_at(path.name, None, file_created_at=_file_created_at(path)),
             )
             session.add(practice)
             session.flush()

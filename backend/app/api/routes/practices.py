@@ -774,7 +774,7 @@ def _recompute_reference_note_averages(*, db: Session, reference_id: str) -> Non
     reference.note_averages = ReferenceRepository(db).get_historical_note_averages(reference_id)
 
 
-_FILENAME_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:[_\-]|\.|$)")
+_FILENAME_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?!\d)")
 
 
 def _parse_date_from_filename(filename: str) -> datetime | None:
@@ -789,10 +789,16 @@ def _parse_date_from_filename(filename: str) -> datetime | None:
         return None
 
 
-def _infer_performed_at(filename: str, client_modified_at: float | None) -> datetime:
-    """Best-effort practice date: browser file mtime, then filename, then upload time.
+def _infer_performed_at(
+    filename: str,
+    client_modified_at: float | None,
+    *,
+    file_created_at: float | None = None,
+) -> datetime:
+    """Best-effort practice date: browser file mtime, then filename, then file
+    creation time, then upload time.
 
-    Upload time (the default if neither source is available/valid) is
+    Upload time (the default if no other source is available/valid) is
     almost never the actual practice date -- it's just when the file
     happened to be uploaded to this app.
     """
@@ -807,6 +813,14 @@ def _infer_performed_at(filename: str, client_modified_at: float | None) -> date
     from_filename = _parse_date_from_filename(filename)
     if from_filename is not None:
         return from_filename
+
+    if file_created_at:
+        try:
+            from_created = datetime.fromtimestamp(file_created_at, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            from_created = None
+        if from_created is not None and 1990 <= from_created.year <= datetime.now(timezone.utc).year + 1:
+            return from_created
 
     return datetime.now(timezone.utc)
 

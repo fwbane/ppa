@@ -10,8 +10,6 @@ Run as `python scripts/backfill_performed_at_from_filename.py`.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import re
 import sys
 from pathlib import Path
 
@@ -19,21 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select  # noqa: E402
 
+from app.api.routes.practices import _parse_date_from_filename  # noqa: E402
 from app.db.models import PracticeSession  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
-
-_FILENAME_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:[_\-]|\.|$)")
-
-
-def _parse_date_from_filename(filename: str) -> datetime | None:
-    match = _FILENAME_DATE_RE.match(filename)
-    if not match:
-        return None
-    year, month, day = (int(part) for part in match.groups())
-    try:
-        return datetime(year, month, day, tzinfo=timezone.utc)
-    except ValueError:
-        return None
 
 
 def main() -> None:

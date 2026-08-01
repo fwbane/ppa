@@ -55,6 +55,20 @@ The probe's second half found the actual cause: 85% of that loss sits in pairs w
 reference note is within ±300ms, i.e. baseline collecting credit for pairing the wrong instance. On
 unambiguous pairs the gap is −1.0%.
 
+## `blended_timing_probe.py`
+
+Not an analysis against real data — a **viewer** for the synthetic scenarios in
+`timing_error_blend_plan.md`. `test_timing_error_blend.py` proves the candidate
+blend (`alignment_eval.blended_timing`) matches its hand-derived formulas, but
+a green pytest run only shows pass/fail; this probe rebuilds the same fixtures
+and prints the actual measure-anchored vs. blended values per note so they can
+be read directly. Takes `--w` (default `0.25 0.5 0.75`) to print multiple
+blend weights side by side.
+
+```bash
+uv run --extra dev python alignment_eval/probes/blended_timing_probe.py --w 0.5
+```
+
 ## `export_grouping_view.py` + `grouping_view_template.html`
 
 Not an analysis — a **viewer**. Emits a standalone HTML page showing reference notes as hollow outlines

@@ -21,6 +21,14 @@ plumbing on top. Do **not** redefine metrics or ground truth — reuse them.
   `list[MetricDelta]` (regressions first); `has_regression`; `metric_direction`
   (leaf-based; already knows higher/lower-is-better). **Namespace metric keys**
   so directions inherit, e.g. `tier1.20241004_scales.identification.precision`.
+- `alignment_eval/probes/` — **not part of this harness**, and not something to
+  wire into it. One-off diagnostics that answer a specific design question
+  against real persisted data and keep the answer re-runnable. See
+  `probes/README.md`. Relevant to Tier 1 only as a warning: the existing probes
+  label ground truth from `mapped_ref_note_index`, which is circular, and their
+  READMEs point at `perturbations.roll_chords` / `compress_time_range` as the
+  non-circular replacement — those two builders are the right ground truth for
+  any chord-grouping question the manifest ends up covering.
 
 ## Loading real data (offline, no server)
 
