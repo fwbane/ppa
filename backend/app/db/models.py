@@ -32,6 +32,19 @@ class ReferencePiece(Base):
     coarse_seed_signature: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
     timing_metadata: Mapped[dict | None] = mapped_column(JSON)
     seed_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # NULL for real repertoire (Bach, Beethoven, ...). Set only for a row that
+    # was materialized from a recognized scale/arpeggio interval pattern
+    # rather than ingested from a hand-authored MIDI file -- see
+    # app.services.pattern_reference_service.resolve_pattern_reference.
+    # Indexed because resolution filters on it directly on every practice
+    # upload that contains a drill.
+    pattern_family: Mapped[str | None] = mapped_column(String(64), index=True)
+    # Keys: tonic_pc, start_pitch, octaves, repeat_apex, tail_trim -- exactly
+    # the parameters synthesize_pattern_notes needs to reproduce this row's
+    # notes. Kept as one JSON blob rather than five columns because these are
+    # write-once, read-together, and only ever filtered via JSON path
+    # expressions in resolve_pattern_reference's smallest-covering-row query.
+    pattern_params: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
