@@ -496,7 +496,6 @@ version = "0.9.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
-    { name = "dtaidistance" },
     { name = "fastapi" },
     { name = "mido" },
     { name = "numpy" },
@@ -510,6 +509,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "dtaidistance" },
     { name = "httpx" },
     { name = "pytest" },
     { name = "pyyaml" },
@@ -518,7 +518,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.13.0,<2.0.0" },
-    { name = "dtaidistance", specifier = ">=2.3.12,<3.0.0" },
+    { name = "dtaidistance", marker = "extra == 'dev'", specifier = ">=2.3.12,<3.0.0" },
     { name = "fastapi", specifier = ">=0.115.0,<1.0.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0,<1.0.0" },
     { name = "mido", specifier = ">=1.3.0,<2.0.0" },

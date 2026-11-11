@@ -21,8 +21,6 @@ Copyright 2025-2026
 
 Piano Practice Analyzer (PPA) is a tool for analyzing piano practice sessions. It compares MIDI recordings of your practice against reference pieces from a library, identifying which pieces were played, detecting timing errors, missed notes, and extra notes, and giving detailed feedback on accuracy and timing deviations.
 
-> **Note:** this branch (`rewrite`) is a from-scratch rewrite of the backend and an adaptation of the frontend to match it. The alignment engine, API contract, and database schema are all new relative to `main`. See [Architecture](#-architecture) below for what changed and why.
-
 **Key Features:**
 - Upload and analyze MIDI practice recordings
 - Automatic detection of reference pieces within a practice session, including repeated/partial takes

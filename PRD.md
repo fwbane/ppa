@@ -1,7 +1,3 @@
-Here is a draft of the Product Requirements Document (PRD) based on your specifications. I have structured it to be clear and actionable for development, and I’ve included some preliminary mathematical definitions for your analytical modes to help solidify the backend logic.
-
----
-
 # Product Requirements Document: Piano Practice Analysis Platform
 
 ## 1. Product Overview
@@ -93,7 +89,3 @@ Upon successful alignment, the backend must generate and store the following met
   - *Proposed Metric:* Can be calculated using the discrete second derivative ("jerk") of the velocity sequence, $\Delta^2 v_n = v_{n+1} - 2v_n + v_{n-1}$, or by measuring the variance of velocities within a localized 50ms window. High variance = low evenness.
 - **Tempo Evenness:** Measures the stability of the playing speed.
   - *Proposed Metric:* Track the change in the local time ratio. Let the ratio at note $n$ be $R_n = \frac{t_{p,n} - t_{p, n-10}}{t_{r,n} - t_{r, n-10}}$. Tempo evenness is determined by the variance or the first derivative of $R_n$ over time. A constant $R_n$ (even if it equals 0.5) indicates high evenness.
-
----
-
-Regarding the backend alignment—since the standard DTW with local window sorting wasn't entirely satisfactory for handling sequence variations and polyphony, would you like to explore alternative sequence alignment algorithms (like an adapted Needleman-Wunsch or a Hidden Markov Model approach) to include in the PRD's technical requirements?

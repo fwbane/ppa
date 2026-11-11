@@ -16,8 +16,8 @@ interface:
   assignment, which is what correctly handles rolled-vs-block chords,
   swapped note order, and one-wrong-note-in-a-chord.
 
-Kept as ``DTWSequenceAligner`` for interface/import stability even though
-the algorithm is no longer classic DTW.
+Named ``ChordSequenceAligner``; ``DTWSequenceAligner`` is kept as an alias
+for import stability, since the algorithm is no longer classic DTW.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from app.alignment.note_assignment import assign_notes_for_chord_pair
 from app.schemas.note import NoteEvent, SegmentBoundary
 
 
-class DTWSequenceAligner(SequenceAligner):
+class ChordSequenceAligner(SequenceAligner):
     """Chord-set affine-gap local alignment, with windowed Hungarian note assignment."""
 
     def __init__(
@@ -566,3 +566,7 @@ class DTWSequenceAligner(SequenceAligner):
         if "scale" in normalized:
             return "scale"
         return "default"
+
+
+# Backwards-compatible name; the algorithm is no longer classic DTW.
+DTWSequenceAligner = ChordSequenceAligner
