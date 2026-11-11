@@ -218,3 +218,27 @@ def test_list_query_counts_do_not_grow_with_rows(env):
     assert references_large == references_small
     assert practices_large <= 3
     assert references_large <= 4
+
+
+def test_segment_performance_404s_when_practice_row_is_missing(env):
+    """The segment endpoint reads the practice for its filename. SQLite does not
+    enforce the foreign key here, so an orphaned segment is answered with a 404
+    rather than a 500."""
+    client, Session, _ = env
+    _populate(Session, n_practices=1, n_references=1)
+    with Session() as db:
+        orphan = Segment(practice_id="ghost", reference_id="ref-0", start_time=0.0, end_time=500.0)
+        db.add(orphan)
+        db.commit()
+        orphan_id = orphan.id
+        valid_id = db.scalars(select(Segment.id).where(Segment.practice_id == "prac-0")).first()
+
+    response = client.get(f"/api/practices/ghost/segments/{orphan_id}/performance")
+    assert response.status_code == 404
+    assert response.json()["error"] == "practice_not_found"
+
+    # A segment whose practice exists is unaffected by the new lookup.
+    valid = client.get(f"/api/practices/prac-0/segments/{valid_id}/performance")
+    assert valid.status_code == 200
+    assert valid.json()["practice_filename"] == "p0.mid"
+    assert valid.json()["reference_title"] == "Piece 0"
