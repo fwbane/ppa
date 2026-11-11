@@ -473,3 +473,76 @@ def test_pooled_accuracy_and_coverage_are_weighted_by_segment_size():
     assert pooled.reference_note_count == 16
     assert pooled.attempted_reference_note_count == 10
     assert pooled.execution_score_percent == pytest.approx(90.0)
+
+
+def test_dynamic_jerkiness_explicit_none_matches_default():
+    practice = [
+        _note(f"p{i}", 48 + (i * 7) % 30, i * 100.0, velocity=40 + (i * 37) % 80)
+        for i in range(30)
+    ]
+    pairs = [(i, i) for i in range(30)]
+
+    default = compute_dynamic_jerkiness(pairs, practice)
+    explicit = compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=None)
+
+    assert explicit == default
+    for idx in range(1, 29):
+        velocities = (practice[idx - 1].velocity, practice[idx].velocity, practice[idx + 1].velocity)
+        assert default[idx] == abs(velocities[2] - 2 * velocities[1] + velocities[0]) / 127.0
+    assert default[0] == 0.0 and default[29] == 0.0
+
+
+def _alternating_hands(count: int):
+    """Melody (high, velocity 90) alternating with accompaniment (low, velocity 40)."""
+    practice = []
+    for i in range(count):
+        if i % 2 == 0:
+            practice.append(_note(f"p{i}", 72 + (i // 2) % 5, i * 100.0, velocity=90))
+        else:
+            practice.append(_note(f"p{i}", 48 + (i // 2) % 5, i * 100.0, velocity=40))
+    return practice, [(i, i) for i in range(count)]
+
+
+def test_dynamic_jerkiness_register_aware_ignores_alternating_hands():
+    practice, pairs = _alternating_hands(40)
+
+    adjacent = compute_dynamic_jerkiness(pairs, practice)
+    register = compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=7)
+
+    # Adjacent neighbours compare melody with accompaniment: |40 - 180 + 40| / 127.
+    assert adjacent[10] == pytest.approx(100.0 / 127.0)
+    assert sum(adjacent.values()) / len(adjacent) > 0.7
+    assert max(register.values()) == pytest.approx(0.0)
+
+
+def test_dynamic_jerkiness_register_aware_detects_spike_within_register():
+    practice, pairs = _alternating_hands(40)
+    spike_idx = 20  # a melody note
+    practice[spike_idx] = _note("spike", practice[spike_idx].pitch, practice[spike_idx].onset, velocity=127)
+
+    register = compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=7)
+
+    # Spike compared with its melody neighbours: |90 - 254 + 90| / 127.
+    assert register[spike_idx] == pytest.approx(74.0 / 127.0)
+    # Neighbouring melody notes see it too; accompaniment does not.
+    assert register[spike_idx - 2] == pytest.approx(37.0 / 127.0)
+    assert register[spike_idx + 2] == pytest.approx(37.0 / 127.0)
+    assert register[spike_idx - 1] == pytest.approx(0.0)
+    assert register[spike_idx + 1] == pytest.approx(0.0)
+
+
+def test_dynamic_jerkiness_register_aware_window_and_missing_neighbours():
+    # A lone high note among low notes has no in-register neighbour within the window.
+    practice = [_note(f"p{i}", 48, i * 100.0, velocity=60) for i in range(5)]
+    practice[2] = _note("high", 84, 200.0, velocity=100)
+    pairs = [(i, i) for i in range(5)]
+
+    register = compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=7)
+    assert register[2] == 0.0
+    # Low note 1 skips the high note and uses note 3 as its next neighbour.
+    assert register[1] == pytest.approx(0.0)
+
+    # With a window of 1 the skip is not allowed, so note 1 has no next neighbour.
+    practice[3] = _note("p3", 48, 300.0, velocity=20)
+    assert compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=7)[1] == pytest.approx(40.0 / 127.0)
+    assert compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=7, neighbour_window=1)[1] == 0.0

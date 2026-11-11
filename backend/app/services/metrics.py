@@ -202,10 +202,50 @@ def compute_expected_start_times(
 def compute_dynamic_jerkiness(
     ordered_alignment_pairs: list[tuple[int, int]],
     practice_notes: list[NoteEvent],
+    max_pitch_distance: int | None = None,
+    neighbour_window: int = 8,
 ) -> dict[int, float]:
-    """Compute velocity jerk magnitude per aligned note."""
+    """Compute velocity jerk magnitude per aligned note.
+
+    Jerk is ``abs(v_next - 2 * v_n + v_prev) / 127``. With
+    ``max_pitch_distance=None`` the neighbours are simply the adjacent pairs in
+    ``ordered_alignment_pairs`` (and the first and last pair get 0).
+
+    With ``max_pitch_distance`` set, neighbours are register-aware so that
+    alternating melody and accompaniment notes are not compared with each
+    other: the previous neighbour is the nearest earlier pair among the
+    preceding ``neighbour_window`` pairs whose practice pitch is within
+    ``max_pitch_distance`` semitones of note ``n``'s, and the next neighbour is
+    the same looking forward. Pairs sharing a reference onset (chord notes) are
+    eligible neighbours, exactly as in the adjacent-pair definition. Jerk is 0
+    when either neighbour is missing.
+    """
     jerk_by_practice_idx: dict[int, float] = {}
     if not ordered_alignment_pairs:
+        return jerk_by_practice_idx
+
+    if max_pitch_distance is not None:
+        count = len(ordered_alignment_pairs)
+        for idx, (practice_idx, _) in enumerate(ordered_alignment_pairs):
+            current = practice_notes[practice_idx]
+            prev_velocity: int | None = None
+            for other in range(idx - 1, max(idx - neighbour_window, 0) - 1, -1):
+                candidate = practice_notes[ordered_alignment_pairs[other][0]]
+                if abs(candidate.pitch - current.pitch) <= max_pitch_distance:
+                    prev_velocity = candidate.velocity
+                    break
+            next_velocity: int | None = None
+            for other in range(idx + 1, min(idx + neighbour_window, count - 1) + 1):
+                candidate = practice_notes[ordered_alignment_pairs[other][0]]
+                if abs(candidate.pitch - current.pitch) <= max_pitch_distance:
+                    next_velocity = candidate.velocity
+                    break
+            if prev_velocity is None or next_velocity is None:
+                jerk_by_practice_idx[practice_idx] = 0.0
+                continue
+            jerk_by_practice_idx[practice_idx] = (
+                abs(next_velocity - (2 * current.velocity) + prev_velocity) / 127.0
+            )
         return jerk_by_practice_idx
 
     for idx, (practice_idx, _) in enumerate(ordered_alignment_pairs):
