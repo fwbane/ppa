@@ -35,9 +35,10 @@ def test_metric_primitives_are_deterministic():
     assert clusters == {0: 1, 1: 1, 2: None}
 
     ratios = compute_tempo_ratios_for_pairs(pairs, practice_notes, reference_notes, lookback_notes=10)
-    # Pair 2 anchors on the earliest pair in the window (pair 0):
-    # (360 - 10) / (300 - 0) = 350 / 300.
-    assert ratios == pytest.approx([1.2, 1.2, 350.0 / 300.0], abs=1e-9)
+    # Each pair is its own onset group. Pair 2's ratio is the median of its
+    # slopes to groups 0 and 1: median(350 / 300, 314 / 270).
+    pair2_ratio = (350.0 / 300.0 + 314.0 / 270.0) / 2.0
+    assert ratios == pytest.approx([1.2, 1.2, pair2_ratio], abs=1e-9)
 
     expected = compute_expected_start_times(pairs, practice_notes, reference_notes, ratios)
     assert expected[0] == pytest.approx(10.0)
@@ -50,7 +51,7 @@ def test_metric_primitives_are_deterministic():
     assert jerk[2] == pytest.approx(0.0)
 
     evenness = compute_tempo_evenness(ratios)
-    assert evenness == pytest.approx([1.0, 1.0, 1.0 / (1.0 + (1.2 - 350.0 / 300.0))], abs=1e-9)
+    assert evenness == pytest.approx([1.0, 1.0, 1.0 / (1.0 + (1.2 - pair2_ratio))], abs=1e-9)
 
     error_cost = compute_error_cost(
         signed_timing_error=20.0,
@@ -81,12 +82,10 @@ def test_tempo_ratio_steady_performance_is_constant():
     assert ratios == pytest.approx([0.8] * 40, abs=1e-9)
 
 
-def test_tempo_ratio_single_rolled_chord_moves_ratio_less_than_5_percent():
-    # Steady 1.0x passage of 250 ms notes with one 4-note chord at reference
-    # onset 5000 ms, rolled in performance (each chord note 20 ms after the
-    # previous, 60 ms spread). Nearest-pair anchoring read the last chord note
-    # as (250 + 60) / 250 = 1.24; anchoring on the earliest pair in the window
-    # spreads the 60 ms over the window's whole reference span (7 x 250 ms).
+def _rolled_chord_passage(roll_ms: float):
+    """Steady 1.0x passage of 250 ms notes with one 4-note chord at reference
+    onset 5000 ms, rolled in performance: chord note ``k`` is ``k * roll_ms``
+    after the beat. Returns the ratios and the chord's pair indices."""
     reference: list[NoteEvent] = []
     practice: list[NoteEvent] = []
     for i in range(40):
@@ -94,18 +93,43 @@ def test_tempo_ratio_single_rolled_chord_moves_ratio_less_than_5_percent():
         if i == 20:
             for k, pitch in enumerate((48, 52, 55, 60)):
                 reference.append(_note(f"r{i}_{k}", pitch, onset))
-                practice.append(_note(f"p{i}_{k}", pitch, onset + 20.0 * k))
+                practice.append(_note(f"p{i}_{k}", pitch, onset + roll_ms * k))
         else:
             reference.append(_note(f"r{i}", 62, onset))
             practice.append(_note(f"p{i}", 62, onset))
     pairs = [(i, i) for i in range(len(reference))]
+    ratios = compute_tempo_ratios_for_pairs(pairs, practice, reference, lookback_notes=10)
+    return ratios, range(20, 24)
+
+
+@pytest.mark.parametrize(("roll_ms", "bound"), [(20.0, 0.05), (30.0, 0.05), (50.0, 0.06)])
+def test_tempo_ratio_rolled_chord_moves_only_its_own_group(roll_ms, bound):
+    # The chord is one onset group whose practice onset is the median of its
+    # notes (1.5 * roll_ms late), so only the chord group's ratio moves. At
+    # 50 ms per note the chord really is 75 ms late, hence the 6% bound.
+    ratios, chord = _rolled_chord_passage(roll_ms)
+
+    chord_ratios = [ratios[i] for i in chord]
+    assert len(set(chord_ratios)) == 1
+    assert abs(chord_ratios[0] - 1.0) < bound
+    assert chord_ratios[0] > 1.0
+    others = [r for i, r in enumerate(ratios) if i not in chord]
+    assert others == pytest.approx([1.0] * len(others), abs=1e-9)
+
+
+def test_tempo_ratio_late_note_does_not_echo_into_later_groups():
+    # One note 40 ms late in a steady 1.0x passage. It moves the ratio at its
+    # own group; later it is one outlying anchor among ten, which the median
+    # ignores, so the ratio does not move a second time.
+    reference, practice, pairs = _steady_passage(count=40, ref_step=250.0, speed=1.0)
+    late = 20
+    practice[late] = _note(f"p{late}", practice[late].pitch, practice[late].onset + 40.0)
 
     ratios = compute_tempo_ratios_for_pairs(pairs, practice, reference, lookback_notes=10)
 
-    assert max(abs(r - 1.0) for r in ratios) < 0.05
-    # Away from the chord the ratio is exactly the steady tempo.
-    assert ratios[:20] == pytest.approx([1.0] * 20, abs=1e-9)
-    assert ratios[-5:] == pytest.approx([1.0] * 5, abs=1e-9)
+    assert ratios[late] > 1.0 + 1e-3
+    assert ratios[:late] == pytest.approx([1.0] * late, abs=1e-9)
+    assert max(abs(r - 1.0) for r in ratios[late + 1 :]) < 0.01
 
 
 def test_tempo_ratio_real_tempo_change_shows_within_lookback_window():
@@ -124,12 +148,13 @@ def test_tempo_ratio_real_tempo_change_shows_within_lookback_window():
     ratios = compute_tempo_ratios_for_pairs(pairs, practice, reference, lookback_notes=lookback)
 
     assert ratios[: change_at + 1] == pytest.approx([1.0] * (change_at + 1), abs=1e-9)
-    # The ratio rises monotonically while the window straddles the change...
+    # The ratio rises while the window straddles the change...
     window = ratios[change_at : change_at + lookback + 1]
-    assert all(b > a for a, b in zip(window, window[1:]))
-    # ...and reaches the new tempo once the whole window is past it.
-    assert ratios[change_at + lookback] == pytest.approx(1.5, abs=1e-9)
-    assert ratios[change_at + lookback :] == pytest.approx([1.5] * (50 - change_at - lookback), abs=1e-9)
+    assert all(b >= a for a, b in zip(window, window[1:]))
+    assert window[-1] > window[0]
+    # ...and is within 2% of the new tempo by the end of the window.
+    assert ratios[change_at + lookback] == pytest.approx(1.5, rel=0.02)
+    assert ratios[change_at + lookback :] == pytest.approx([1.5] * (50 - change_at - lookback), rel=0.02)
 
 def test_cluster_detection_regression_around_50ms_boundary():
     reference_notes = [

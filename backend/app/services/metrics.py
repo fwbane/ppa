@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from statistics import fmean
+from statistics import fmean, median
 
 from app.schemas.note import AlignedNote, NoteEvent
 from app.services.measure_timing import assign_measure_indices, reference_measure_starts_ms
@@ -66,18 +66,21 @@ def compute_tempo_ratios_for_pairs(
 ) -> list[float]:
     """Compute local tempo ratio R_n across aligned note pairs.
 
-    For pair ``n`` the anchor is the *earliest* pair among the previous
-    ``lookback_notes`` pairs whose reference onset differs from pair ``n``'s
-    by more than 1e-9 ms, and
-    ``R_n = (practice_onset_n - practice_onset_anchor) /
-    (ref_onset_n - ref_onset_anchor)``, floored at 1e-6. Anchoring on the
-    earliest pair (rather than the nearest one) averages the tempo over the
-    whole window, so a single rolled chord or early/late note moves R_n only
-    slightly. With no valid anchor the previous ratio is carried forward
-    (``initial_ratio`` for the first pair).
+    Consecutive pairs whose reference onsets are within 1e-9 ms of the
+    group's first pair form an *onset group* (a chord). A group's reference
+    onset is that shared value; its practice onset is the median of its
+    pairs' practice onsets, so a rolled chord counts once, at its middle.
 
-    Callers pass pairs sorted by reference onset, so the denominator is
-    positive; the 1e-6 floor still guards an out-of-order input.
+    For group ``g`` the anchors are the previous ``lookback_notes`` onset
+    groups (the parameter counts onset groups, not pairs). For each anchor
+    ``a`` with a positive reference difference the slope is
+    ``(practice_onset_g - practice_onset_a) / (ref_onset_g - ref_onset_a)``,
+    and the group's ratio is the median of these slopes, floored at 1e-6.
+    The median means one early/late group moves its own ratio but not later
+    ones, where it is a single outlying anchor. Every pair in a group gets
+    the group's ratio. The first group uses ``initial_ratio``; a group with
+    no anchor at a positive reference difference carries the previous ratio
+    forward.
     """
     if not ordered_alignment_pairs:
         return []
@@ -93,26 +96,29 @@ def compute_tempo_ratios_for_pairs(
             initial_ratio = max(practice_delta / ref_delta, 1e-6)
             break
 
+    # (reference onset, practice onsets) per onset group, in arrival order.
+    groups: list[tuple[float, list[float]]] = []
+    for practice_idx, reference_idx in ordered_alignment_pairs:
+        ref_onset = reference_notes[reference_idx].onset
+        practice_onset = practice_notes[practice_idx].onset
+        if groups and abs(ref_onset - groups[-1][0]) <= 1e-9:
+            groups[-1][1].append(practice_onset)
+        else:
+            groups.append((ref_onset, [practice_onset]))
+    group_onsets = [(ref_onset, median(practice_onsets)) for ref_onset, practice_onsets in groups]
+
     ratios: list[float] = []
-    for idx, (practice_idx, reference_idx) in enumerate(ordered_alignment_pairs):
-        current_practice = practice_notes[practice_idx]
-        current_reference = reference_notes[reference_idx]
-
-        search_start = max(0, idx - lookback_notes)
-        ratio = ratios[-1] if ratios else initial_ratio
-        for anchor_idx in range(search_start, idx):
-            anchor_practice_idx, anchor_reference_idx = ordered_alignment_pairs[anchor_idx]
-            anchor_practice = practice_notes[anchor_practice_idx]
-            anchor_reference = reference_notes[anchor_reference_idx]
-
-            ref_delta = current_reference.onset - anchor_reference.onset
-            if abs(ref_delta) <= 1e-9:
-                continue
-
-            practice_delta = current_practice.onset - anchor_practice.onset
-            ratio = max(practice_delta / ref_delta, 1e-6)
-            break
-        ratios.append(ratio)
+    ratio = initial_ratio
+    for group_idx, (ref_onset, practice_onset) in enumerate(group_onsets):
+        if group_idx > 0:
+            slopes = [
+                (practice_onset - anchor_practice) / (ref_onset - anchor_ref)
+                for anchor_ref, anchor_practice in group_onsets[max(0, group_idx - lookback_notes) : group_idx]
+                if ref_onset - anchor_ref > 1e-9
+            ]
+            if slopes:
+                ratio = max(median(slopes), 1e-6)
+        ratios.extend([ratio] * len(groups[group_idx][1]))
 
     return ratios
 
