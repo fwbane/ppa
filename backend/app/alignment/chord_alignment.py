@@ -11,9 +11,8 @@ It is not vectorized: the affine-gap recurrence has a sequential dependency
 along each row that numpy cannot remove, and at the sequence lengths this
 app deals with (hundreds to low thousands of chord-events), a plain nested
 loop is both fast enough and far easier to verify against the algorithm's
-textbook definition than a partially-vectorized hybrid. Revisit with
-banding or a compiled inner loop only if profiling on real data shows this
-is a bottleneck.
+textbook definition than a partially-vectorized hybrid. Banding or a
+compiled inner loop are the next options if this becomes a bottleneck again.
 
 Two cheap savings are applied without changing any result: distances are
 looked up in a per-call table built once per distinct (query, series) item
@@ -96,7 +95,10 @@ def _score_table(
     """Precompute the diagonal score of every distinct (query, series) pair.
 
     ``distance_fn`` is called once per distinct pair instead of once per DP
-    cell (the sequences repeat a small set of chords many times). The table
+    cell (the sequences repeat a small set of chords many times). This
+    assumes items are hashable, equal items have equal distances, and
+    ``distance_fn`` is pure; it may also be called for pairs that only occur
+    at masked positions. The table
     entry is computed with exactly the expression the DP used per cell,
     ``(1.0 - distance) * scale - mismatch_penalty``, so results are
     bit-identical. Column ``masked_id`` (one past the last distinct series
