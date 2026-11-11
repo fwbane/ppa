@@ -163,3 +163,16 @@ def test_upload_and_notes_window_endpoint_load_smoke():
         app.dependency_overrides.clear()
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+
+def test_app_sqlite_engine_waits_for_and_does_not_block_on_background_writer():
+    """Upload analysis writes from a background thread while requests read.
+
+    Without these settings a reader got "database is locked" (HTTP 500) while
+    the analysis transaction was being written.
+    """
+    from app.db.session import get_engine
+
+    with get_engine().connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 30_000
+        assert connection.exec_driver_sql("PRAGMA cache_size").scalar() == -64 * 1024
