@@ -103,6 +103,11 @@ function durationMode(note) {
 }
 
 function dynamicsMode(note) {
+  // null = not measured: the note has no same-register neighbour on one side
+  // (backend compute_dynamic_jerkiness), which is not the same as smooth.
+  if (note.dynamic_jerkiness == null) {
+    return { value: null, notMeasured: 'jerkiness not measured (no same-register neighbour)' }
+  }
   return {
     value: note.dynamic_jerkiness,
     signed: false,
@@ -182,8 +187,8 @@ const MODE_HANDLERS = {
   cluster: { compute: clusterMode, buildBaseline: buildClusterBaseline },
 }
 
-function colorForResult({ value, signed, thresholds, unclustered }) {
-  if (unclustered) return UNCLUSTERED_COLOR
+function colorForResult({ value, signed, thresholds, unclustered, notMeasured }) {
+  if (unclustered || notMeasured) return UNCLUSTERED_COLOR
   if (value == null || !Number.isFinite(value)) return BAND_COLORS[0]
   const band = signed ? signedBand(value, thresholds) : magnitudeBand(Math.abs(value), thresholds)
   return BAND_COLORS[band]
@@ -219,9 +224,11 @@ function colorOneNote(note, mode, baseline, { missed = false, extra = false } = 
   const color = colorForResult(result)
   const detail = result.unclustered
     ? 'not part of a chord cluster'
-    : result.value == null
-      ? 'no data'
-      : result.describe(result.value)
+    : result.notMeasured
+      ? result.notMeasured
+      : result.value == null
+        ? 'no data'
+        : result.describe(result.value)
   return {
     color,
     opacity: 1,

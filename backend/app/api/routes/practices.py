@@ -597,9 +597,10 @@ def _build_performance_detail_response(
             6,
         )
         note.duration_error = round(sum(item.duration_error or 0.0 for item in aligned_group) / len(aligned_group), 6)
-        note.dynamic_jerkiness = round(
-            sum(item.dynamic_jerkiness or 0.0 for item in aligned_group) / len(aligned_group),
-            6,
+        # None = not measured (no same-register neighbour); average only measured values.
+        jerkiness_values = [item.dynamic_jerkiness for item in aligned_group if item.dynamic_jerkiness is not None]
+        note.dynamic_jerkiness = (
+            round(sum(jerkiness_values) / len(jerkiness_values), 6) if jerkiness_values else None
         )
         note.tempo_evenness = round(sum(item.tempo_evenness or 0.0 for item in aligned_group) / len(aligned_group), 6)
         note.tempo_ratio_delta = round(

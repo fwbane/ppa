@@ -208,9 +208,10 @@ def compute_expected_start_times(
 def compute_dynamic_jerkiness(
     ordered_alignment_pairs: list[tuple[int, int]],
     practice_notes: list[NoteEvent],
+    reference_notes: list[NoteEvent] | None = None,
     max_pitch_distance: int | None = None,
-    neighbour_window: int = 8,
-) -> dict[int, float]:
+    neighbour_window: int | None = None,
+) -> dict[int, float | None]:
     """Compute velocity jerk magnitude per aligned note.
 
     Jerk is ``abs(v_next - 2 * v_n + v_prev) / 127``. With
@@ -220,37 +221,47 @@ def compute_dynamic_jerkiness(
     With ``max_pitch_distance`` set, neighbours are register-aware so that
     alternating melody and accompaniment notes are not compared with each
     other: the previous neighbour is the nearest earlier pair among the
-    preceding ``neighbour_window`` pairs whose practice pitch is within
-    ``max_pitch_distance`` semitones of note ``n``'s, and the next neighbour is
-    the same looking forward. Pairs sharing a reference onset (chord notes) are
-    eligible neighbours, exactly as in the adjacent-pair definition. Jerk is 0
-    when either neighbour is missing.
+    preceding ``neighbour_window`` pairs (default 16) whose practice pitch is
+    within ``max_pitch_distance`` semitones of note ``n``'s, and the next
+    neighbour is the same looking forward. Chord mates -- pairs whose reference
+    onset is within ``1e-9`` of note ``n``'s -- are never neighbours (they
+    still count towards the window), so the value measures change over time,
+    not voicing. ``reference_notes`` is required in this mode for those
+    onsets. A note missing either neighbour gets ``None`` (no measurement),
+    not 0.
     """
-    jerk_by_practice_idx: dict[int, float] = {}
+    jerk_by_practice_idx: dict[int, float | None] = {}
     if not ordered_alignment_pairs:
         return jerk_by_practice_idx
 
     if max_pitch_distance is not None:
+        if reference_notes is None:
+            raise ValueError("reference_notes is required when max_pitch_distance is set")
+        window = 16 if neighbour_window is None else neighbour_window
         count = len(ordered_alignment_pairs)
+
+        def find_neighbour(idx: int, others: range) -> int | None:
+            practice_idx, reference_idx = ordered_alignment_pairs[idx]
+            pitch = practice_notes[practice_idx].pitch
+            onset = reference_notes[reference_idx].onset
+            for other in others:
+                other_practice_idx, other_reference_idx = ordered_alignment_pairs[other]
+                if abs(reference_notes[other_reference_idx].onset - onset) <= 1e-9:
+                    continue
+                candidate = practice_notes[other_practice_idx]
+                if abs(candidate.pitch - pitch) <= max_pitch_distance:
+                    return candidate.velocity
+            return None
+
         for idx, (practice_idx, _) in enumerate(ordered_alignment_pairs):
-            current = practice_notes[practice_idx]
-            prev_velocity: int | None = None
-            for other in range(idx - 1, max(idx - neighbour_window, 0) - 1, -1):
-                candidate = practice_notes[ordered_alignment_pairs[other][0]]
-                if abs(candidate.pitch - current.pitch) <= max_pitch_distance:
-                    prev_velocity = candidate.velocity
-                    break
-            next_velocity: int | None = None
-            for other in range(idx + 1, min(idx + neighbour_window, count - 1) + 1):
-                candidate = practice_notes[ordered_alignment_pairs[other][0]]
-                if abs(candidate.pitch - current.pitch) <= max_pitch_distance:
-                    next_velocity = candidate.velocity
-                    break
+            prev_velocity = find_neighbour(idx, range(idx - 1, max(idx - window, 0) - 1, -1))
+            next_velocity = find_neighbour(idx, range(idx + 1, min(idx + window, count - 1) + 1))
             if prev_velocity is None or next_velocity is None:
-                jerk_by_practice_idx[practice_idx] = 0.0
+                jerk_by_practice_idx[practice_idx] = None
                 continue
+            current_velocity = practice_notes[practice_idx].velocity
             jerk_by_practice_idx[practice_idx] = (
-                abs(next_velocity - (2 * current.velocity) + prev_velocity) / 127.0
+                abs(next_velocity - (2 * current_velocity) + prev_velocity) / 127.0
             )
         return jerk_by_practice_idx
 
@@ -285,16 +296,29 @@ def compute_error_cost(
     pitch_mismatch_error: float,
     duration_error: float,
     reference_duration: float,
-    dynamic_jerkiness: float,
+    dynamic_jerkiness: float | None,
     tempo_evenness: float,
 ) -> float:
-    """Weighted composite error score with bounded normalization."""
+    """Weighted composite error score with bounded normalization.
+
+    ``dynamic_jerkiness=None`` (no same-register neighbour, so not measured)
+    drops the jerkiness term and rescales the remaining weights to sum to 1,
+    rather than scoring the missing measurement as perfectly smooth.
+    """
     timing_component = min(abs(signed_timing_error) / 120.0, 1.0)
     pitch_component = min(abs(pitch_mismatch_error) / 12.0, 1.0)
     duration_component = min(abs(duration_error) / max(reference_duration, 1.0), 1.0)
-    jerkiness_component = min(dynamic_jerkiness, 1.0)
     tempo_component = min(max(1.0 - tempo_evenness, 0.0), 1.0)
 
+    if dynamic_jerkiness is None:
+        return (
+            (0.25 * timing_component)
+            + (0.35 * pitch_component)
+            + (0.10 * duration_component)
+            + (0.15 * tempo_component)
+        ) / 0.85
+
+    jerkiness_component = min(dynamic_jerkiness, 1.0)
     return (
         (0.25 * timing_component)
         + (0.35 * pitch_component)

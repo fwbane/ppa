@@ -99,6 +99,7 @@ class PerformanceAnalyzer:
         jerk_by_practice_idx = compute_dynamic_jerkiness(
             ordered_alignment_pairs=valid_pairs,
             practice_notes=practice_notes,
+            reference_notes=reference_notes,
         )
         evenness = compute_tempo_evenness(ratios=ratios)
         tempo_ratio_delta = compute_tempo_ratio_delta(ratios=ratios)
@@ -117,7 +118,8 @@ class PerformanceAnalyzer:
             pitch_mismatch_error = float(practice_note.pitch - reference_note.pitch)
             expected_duration = reference_note.duration * local_tempo_ratio
             duration_error = practice_note.duration - expected_duration
-            dynamic_jerkiness = jerk_by_practice_idx.get(practice_idx, 0.0)
+            # None = no same-register neighbour (register-aware mode): not measured.
+            dynamic_jerkiness = jerk_by_practice_idx[practice_idx]
             tempo_evenness = evenness[pos] if pos < len(evenness) else 1.0
             note_tempo_ratio_delta = tempo_ratio_delta[pos] if pos < len(tempo_ratio_delta) else 0.0
             error_cost = compute_error_cost(
@@ -142,7 +144,7 @@ class PerformanceAnalyzer:
                     signed_timing_error=round(signed_timing_error, 6),
                     pitch_mismatch_error=round(pitch_mismatch_error, 6),
                     duration_error=round(duration_error, 6),
-                    dynamic_jerkiness=round(dynamic_jerkiness, 6),
+                    dynamic_jerkiness=round(dynamic_jerkiness, 6) if dynamic_jerkiness is not None else None,
                     tempo_evenness=round(tempo_evenness, 6),
                     tempo_ratio_delta=round(note_tempo_ratio_delta, 6),
                     error_cost=round(error_cost, 6),

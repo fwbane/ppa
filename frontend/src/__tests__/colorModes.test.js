@@ -111,6 +111,19 @@ describe('colorPerformanceNotes', () => {
     })
     expect(performanceNotes[0].color).not.toBe(performanceNotes[1].color)
   })
+
+  it('dynamics mode shows unmeasured jerkiness as not measured, not as smooth', () => {
+    const smooth = perfNote({ dynamic_jerkiness: 0 })
+    const unmeasured = perfNote({ dynamic_jerkiness: null, ref_note_index: 1, note_id: 'p2' })
+    const { performanceNotes } = colorPerformanceNotes({
+      referenceNotes: [refNote({ ref_note_index: 0 }), refNote({ ref_note_index: 1, note_index: 1 })],
+      performanceNotes: [smooth, unmeasured],
+      vizType: 'dynamics',
+    })
+    expect(performanceNotes[1].color).not.toBe(performanceNotes[0].color)
+    expect(performanceNotes[1].hover_text).toContain('not measured')
+    expect(performanceNotes[0].hover_text).toContain('jerkiness 0.00')
+  })
 })
 
 describe('colorHistoricalReferenceNotes', () => {

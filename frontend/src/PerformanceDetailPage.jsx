@@ -325,7 +325,11 @@ const PerformanceDetailPage = () => {
     [performance],
   )
   const timingValues = React.useMemo(() => matchedNotes.map((n) => n.signed_timing_error), [matchedNotes])
-  const dynamicsValues = React.useMemo(() => matchedNotes.map((n) => n.dynamic_jerkiness), [matchedNotes])
+  // null jerkiness = not measured (no same-register neighbour); keep it out of the histogram.
+  const dynamicsValues = React.useMemo(
+    () => matchedNotes.map((n) => n.dynamic_jerkiness).filter((v) => v != null),
+    [matchedNotes],
+  )
   const evennessValues = React.useMemo(() => matchedNotes.map((n) => n.tempo_evenness), [matchedNotes])
   const velocityValues = React.useMemo(() => (performance?.performance_notes || []).map((n) => n.velocity), [performance])
   const durationValues = React.useMemo(() => matchedNotes.map((n) => n.duration_error), [matchedNotes])
