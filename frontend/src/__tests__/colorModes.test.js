@@ -90,6 +90,29 @@ describe('colorPerformanceNotes', () => {
     expect(early).not.toBe(late)
   })
 
+  it('evenness mode bands the signed tempo ratio change at 0.01 / 0.02 / 0.05', () => {
+    const colorFor = (tempo_ratio_delta) =>
+      colorPerformanceNotes({
+        referenceNotes: [refNote()],
+        performanceNotes: [perfNote({ tempo_ratio_delta })],
+        vizType: 'evenness',
+      }).performanceNotes[0].color
+    const steady = colorFor(0)
+    // One value inside each tier: steady, slight, moderate, rapid.
+    const accelerating = [0.008, 0.015, 0.03, 0.06].map(colorFor)
+    const slowing = [-0.008, -0.015, -0.03, -0.06].map(colorFor)
+    expect(accelerating[0]).toBe(steady)
+    expect(slowing[0]).toBe(steady)
+    expect(new Set(accelerating).size).toBe(4)
+    expect(new Set(slowing).size).toBe(4)
+    // Same magnitude, opposite direction: different colour in every non-steady tier.
+    for (const tier of [1, 2, 3]) expect(accelerating[tier]).not.toBe(slowing[tier])
+    // Each tier's upper bound is inclusive.
+    expect(colorFor(0.01)).toBe(steady)
+    expect(colorFor(0.02)).toBe(accelerating[1])
+    expect(colorFor(0.05)).toBe(accelerating[2])
+  })
+
   it('velocity mode compares each note against the mean of its own note set', () => {
     const loud = perfNote({ velocity: 120, ref_note_index: 0 })
     const quiet = perfNote({ velocity: 40, ref_note_index: 1, note_id: 'p2' })
