@@ -38,5 +38,6 @@ class SequenceAligner(ABC):
         practice_segment: list[NoteEvent],
         reference_notes: list[NoteEvent],
         reference_title: str | None = None,
+        reference_pattern_family: str | None = None,
     ) -> list[tuple[int, int]]:
         """Return note index pairs mapping practice to reference notes."""

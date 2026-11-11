@@ -109,7 +109,12 @@ def run_tier0(
         for ref_id in available_refs:
             piece = reference_library[ref_id]
             truth = builder(piece.notes)
-            pairs = aligner.fine_align(truth.practice_notes, piece.notes, reference_title=piece.title)
+            pairs = aligner.fine_align(
+                truth.practice_notes,
+                piece.notes,
+                reference_title=piece.title,
+                reference_pattern_family=piece.pattern_family,
+            )
             scores = metrics.pairing_scores(pairs, truth, piece.notes)
             recalls.append(scores["recall"])
             precisions.append(scores["precision"])
@@ -246,7 +251,12 @@ def run_tier1(
                 continue
             best = max(candidates, key=lambda b: b.confidence_score)
             segment = [n for n in practice_notes if best.start_time <= n.onset <= best.end_time]
-            pairs = aligner.fine_align(segment, ref_piece.notes, reference_title=ref_piece.title)
+            pairs = aligner.fine_align(
+                segment,
+                ref_piece.notes,
+                reference_title=ref_piece.title,
+                reference_pattern_family=ref_piece.pattern_family,
+            )
             out_metrics[f"tier1.{key}.{ref_id}.coverage"] = metrics.reference_coverage(pairs, len(ref_piece.notes))
             mono = metrics.monotonicity(pairs, segment, ref_piece.notes)
             out_metrics[f"tier1.{key}.{ref_id}.monotonicity.violations"] = mono["violations"]
@@ -292,7 +302,12 @@ def run_tier2(
         best = max(candidates, key=lambda b: b.confidence_score)
         practice_notes = practice_notes_by_file[filename]
         segment = [n for n in practice_notes if best.start_time <= n.onset <= best.end_time]
-        pairs = aligner.fine_align(segment, ref_piece.notes, reference_title=ref_piece.title)
+        pairs = aligner.fine_align(
+            segment,
+            ref_piece.notes,
+            reference_title=ref_piece.title,
+            reference_pattern_family=ref_piece.pattern_family,
+        )
         return metrics.reference_coverage(pairs, len(ref_piece.notes))
 
     broken_coverage = coverage_for(PRELUDE7_BROKEN_FILE)

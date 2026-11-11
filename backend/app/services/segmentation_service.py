@@ -26,6 +26,7 @@ class SegmentationService:
         segment: SegmentBoundary,
         reference_notes: list[NoteEvent],
         reference_title: str | None = None,
+        reference_pattern_family: str | None = None,
     ) -> list[tuple[int, int]]:
         segment_pairs = [
             (idx, note)
@@ -40,6 +41,7 @@ class SegmentationService:
             practice_segment=local_notes,
             reference_notes=reference_notes,
             reference_title=reference_title,
+            reference_pattern_family=reference_pattern_family,
         )
 
         # Convert segment-local note indexes back to practice-global indexes.

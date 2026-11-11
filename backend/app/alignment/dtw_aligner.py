@@ -318,6 +318,7 @@ class DTWSequenceAligner(SequenceAligner):
         practice_segment: list[NoteEvent],
         reference_notes: list[NoteEvent],
         reference_title: str | None = None,
+        reference_pattern_family: str | None = None,
     ) -> list[tuple[int, int]]:
         if not practice_segment or not reference_notes:
             return []
@@ -331,7 +332,7 @@ class DTWSequenceAligner(SequenceAligner):
         if len(reference_chords) < self.min_reference_chords or not practice_chords:
             return []
 
-        ref_class = self._reference_class(reference_title)
+        ref_class = self._reference_class(reference_title, reference_pattern_family)
         threshold = self.fine_min_average_score.get(ref_class, self.fine_min_average_score["default"])
         match = glocal_align(
             [chord.pitches for chord in reference_chords],

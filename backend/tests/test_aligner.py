@@ -249,7 +249,7 @@ def test_segmentation_service_supports_aligner_injection_contract():
                 )
             ]
 
-        def fine_align(self, practice_segment, reference_notes, reference_title=None):
+        def fine_align(self, practice_segment, reference_notes, reference_title=None, reference_pattern_family=None):
             self.fine_called = True
             return [(0, 2), (1, 3)]
 
@@ -347,3 +347,64 @@ def test_coarse_align_uses_pattern_family_for_threshold():
     assert detected("Bach prelude", "major_arp") is False
     assert detected("Bach prelude", None) is True
     assert detected("Harp Etude", "unknown_family") is True
+
+
+def test_coarse_and_fine_align_classify_keyword_free_drill_title_the_same():
+    """A drill whose title carries no "arp"/"scale" keyword gets the family's
+    class in both passes, so coarse and fine apply the same strictness."""
+    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 500.0) for idx in range(8)]
+    practice_notes = [_note(f"p-{idx}", pitch=60 + idx, onset=idx * 520.0) for idx in range(8)]
+    strict_for_drills = {"arp": 99.0, "scale": 99.0, "default": 0.0}
+    aligner = DTWSequenceAligner(
+        min_average_score_overrides=strict_for_drills,
+        fine_min_average_score_overrides=strict_for_drills,
+    )
+
+    def coarse(family):
+        piece = ReferencePiece(reference_id="r", notes=reference_notes, title="Warm-up 3", pattern_family=family)
+        return bool(aligner.coarse_align(practice_notes=practice_notes, reference_library=[piece]))
+
+    def fine(family):
+        return bool(
+            aligner.fine_align(
+                practice_segment=practice_notes,
+                reference_notes=reference_notes,
+                reference_title="Warm-up 3",
+                reference_pattern_family=family,
+            )
+        )
+
+    for family in ("major_scale", "major_arp"):
+        assert coarse(family) is False
+        assert fine(family) is False
+    assert coarse(None) is True
+    assert fine(None) is True
+
+
+def test_segmentation_service_passes_pattern_family_to_fine_align():
+    class RecordingAligner(DTWSequenceAligner):
+        def fine_align(self, practice_segment, reference_notes, reference_title=None, reference_pattern_family=None):
+            self.seen = (reference_title, reference_pattern_family)
+            return []
+
+    aligner = RecordingAligner()
+    SegmentationService(aligner=aligner).align_segment_notes(
+        practice_notes=[_note("p-1", 60, 100.0)],
+        segment=SegmentBoundary(
+            segment_id="seg-1", reference_id="r", start_time=0.0, end_time=500.0, confidence_score=1.0
+        ),
+        reference_notes=[_note("r-1", 60, 0.0)],
+        reference_title="Warm-up 3",
+        reference_pattern_family="major_arp",
+    )
+    assert aligner.seen == ("Warm-up 3", "major_arp")
+
+
+def test_every_catalog_family_maps_to_a_drill_class():
+    """_reference_class keys on the family-name suffix; a new catalog family
+    that fits neither suffix would silently lose the stricter drill thresholds."""
+    from app.alignment.pattern_catalog import FAMILIES
+
+    aligner = DTWSequenceAligner()
+    for family in FAMILIES:
+        assert aligner._reference_class(None, family.name) in ("arp", "scale"), family.name

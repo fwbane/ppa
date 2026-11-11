@@ -330,6 +330,7 @@ def add_manual_segment(
         reference_notes=to_reference_events(reference.notes),
         reference_title=reference.title,
         reference_timing_metadata=reference.timing_metadata,
+        reference_pattern_family=reference.pattern_family,
     )
     recompute_practice_aggregate_stats(db=db, practice=practice)
     recompute_reference_aggregate_stats(db=db, reference_id=payload.reference_id)
@@ -412,6 +413,7 @@ def update_segment(
         reference_notes=to_reference_events(reference.notes),
         reference_title=reference.title,
         reference_timing_metadata=reference.timing_metadata,
+        reference_pattern_family=reference.pattern_family,
     )
     recompute_practice_aggregate_stats(db=db, practice=practice)
     recompute_reference_aggregate_stats(db=db, reference_id=payload.reference_id)

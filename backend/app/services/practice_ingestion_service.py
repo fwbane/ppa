@@ -87,6 +87,11 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
                 if boundary.reference_id in reference_by_id
                 else None
             ),
+            reference_pattern_family=(
+                reference_by_id[boundary.reference_id].pattern_family
+                if boundary.reference_id in reference_by_id
+                else None
+            ),
         )
         persisted += 1
 
@@ -126,6 +131,7 @@ def persist_segment_with_metrics(
     reference_notes: list[NoteEvent],
     reference_title: str | None = None,
     reference_timing_metadata: dict[str, object] | None = None,
+    reference_pattern_family: str | None = None,
 ) -> Segment:
     segment = Segment(
         practice_id=practice.id,
@@ -145,6 +151,7 @@ def persist_segment_with_metrics(
         reference_notes=reference_notes,
         reference_title=reference_title,
         reference_timing_metadata=reference_timing_metadata,
+        reference_pattern_family=reference_pattern_family,
     )
     return segment
 
@@ -158,6 +165,7 @@ def recompute_and_persist_performance_notes(
     reference_notes: list[NoteEvent],
     reference_title: str | None = None,
     reference_timing_metadata: dict[str, object] | None = None,
+    reference_pattern_family: str | None = None,
 ) -> None:
     """(Re)compute alignment for ``segment`` and persist its PerformanceNote rows.
 
@@ -169,6 +177,7 @@ def recompute_and_persist_performance_notes(
         segment=boundary,
         reference_notes=reference_notes,
         reference_title=reference_title,
+        reference_pattern_family=reference_pattern_family,
     )
     aligned_notes = performance_analyzer.calculate_note_metrics(
         practice_notes=practice_notes,

@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None, session_factory=None) -> dict[str, int]:
                         reference_notes=reference_notes_for_id(session, segment.reference_id),
                         reference_title=reference.title if reference else None,
                         reference_timing_metadata=reference.timing_metadata if reference else None,
+                        reference_pattern_family=reference.pattern_family if reference else None,
                     )
                     touched_reference_ids.add(segment.reference_id)
                 # Practice stats pool per-segment stats, so only after every segment.
