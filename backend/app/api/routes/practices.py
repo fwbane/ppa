@@ -37,6 +37,7 @@ from app.services.practice_ingestion_service import (
     recompute_practice_aggregate_stats,
     recompute_reference_aggregate_stats,
     recompute_reference_note_averages,
+    segment_stats_for,
     to_reference_events,
 )
 from app.services.storage import StorageService
@@ -378,11 +379,12 @@ def get_performance_detail(
             message=f"Reference '{reference_id}' not found.",
         )
 
-    segment_ids = db.scalars(
-        select(Segment.id)
+    segments = db.scalars(
+        select(Segment)
         .where(Segment.practice_id == practice_id, Segment.reference_id == reference_id)
         .order_by(Segment.start_time.asc())
     ).all()
+    segment_ids = [segment.id for segment in segments]
     performance_rows = (
         db.scalars(
             select(PerformanceNote)
@@ -403,6 +405,9 @@ def get_performance_detail(
         # a single reference note total. Only the single-take, segment-scoped
         # endpoint below reports them.
         include_match_counts=len(segment_ids) <= 1,
+        # Several takes: accuracy/coverage/counts are rolled up from each
+        # take's persisted stats instead.
+        segment_stats=segment_stats_for(segments) if len(segment_ids) > 1 else None,
     )
 
 
@@ -451,6 +456,7 @@ def _build_performance_detail_response(
     performance_notes: list[AlignedNote],
     include_match_counts: bool = True,
     precomputed_stats: AggregateStats | None = None,
+    segment_stats: list[AggregateStats] | None = None,
 ) -> PerformanceDetailResponse:
     """Shared response builder for both the reference-pooled and segment-scoped views.
 
@@ -505,6 +511,7 @@ def _build_performance_detail_response(
         else performance_analyzer.aggregate_performance_stats(
             performance_notes,
             reference_notes=to_reference_events(reference.notes) if include_match_counts else None,
+            segment_stats=segment_stats,
         ),
     )
 

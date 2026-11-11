@@ -18,7 +18,7 @@ from app.alignment.base import ReferencePiece as AlignerReferencePiece
 from app.alignment.pattern_matching import detect_patterns
 from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.reference_repository import ReferenceRepository
-from app.schemas.note import AlignedNote, NoteEvent, SegmentBoundary
+from app.schemas.note import AggregateStats, AlignedNote, NoteEvent, SegmentBoundary
 from app.services.midi_processor import MidiProcessingError, MidiProcessor
 from app.services.pattern_reference_service import resolve_pattern_reference
 from app.services.performance_analyzer import PerformanceAnalyzer
@@ -39,7 +39,8 @@ performance_analyzer = PerformanceAnalyzer()
 def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[NoteEvent]) -> int:
     """Detect segments in ``notes``, persist them with metrics and roll up stats.
 
-    Returns the number of segments kept. Does not commit.
+    Returns the number of segments persisted and kept after consolidation.
+    Does not commit.
     """
     references = db.scalars(select(ReferencePiece).order_by(ReferencePiece.created_at.asc())).all()
     aligner_library = [
@@ -58,6 +59,7 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
     reference_by_id = {reference.id: reference for reference in db.scalars(select(ReferencePiece)).all()}
     seen_boundaries: set[tuple[str, float, float]] = set()
     touched_reference_ids: set[str] = set()
+    persisted = 0
     for boundary in boundaries:
         boundary_key = (
             boundary.reference_id,
@@ -85,6 +87,7 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
                 else None
             ),
         )
+        persisted += 1
 
     dropped_segment_count = consolidate_overlapping_recognitions(db=db, practice=practice)
 
@@ -92,7 +95,7 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
     for reference_id in touched_reference_ids:
         recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
         recompute_reference_note_averages(db=db, reference_id=reference_id)
-    return len(boundaries) - dropped_segment_count
+    return persisted - dropped_segment_count
 
 
 def persist_segment_with_metrics(
@@ -154,6 +157,8 @@ def recompute_and_persist_performance_notes(
         alignment_map=mapping,
         reference_title=reference_title,
         reference_timing_metadata=reference_timing_metadata,
+        segment_start=boundary.start_time,
+        segment_end=boundary.end_time,
     )
     # Roll up the aggregate stats once, here, and persist them on the segment
     # -- callers (the practice detail response, the session table, etc.)
@@ -277,8 +282,14 @@ def recompute_practice_aggregate_stats(*, db: Session, practice: PracticeSession
     """
     db.flush()
     perf_notes = performance_notes_for_practice(db, practice.id)
+    segments = db.scalars(select(Segment).where(Segment.practice_id == practice.id)).all()
     practice.aggregate_stats = (
-        performance_analyzer.aggregate_performance_stats(perf_notes).model_dump() if perf_notes else None
+        performance_analyzer.aggregate_performance_stats(
+            perf_notes,
+            segment_stats=segment_stats_for(segments),
+        ).model_dump()
+        if perf_notes
+        else None
     )
 
 
@@ -295,9 +306,20 @@ def recompute_reference_aggregate_stats(*, db: Session, reference_id: str) -> No
     if reference is None:
         return
     perf_notes = performance_notes_for_reference(db, reference_id)
+    segments = db.scalars(select(Segment).where(Segment.reference_id == reference_id)).all()
     reference.aggregate_stats = (
-        performance_analyzer.aggregate_performance_stats(perf_notes).model_dump() if perf_notes else None
+        performance_analyzer.aggregate_performance_stats(
+            perf_notes,
+            segment_stats=segment_stats_for(segments),
+        ).model_dump()
+        if perf_notes
+        else None
     )
+
+
+def segment_stats_for(segments: list[Segment]) -> list[AggregateStats]:
+    """Persisted per-segment AggregateStats, skipping segments that have none."""
+    return [AggregateStats(**segment.aggregate_stats) for segment in segments if segment.aggregate_stats]
 
 
 def recompute_reference_note_averages(*, db: Session, reference_id: str) -> None:

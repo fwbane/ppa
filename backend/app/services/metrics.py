@@ -283,8 +283,13 @@ def compute_match_counts(
 
     A performance note with no ref_note_index is "extra" (played but not in
     the reference); one with a ref_note_index but a nonzero pitch mismatch is
-    "wrong"; otherwise it's "matched". A reference note whose index is never
-    referenced by any performance note is "missed".
+    "wrong"; otherwise it's "matched".
+
+    The "attempted span" is every reference note whose onset lies between the
+    smallest and largest onset among matched reference notes, inclusive. An
+    unmatched reference note inside it is "missed"; one outside it is
+    "unplayed" (the take started late or stopped early, which costs coverage
+    but not accuracy).
     """
     matched_count = 0
     wrong_pitch_count = 0
@@ -302,8 +307,22 @@ def compute_match_counts(
             matched_count += 1
 
     total_reference_notes = len(reference_notes)
-    missed_count = max(total_reference_notes - len(matched_ref_indices), 0)
+    matched_ref_onsets = [
+        reference_notes[idx].onset for idx in matched_ref_indices if 0 <= idx < total_reference_notes
+    ]
+    attempted_count = 0
+    missed_count = 0
+    if matched_ref_onsets:
+        span_start = min(matched_ref_onsets)
+        span_end = max(matched_ref_onsets)
+        for idx, reference_note in enumerate(reference_notes):
+            if span_start <= reference_note.onset <= span_end:
+                attempted_count += 1
+                if idx not in matched_ref_indices:
+                    missed_count += 1
+    unplayed_count = total_reference_notes - attempted_count
     percent_right_notes = 100.0 * matched_count / total_reference_notes if total_reference_notes else 0.0
+    coverage_percent = 100.0 * attempted_count / total_reference_notes if total_reference_notes else 0.0
 
     return {
         "matched_count": float(matched_count),
@@ -311,5 +330,8 @@ def compute_match_counts(
         "missed_count": float(missed_count),
         "extra_count": float(extra_count),
         "percent_right_notes": round(percent_right_notes, 3),
+        "reference_note_count": float(total_reference_notes),
+        "attempted_reference_note_count": float(attempted_count),
+        "unplayed_count": float(unplayed_count),
+        "coverage_percent": round(coverage_percent, 3),
     }
-

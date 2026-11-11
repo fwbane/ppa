@@ -519,23 +519,23 @@ const PerformanceDetailPage = () => {
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
-                Timing error
+                Coverage
               </Typography>
-              <Typography variant="h6">{formatMs(stats?.avg_timing_error_ms)}</Typography>
+              <Typography variant="h6">{formatScore(stats?.coverage_percent, 1)}%</Typography>
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
-                Evenness
+                Missed
               </Typography>
-              <Typography variant="h6">{formatScore(stats?.avg_tempo_evenness, 3)}</Typography>
+              <Typography variant="h6">{stats?.missed_count ?? 0}</Typography>
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
-                Speed
+                Extra
               </Typography>
-              <Typography variant="h6">{formatScore(stats?.notes_per_second, 1)} nps</Typography>
+              <Typography variant="h6">{stats?.extra_count ?? 0}</Typography>
             </Paper>
           </Stack>
 
@@ -544,6 +544,12 @@ const PerformanceDetailPage = () => {
               Overall Details
             </Typography>
             <Stack spacing={0.5}>
+              <Typography variant="body2">
+                Execution score: {formatScore(stats?.execution_score_percent, 1)}%
+              </Typography>
+              <Typography variant="body2">Timing error: {formatMs(stats?.avg_timing_error_ms)}</Typography>
+              <Typography variant="body2">Evenness: {formatScore(stats?.avg_tempo_evenness, 3)}</Typography>
+              <Typography variant="body2">Speed: {formatScore(stats?.notes_per_second, 1)} nps</Typography>
               <Typography variant="body2">Alignment cost: {formatScore(stats?.alignment_cost, 4)}</Typography>
               <Typography variant="body2">Matched notes: {stats?.matched_count ?? 0}</Typography>
               <Typography variant="body2">Togetherness: {formatScore(stats?.avg_togetherness, 4)}</Typography>

@@ -59,15 +59,27 @@ class AggregateStats(BaseModel):
     avg_dynamic_jerkiness: float = 0.0
     avg_tempo_evenness: float = 0.0
 
-    # Match-classification counts. Only populated when the caller supplies the
-    # full reference note list for this specific performance (see
-    # PerformanceAnalyzer.aggregate_performance_stats); pooled/historical
-    # aggregates across many practices leave these at 0.
+    # Match-classification counts. Computed when the caller supplies the full
+    # reference note list for this specific performance (see
+    # PerformanceAnalyzer.aggregate_performance_stats); pooled aggregates sum
+    # them from the per-segment stats when those are passed, else leave 0.
     matched_count: int = 0
     wrong_pitch_count: int = 0
     missed_count: int = 0
     extra_count: int = 0
     percent_right_notes: float = 0.0
+
+    # Coverage/accuracy split (see compute_match_counts). The "attempted span"
+    # is the reference notes between the first and last matched reference
+    # onset; unmatched reference notes inside it are "missed", outside it
+    # "unplayed". accuracy_percent above charges missed and extra notes;
+    # execution_score_percent is the matched-notes-only score
+    # (100 * (1 - mean error_cost)).
+    reference_note_count: int = 0
+    attempted_reference_note_count: int = 0
+    unplayed_count: int = 0
+    coverage_percent: float = 0.0
+    execution_score_percent: float = 0.0
 
     timing_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     pitch_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)

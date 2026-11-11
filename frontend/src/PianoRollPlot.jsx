@@ -240,7 +240,9 @@ const PianoRollPlot = React.memo(({
       // highlight -- keep the hovered subplot at full intensity, only dim
       // the opposite one except for the matched ref/perf note.
       return notes.map((note, idx) => {
-        const noteRefIndex = note.ref_note_index ?? idx
+        // Only reference notes fall back to their position; an extra
+        // performance note (ref_note_index null) links to no reference note.
+        const noteRefIndex = noteKind === 'ref' ? (note.ref_note_index ?? idx) : note.ref_note_index
 
         if (
           (hoveredLink.source === 'ref' && noteKind === 'ref') ||
@@ -273,7 +275,7 @@ const PianoRollPlot = React.memo(({
       x: widths,
       y: notes.map((n) => (n.pitch ?? 0) + 0.5),
       customdata: notes.map((note, idx) => ([
-        note.ref_note_index ?? idx,
+        noteKind === 'ref' ? (note.ref_note_index ?? idx) : (note.ref_note_index ?? null),
         note.perf_note_index ?? idx,
       ])),
       width: 1,
@@ -338,8 +340,9 @@ const PianoRollPlot = React.memo(({
       if (!hoveredPerf) return
       setHoveredLink({
         source: 'perf',
-        refNoteIndex: Number.isFinite(resolvedRefIndex)
-          ? resolvedRefIndex
+        // No positional fallback here: an extra note has no reference partner.
+        refNoteIndex: customRefIndex != null && Number.isFinite(Number(customRefIndex))
+          ? Number(customRefIndex)
           : (hoveredPerf.ref_note_index ?? null),
         perfNoteIndex: Number.isFinite(resolvedPerfIndex)
           ? resolvedPerfIndex

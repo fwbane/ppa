@@ -17,6 +17,18 @@ from app.services.metrics import (
     compute_togetherness_score,
 )
 
+# AggregateStats integer count fields: computed per segment by
+# compute_match_counts and summed when segments are pooled.
+_COUNT_FIELDS = (
+    "matched_count",
+    "wrong_pitch_count",
+    "missed_count",
+    "extra_count",
+    "reference_note_count",
+    "attempted_reference_note_count",
+    "unplayed_count",
+)
+
 
 class PerformanceAnalyzer:
     """Compute aligned-note analytics and aggregate summary metrics."""
@@ -44,8 +56,17 @@ class PerformanceAnalyzer:
         alignment_map: list[tuple[int, int]],
         reference_title: str | None = None,
         reference_timing_metadata: dict[str, object] | None = None,
+        segment_start: float | None = None,
+        segment_end: float | None = None,
     ) -> list[AlignedNote]:
-        """Produce per-note analytical payload from a fine alignment map."""
+        """Produce per-note analytical payload from a fine alignment map.
+
+        With ``segment_start``/``segment_end`` given, every practice note whose
+        onset lies in ``[segment_start, segment_end]`` but is not in the
+        alignment map is also returned as an "extra" note: ``ref_note_index``
+        and every metric field are ``None``. Without them only matched notes
+        are returned.
+        """
         if not practice_notes or not reference_notes or not alignment_map:
             return []
 
@@ -128,44 +149,93 @@ class PerformanceAnalyzer:
                 )
             )
 
+        if segment_start is not None and segment_end is not None:
+            matched_practice_indices = {practice_idx for practice_idx, _ in valid_pairs}
+            for practice_idx, practice_note in enumerate(practice_notes):
+                if practice_idx in matched_practice_indices:
+                    continue
+                if not (segment_start <= practice_note.onset <= segment_end):
+                    continue
+                aligned.append(
+                    AlignedNote(
+                        note_id=practice_note.note_id,
+                        pitch=practice_note.pitch,
+                        onset=practice_note.onset,
+                        duration=practice_note.duration,
+                        velocity=practice_note.velocity,
+                    )
+                )
+
         return sorted(aligned, key=lambda note: (note.onset, note.pitch))
 
     def aggregate_performance_stats(
         self,
         aligned_notes: list[AlignedNote],
         reference_notes: list[NoteEvent] | None = None,
+        segment_stats: list[AggregateStats] | None = None,
     ) -> AggregateStats:
         """Roll up per-note analytics for practice/reference library summaries.
 
-        ``reference_notes`` is optional: pass it for a single performance's
-        own reference (single practice + segment/reference context) to get
-        match-classification counts (matched/wrong/missed/extra) alongside
-        the metrics. Pooled/historical aggregates across many practices
-        should omit it -- there's no single reference note list a "missed"
-        count could mean anything against once notes from many takes are
-        pooled together.
+        ``reference_notes``: pass it for a single performance (one segment)
+        against its own reference to get match-classification counts
+        (matched/wrong/missed/extra/unplayed), coverage, and accuracy:
+
+            accuracy = 100 * sum(1 - min(error_cost, 1) over matched notes)
+                       / (attempted_reference_note_count + extra_count)
+
+        ``segment_stats``: for pooled aggregates (a whole practice, or every
+        take of a reference) pass the per-segment stats instead. There's no
+        single reference note list a "missed" count could mean anything
+        against once notes from many takes are pooled, so the counts are
+        summed from the segments, accuracy is the segments' accuracy weighted
+        by ``attempted_reference_note_count + extra_count``, and coverage is
+        weighted by ``reference_note_count``. With neither, the counts,
+        coverage and accuracy stay 0.
+
+        ``execution_score_percent`` is always 100 * (1 - mean error_cost)
+        over the matched notes in ``aligned_notes``. Every per-metric mean
+        and stat bundle skips ``None`` values, so extra notes (all metrics
+        ``None``) only count towards ``note_count``, ``notes_per_second`` and
+        ``velocity_stats``.
         """
         if not aligned_notes:
             if reference_notes:
                 match_counts = compute_match_counts([], reference_notes)
-                return AggregateStats(
-                    missed_count=int(match_counts.get("missed_count", 0)),
-                    percent_right_notes=match_counts.get("percent_right_notes", 0.0),
-                )
+                return AggregateStats(**self._count_fields(match_counts))
+            if segment_stats:
+                return AggregateStats(**self._pooled_count_fields(segment_stats))
             return AggregateStats()
 
         note_count = float(len(aligned_notes))
-        mean_error_cost = self._mean(note.error_cost for note in aligned_notes if note.error_cost is not None)
-        accuracy = 100.0 * (1.0 - min(max(mean_error_cost, 0.0), 1.0))
+        error_costs = [note.error_cost for note in aligned_notes if note.error_cost is not None]
+        mean_error_cost = self._mean(error_costs)
+        execution_score = 100.0 * (1.0 - min(max(mean_error_cost, 0.0), 1.0)) if error_costs else 0.0
 
-        match_counts = compute_match_counts(aligned_notes, reference_notes) if reference_notes is not None else {}
+        if reference_notes is not None:
+            match_counts = compute_match_counts(aligned_notes, reference_notes)
+            count_fields = self._count_fields(match_counts)
+            denominator = count_fields["attempted_reference_note_count"] + count_fields["extra_count"]
+            credit = sum(
+                1.0 - min(max(note.error_cost, 0.0), 1.0)
+                for note in aligned_notes
+                if note.ref_note_index is not None and note.error_cost is not None
+            )
+            accuracy = 100.0 * credit / denominator if denominator else 0.0
+        elif segment_stats:
+            count_fields = self._pooled_count_fields(segment_stats)
+            accuracy = count_fields.pop("accuracy_percent")
+        else:
+            count_fields = {}
+            accuracy = 0.0
 
         return AggregateStats(
             note_count=round(note_count, 3),
             accuracy_percent=round(accuracy, 3),
+            execution_score_percent=round(execution_score, 3),
             notes_per_second=round(self._notes_per_second(aligned_notes), 3),
             alignment_cost=round(mean_error_cost, 6),
             average_error_cost=round(mean_error_cost, 6),
+            **count_fields,
             avg_timing_error_ms=round(
                 self._mean(abs(note.signed_timing_error) for note in aligned_notes if note.signed_timing_error is not None),
                 6,
@@ -182,11 +252,6 @@ class PerformanceAnalyzer:
                 self._mean(note.tempo_evenness for note in aligned_notes if note.tempo_evenness is not None),
                 6,
             ),
-            matched_count=int(match_counts.get("matched_count", 0)),
-            wrong_pitch_count=int(match_counts.get("wrong_pitch_count", 0)),
-            missed_count=int(match_counts.get("missed_count", 0)),
-            extra_count=int(match_counts.get("extra_count", 0)),
-            percent_right_notes=match_counts.get("percent_right_notes", 0.0),
             timing_error_stats=self._stat_bundle(
                 note.signed_timing_error for note in aligned_notes if note.signed_timing_error is not None
             ),
@@ -207,6 +272,39 @@ class PerformanceAnalyzer:
             velocity_stats=self._stat_bundle(note.velocity for note in aligned_notes),
             cluster_offset_stats=self._stat_bundle(self._cluster_onset_offsets(aligned_notes)),
         )
+
+    @staticmethod
+    def _count_fields(match_counts: dict[str, float]) -> dict[str, float | int]:
+        """AggregateStats count/coverage fields from compute_match_counts' output."""
+        fields: dict[str, float | int] = {key: int(match_counts.get(key, 0)) for key in _COUNT_FIELDS}
+        fields["percent_right_notes"] = match_counts.get("percent_right_notes", 0.0)
+        fields["coverage_percent"] = match_counts.get("coverage_percent", 0.0)
+        return fields
+
+    @staticmethod
+    def _pooled_count_fields(segment_stats: list[AggregateStats]) -> dict[str, float | int]:
+        """Summed counts plus weighted accuracy/coverage across segments.
+
+        Returns ``accuracy_percent`` too; callers that build the full stats
+        from notes pop it out.
+        """
+        fields: dict[str, float | int] = {
+            key: sum(int(getattr(stats, key)) for stats in segment_stats) for key in _COUNT_FIELDS
+        }
+
+        accuracy_weight = 0
+        accuracy_total = 0.0
+        coverage_weight = 0
+        coverage_total = 0.0
+        for stats in segment_stats:
+            weight = stats.attempted_reference_note_count + stats.extra_count
+            accuracy_weight += weight
+            accuracy_total += stats.accuracy_percent * weight
+            coverage_weight += stats.reference_note_count
+            coverage_total += stats.coverage_percent * stats.reference_note_count
+        fields["accuracy_percent"] = round(accuracy_total / accuracy_weight, 3) if accuracy_weight else 0.0
+        fields["coverage_percent"] = round(coverage_total / coverage_weight, 3) if coverage_weight else 0.0
+        return fields
 
     @staticmethod
     def _cluster_onset_offsets(aligned_notes: list[AlignedNote]) -> list[float]:
