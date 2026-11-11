@@ -4,28 +4,32 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, it, vi, afterEach, beforeEach, expect } from 'vitest'
 import PerformanceDetailPage from '../PerformanceDetailPage.jsx'
 
-const sessionPayload = {
+vi.mock('react-plotly.js', () => ({
+  default: () => null,
+}))
+
+const practicePayload = {
+  id: 1,
   filename: 'sample.mid',
-  spans: [
-    {
-      ref_id: 1,
-      ref_title: 'Reference Piece',
-      analysis_results: {
-        notes: [],
-        reference_notes: [],
-      },
-    },
-  ],
+  notes: [],
 }
 
-const vizPayload = {
-  visualization_type: 'timing',
+const referencePayload = {
+  id: 7,
+  title: 'Reference Piece',
+  notes: [],
+}
+
+// Times are milliseconds, as returned by the backend.
+const performancePayload = {
+  reference_id: 7,
   reference_notes: [
-    { pitch: 60, start_time: 1, end_time: 1.5, velocity: 80, color: '#e0e0e0', opacity: 0.5, hover_text: 'ref' },
+    { pitch: 60, onset: 1000, duration: 500, velocity: 80 },
   ],
   performance_notes: [
-    { pitch: 60, start_time: 0.95, end_time: 1.45, velocity: 85, color: '#ff0000', opacity: 1, hover_text: 'test' },
+    { pitch: 60, onset: 950, duration: 500, velocity: 85, timing_error: -50 },
   ],
+  aggregate_stats: null,
 }
 
 describe('PerformanceDetailPage', () => {
@@ -37,31 +41,19 @@ describe('PerformanceDetailPage', () => {
     vi.unstubAllGlobals()
   })
 
-  it('fetches visualization data and renders selector', async () => {
+  it('fetches practice, performance and reference and renders the page', async () => {
+    const ok = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body })
     fetch.mockImplementation((url) => {
-      if (typeof url === 'string' && url.includes('/api/v1/sessions/1')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => sessionPayload,
-        })
-      }
-      if (typeof url === 'string' && url.includes('/api/sessions/1/performances/0/visualization')) {
-        return Promise.resolve({
-          ok: true,
-          json: async () => vizPayload,
-        })
-      }
-      return Promise.resolve({
-        ok: false,
-        statusText: 'not found',
-        json: async () => ({}),
-      })
+      if (url === '/api/practices/1') return ok(practicePayload)
+      if (url === '/api/practices/1/segments/2/performance') return ok(performancePayload)
+      if (url === '/api/references/7') return ok(referencePayload)
+      return Promise.resolve({ ok: false, status: 404, statusText: 'not found', json: async () => ({}) })
     })
 
     render(
-      <MemoryRouter initialEntries={['/sessions/1/performances/0']}>
+      <MemoryRouter initialEntries={['/sessions/1/performances/2']}>
         <Routes>
-          <Route path="/sessions/:sessionId/performances/:performanceId" element={<PerformanceDetailPage />} />
+          <Route path="/sessions/:practiceId/performances/:segmentId" element={<PerformanceDetailPage />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -69,15 +61,15 @@ describe('PerformanceDetailPage', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalled())
 
     await waitFor(() => {
-      const visualizationCall = fetch.mock.calls.find(
-        ([url]) => typeof url === 'string' && url.includes('/api/sessions/1/performances/0/visualization?type=timing'),
-      )
-      expect(visualizationCall).toBeTruthy()
+      const urls = fetch.mock.calls.map(([url]) => url)
+      expect(urls).toContain('/api/practices/1')
+      expect(urls).toContain('/api/practices/1/segments/2/performance')
+      expect(urls).toContain('/api/references/7')
     })
 
     expect(await screen.findByText(/Performance Visualization/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Visualization/i })).toBeInTheDocument()
-    expect(screen.getByText(/Duration/i)).toBeInTheDocument()
+    expect(screen.getByText(/Performance: Reference Piece/i)).toBeInTheDocument()
+    expect(screen.getByRole('combobox')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Play/i })).toBeInTheDocument()
   })
 })
-
