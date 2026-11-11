@@ -16,6 +16,10 @@ from app.db.models import PerformanceNote, PracticeSession, ReferencePiece, Segm
 # (build_reference_clusters / compute_togetherness_score, 50ms) -- 25ms here.
 _CLUSTER_WINDOW_MS = 25.0
 
+# Modes whose per-note value is signed; the trend averages magnitude so early
+# and late notes do not cancel each other out.
+_ABS_TREND_MODES = frozenset({"timing", "pitch", "duration"})
+
 _TREND_METRIC_COLUMN_BY_MODE = {
     "timing": PerformanceNote.signed_timing_error,
     "pitch": PerformanceNote.pitch_mismatch_error,
@@ -164,11 +168,13 @@ class ReferenceRepository:
         if not rows:
             return []
 
+        use_magnitude = mode.lower() in _ABS_TREND_MODES
         grouped: dict[date, list[float]] = defaultdict(list)
         for performed_at, metric in rows:
             if metric is None:
                 continue
-            grouped[performed_at.date()].append(float(metric))
+            value = float(metric)
+            grouped[performed_at.date()].append(abs(value) if use_magnitude else value)
 
         timeline: list[tuple[datetime, float]] = []
         for performed_day, values in sorted(grouped.items(), key=lambda item: item[0]):

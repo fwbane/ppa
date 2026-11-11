@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from time import perf_counter
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, delete, event, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Base, PerformanceNote, PracticeSession, ReferencePiece, Segment
@@ -348,7 +348,44 @@ def test_reference_repository_trend_timeline_grouped_by_day(sqlite_engine):
             "2026-05-22",
         ]
         assert [value for _, value in error_cost_timeline] == pytest.approx([0.2, 0.3])
-        assert [value for _, value in timing_timeline] == pytest.approx([(5.0 - 3.0 + 2.0) / 3, (10.0 + 4.0) / 2])
+        assert [value for _, value in timing_timeline] == pytest.approx([(5.0 + 3.0 + 2.0) / 3, (10.0 + 4.0) / 2])
+
+
+def test_reference_repository_trend_averages_magnitude_so_errors_do_not_cancel(sqlite_engine):
+    with Session(sqlite_engine) as session:
+        _seed_repository_fixture(session)
+        # Reuse the fixture's first segment; replace its notes with +50/-50 ms
+        # timing errors (and mirrored pitch/duration errors).
+        segment = session.execute(select(Segment).where(Segment.reference_id == "ref-1")).scalars().first()
+        session.execute(delete(PerformanceNote).where(PerformanceNote.segment_id == segment.id))
+        session.execute(
+            delete(PerformanceNote).where(
+                PerformanceNote.segment_id.in_(
+                    select(Segment.id).where(Segment.reference_id == "ref-1", Segment.id != segment.id)
+                )
+            )
+        )
+        for idx, sign in enumerate((1.0, -1.0)):
+            session.add(
+                PerformanceNote(
+                    id=f"pn-cancel-{idx}",
+                    segment_id=segment.id,
+                    pitch=60 + idx,
+                    onset=100.0 * idx,
+                    duration=100.0,
+                    velocity=80,
+                    signed_timing_error=50.0 * sign,
+                    pitch_mismatch_error=1.0 * sign,
+                    duration_error=20.0 * sign,
+                    error_cost=0.1,
+                )
+            )
+        session.commit()
+        repo = ReferenceRepository(session)
+
+        assert [v for _, v in repo.get_trend_timeline_data("ref-1", mode="timing")] == pytest.approx([50.0])
+        assert [v for _, v in repo.get_trend_timeline_data("ref-1", mode="pitch")] == pytest.approx([1.0])
+        assert [v for _, v in repo.get_trend_timeline_data("ref-1", mode="duration")] == pytest.approx([20.0])
 
 
 def test_reference_repository_rejects_invalid_trend_mode(sqlite_engine):
