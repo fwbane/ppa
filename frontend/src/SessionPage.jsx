@@ -95,6 +95,24 @@ const EditableTimeCell = ({ value, onChange, rowId, field }) => {
   )
 }
 
+// Playback lives in its own memoized component: the hook updates currentTime
+// every animation frame, and that must not re-render the whole page (the
+// session piano roll would re-run Plotly on each frame).
+const SessionPlayback = React.memo(({ notes, startAt }) => {
+  const { isPlaying, currentTime, play, pause } = useMidiPlayback(notes)
+  return (
+    <MidiPlaybackControls
+      isPlaying={isPlaying}
+      currentTime={currentTime}
+      onPlay={() => play(startAt)}
+      onPause={pause}
+      disabled={notes.length === 0}
+      hint="Plays from the left edge of the piano-roll window."
+    />
+  )
+})
+SessionPlayback.displayName = 'SessionPlayback'
+
 const SessionPage = () => {
   const { practiceId } = useParams()
   const navigate = useNavigate()
@@ -195,7 +213,6 @@ const SessionPage = () => {
       })),
     [practice],
   )
-  const playback = useMidiPlayback(playbackNotes)
 
   const segmentRows = React.useMemo(() => {
     if (!practice) return []
@@ -539,14 +556,7 @@ const SessionPage = () => {
         <Typography variant="h6" gutterBottom>
           Playback
         </Typography>
-        <MidiPlaybackControls
-          isPlaying={playback.isPlaying}
-          currentTime={playback.currentTime}
-          onPlay={() => playback.play(timeWindow.start)}
-          onPause={playback.pause}
-          disabled={playbackNotes.length === 0}
-          hint="Plays from the left edge of the piano-roll window."
-        />
+        <SessionPlayback notes={playbackNotes} startAt={timeWindow.start} />
       </Paper>
 
       <Paper elevation={3} sx={{ p: 3 }}>

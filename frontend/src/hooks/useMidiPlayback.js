@@ -15,6 +15,17 @@ import {
 // first notes are not scheduled in the past while the context spins up.
 const START_DELAY_SECONDS = 0.05
 
+// A tick that runs late (main-thread jank, or a hidden tab whose timers are
+// clamped to >= 1 s) finds onsets that are already in the past. Up to this much
+// lateness the note is played right away; beyond it the note is dropped, so a
+// stalled scheduler never fires a burst of stale notes all at once.
+const MAX_LATE_SECONDS = 0.1
+
+// pause()/seek()/play() fade the master gain out over a few milliseconds
+// before the oscillators stop, so cutting sounding notes does not click.
+const FADE_TIME_CONSTANT_SECONDS = 0.005
+const FADE_SECONDS = 0.03
+
 const getAudioContextClass = () =>
   typeof window === 'undefined' ? null : window.AudioContext || window.webkitAudioContext || null
 
@@ -34,13 +45,18 @@ const getAudioContextClass = () =>
  * - play(from) starts at `from`; play() resumes at the last position.
  *   Starting inside a held note does not re-attack it -- only onsets at or
  *   after `from` sound (see notesDueInWindow).
- * - pause() silences every sounding note immediately, disconnects all nodes
- *   and keeps the position, so a later play() resumes from there (again
- *   without re-attacking notes that were held across the pause).
+ * - pause() silences every sounding note (a ~30 ms fade-out, after which the
+ *   oscillators stop and their nodes disconnect) and keeps the position, so a
+ *   later play() resumes from there (again without re-attacking notes that
+ *   were held across the pause).
  * - seek(t) while playing restarts playback at t (same rules as play(t));
  *   while paused it only moves the position.
  * - Playback stops by itself once the last note has released; the position
  *   is left at that end time.
+ * - Notes more than MAX_LATE_SECONDS overdue when the scheduler gets to them
+ *   (throttled background tab, long main-thread stall) are dropped.
+ * - The mix goes through a DynamicsCompressorNode acting as a limiter, so
+ *   dense chords do not clip.
  * - A new `notes` array stops playback (position is kept).
  * - Everything is stopped and disconnected on unmount, and the AudioContext
  *   is closed.
@@ -63,6 +79,7 @@ export default function useMidiPlayback(notes) {
   const sortedRef = React.useRef(sortedNotes)
   const ctxRef = React.useRef(null)
   const masterRef = React.useRef(null)
+  const limiterRef = React.useRef(null)
   const voicesRef = React.useRef(new Set())
   const intervalRef = React.useRef(null)
   const rafRef = React.useRef(null)
@@ -78,7 +95,11 @@ export default function useMidiPlayback(notes) {
     return clock.from + (ctx.currentTime - clock.ctxStart)
   }, [])
 
-  const stopEngine = React.useCallback(() => {
+  // Stops the scheduler and every voice. With `fade`, the master gain is
+  // faded out first and the oscillators stop FADE_SECONDS later (each voice
+  // disconnects itself in its `onended`); without it (unmount, new notes)
+  // everything is stopped and disconnected synchronously.
+  const stopEngine = React.useCallback(({ fade = false } = {}) => {
     if (intervalRef.current != null) {
       clearInterval(intervalRef.current)
       intervalRef.current = null
@@ -87,17 +108,33 @@ export default function useMidiPlayback(notes) {
       cancelAnimationFrame(rafRef.current)
       rafRef.current = null
     }
-    for (const { osc, gain } of voicesRef.current) {
-      osc.onended = null
-      try {
-        osc.stop()
-      } catch {
-        // already stopped
+    const ctx = ctxRef.current
+    const master = masterRef.current
+    const voices = voicesRef.current
+    if (fade && ctx && master && ctx.state === 'running' && voices.size > 0) {
+      const now = ctx.currentTime
+      master.gain.setTargetAtTime(0, now, FADE_TIME_CONSTANT_SECONDS)
+      for (const { osc } of voices) {
+        try {
+          // A voice that has not started yet (start time after this) never sounds.
+          osc.stop(now + FADE_SECONDS)
+        } catch {
+          // already stopped
+        }
       }
-      osc.disconnect()
-      gain.disconnect()
+    } else {
+      for (const { osc, gain } of voices) {
+        osc.onended = null
+        try {
+          osc.stop()
+        } catch {
+          // already stopped
+        }
+        osc.disconnect()
+        gain.disconnect()
+      }
     }
-    voicesRef.current.clear()
+    voices.clear()
     clockRef.current = null
   }, [])
 
@@ -108,7 +145,20 @@ export default function useMidiPlayback(notes) {
     const ctx = new AudioContextClass()
     const master = ctx.createGain()
     master.gain.value = 1
-    master.connect(ctx.destination)
+    // Limiter: a 10-note fortissimo chord sums to ~1.5 before this node.
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      const limiter = ctx.createDynamicsCompressor()
+      limiter.threshold.value = -6
+      limiter.knee.value = 6
+      limiter.ratio.value = 20
+      limiter.attack.value = 0.002
+      limiter.release.value = 0.1
+      master.connect(limiter)
+      limiter.connect(ctx.destination)
+      limiterRef.current = limiter
+    } else {
+      master.connect(ctx.destination)
+    }
     ctxRef.current = ctx
     masterRef.current = master
     return ctx
@@ -120,7 +170,9 @@ export default function useMidiPlayback(notes) {
     const master = masterRef.current
     if (!ctx || !clock || !master) return
 
-    const when = Math.max(clock.ctxStart + (note.start_time - clock.from), ctx.currentTime)
+    const ideal = clock.ctxStart + (note.start_time - clock.from)
+    if (ideal < ctx.currentTime - MAX_LATE_SECONDS) return
+    const when = Math.max(ideal, ctx.currentTime)
     const offAt = when + Math.max(note.end_time - note.start_time, ATTACK_SECONDS)
     const peak = velocityToGain(note.velocity)
 
@@ -148,40 +200,45 @@ export default function useMidiPlayback(notes) {
     osc.stop(offAt + RELEASE_SECONDS)
   }, [])
 
+  // Ends playback once the last note has released; returns whether it did.
+  // Called from both the scheduler tick and the animation frame, because
+  // requestAnimationFrame does not run at all in a hidden tab.
+  const finishIfEnded = React.useCallback(() => {
+    const clock = clockRef.current
+    if (!clock || playbackNow() < clock.endTime) return false
+    stopEngine()
+    positionRef.current = clock.endTime
+    setIsPlaying(false)
+    setCurrentTime(clock.endTime)
+    return true
+  }, [playbackNow, stopEngine])
+
   const tick = React.useCallback(() => {
     const clock = clockRef.current
-    if (!clock) return
+    if (!clock || finishIfEnded()) return
     const horizon = playbackNow() + LOOKAHEAD_SECONDS
     if (horizon <= clock.scheduledUpTo) return
     for (const note of notesDueInWindow(sortedRef.current, clock.scheduledUpTo, horizon)) {
       scheduleNote(note)
     }
     clock.scheduledUpTo = horizon
-  }, [playbackNow, scheduleNote])
+  }, [finishIfEnded, playbackNow, scheduleNote])
 
   // One animation-frame update; returns whether playback is still running.
   const frame = React.useCallback(() => {
     const clock = clockRef.current
-    if (!clock) return false
-    const t = playbackNow()
-    if (t >= clock.endTime) {
-      stopEngine()
-      positionRef.current = clock.endTime
-      setIsPlaying(false)
-      setCurrentTime(clock.endTime)
-      return false
-    }
+    if (!clock || finishIfEnded()) return false
     // Before the start delay has elapsed t is slightly below `from`; clamp.
-    positionRef.current = Math.max(t, clock.from)
+    positionRef.current = Math.max(playbackNow(), clock.from)
     setCurrentTime(positionRef.current)
     return true
-  }, [playbackNow, stopEngine])
+  }, [finishIfEnded, playbackNow])
 
   const pause = React.useCallback(() => {
     if (clockRef.current) {
       positionRef.current = Math.max(playbackNow(), clockRef.current.from)
     }
-    stopEngine()
+    stopEngine({ fade: true })
     setIsPlaying(false)
     setCurrentTime(positionRef.current)
   }, [playbackNow, stopEngine])
@@ -189,7 +246,7 @@ export default function useMidiPlayback(notes) {
   const play = React.useCallback(
     (fromSeconds) => {
       const from = Number.isFinite(fromSeconds) ? fromSeconds : positionRef.current
-      stopEngine()
+      stopEngine({ fade: true })
       positionRef.current = from
       setCurrentTime(from)
 
@@ -204,6 +261,9 @@ export default function useMidiPlayback(notes) {
         return
       }
       if (ctx.state === 'suspended') ctx.resume()
+      // Undo a pause/seek fade-out, after the old voices have stopped
+      // (FADE_SECONDS) and before the first new note (START_DELAY_SECONDS).
+      masterRef.current?.gain.setValueAtTime(1, ctx.currentTime + (FADE_SECONDS + START_DELAY_SECONDS) / 2)
 
       clockRef.current = {
         ctxStart: ctx.currentTime + START_DELAY_SECONDS,
@@ -247,6 +307,8 @@ export default function useMidiPlayback(notes) {
       stopEngine()
       masterRef.current?.disconnect()
       masterRef.current = null
+      limiterRef.current?.disconnect()
+      limiterRef.current = null
       const ctx = ctxRef.current
       ctxRef.current = null
       if (ctx && ctx.state !== 'closed') ctx.close()

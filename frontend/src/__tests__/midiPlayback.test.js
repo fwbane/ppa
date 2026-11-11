@@ -96,10 +96,24 @@ class FakeAudioContext {
 
   createGain() {
     return {
-      gain: { value: 1, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() },
+      gain: { value: 1, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), setTargetAtTime: vi.fn() },
       connect: vi.fn((n) => n),
       disconnect: vi.fn(),
     }
+  }
+
+  createDynamicsCompressor() {
+    const param = () => ({ value: 0 })
+    this.limiter = {
+      threshold: param(),
+      knee: param(),
+      ratio: param(),
+      attack: param(),
+      release: param(),
+      connect: vi.fn((n) => n),
+      disconnect: vi.fn(),
+    }
+    return this.limiter
   }
 
   createOscillator() {
@@ -172,7 +186,7 @@ describe('useMidiPlayback', () => {
     expect(ctx.oscillators.map((o) => Math.round(o.frequency.value))).toEqual([Math.round(midiToFrequency(64))])
   })
 
-  it('pause stops and disconnects every voice and keeps the position; seek while paused only moves it', () => {
+  it('pause fades out, stops and disconnects every voice and keeps the position; seek while paused only moves it', () => {
     const { result } = renderHook(() => useMidiPlayback(notes))
     act(() => result.current.play(0))
     const ctx = FakeAudioContext.instances[0]
@@ -181,8 +195,13 @@ describe('useMidiPlayback', () => {
 
     act(() => result.current.pause())
     expect(result.current.isPlaying).toBe(false)
+    // Each voice is stopped just after the click-free fade-out and
+    // disconnects itself once it has ended.
     for (const osc of scheduled) {
-      expect(osc.stop).toHaveBeenCalled()
+      expect(osc.stop.mock.calls.at(-1)[0]).toBeGreaterThan(ctx.currentTime)
+      expect(osc.stop.mock.calls.at(-1)[0]).toBeLessThan(ctx.currentTime + 0.05)
+      expect(osc.disconnect).not.toHaveBeenCalled()
+      osc.onended()
       expect(osc.disconnect).toHaveBeenCalled()
     }
     const pausedAt = result.current.currentTime
@@ -208,6 +227,43 @@ describe('useMidiPlayback', () => {
     expect(result.current.isPlaying).toBe(false)
     expect(result.current.currentTime).toBeCloseTo(1.5 + RELEASE_SECONDS)
     expect(ctx.oscillators).toHaveLength(3)
+  })
+
+  it('stops by itself even when animation frames never run (hidden tab)', () => {
+    // Only the interval fires; requestAnimationFrame callbacks never run.
+    vi.stubGlobal('requestAnimationFrame', () => 0)
+    const { result } = renderHook(() => useMidiPlayback(notes))
+    act(() => result.current.play(0))
+    const ctx = FakeAudioContext.instances[0]
+    for (let i = 0; i < 40; i += 1) advance(ctx, 0.05)
+    expect(result.current.isPlaying).toBe(false)
+    expect(result.current.currentTime).toBeCloseTo(1.5 + RELEASE_SECONDS)
+  })
+
+  it('drops notes that are long overdue when a tick runs late, instead of bunching them', () => {
+    const { result } = renderHook(() => useMidiPlayback(notes))
+    act(() => result.current.play(0))
+    const ctx = FakeAudioContext.instances[0]
+    expect(ctx.oscillators).toHaveLength(1)
+    // The scheduler stalls for 1.1 s (throttled timers): the 0.5 s onset is
+    // 0.55 s overdue and is dropped; the 1.0 s onset (50 ms overdue) plays now.
+    act(() => {
+      ctx.currentTime += 1.1
+      vi.advanceTimersByTime(TICK_SECONDS * 1000)
+    })
+    expect(ctx.oscillators.map((o) => Math.round(o.frequency.value))).toEqual([
+      Math.round(midiToFrequency(60)),
+      Math.round(midiToFrequency(67)),
+    ])
+    expect(ctx.oscillators[1].start).toHaveBeenCalledWith(ctx.currentTime)
+  })
+
+  it('routes the mix through a limiter', () => {
+    const { result } = renderHook(() => useMidiPlayback(notes))
+    act(() => result.current.play(0))
+    const ctx = FakeAudioContext.instances[0]
+    expect(ctx.limiter.connect).toHaveBeenCalledWith(ctx.destination)
+    expect(ctx.limiter.ratio.value).toBeGreaterThanOrEqual(10)
   })
 
   it('unmount stops everything and closes the context', () => {
