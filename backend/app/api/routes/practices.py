@@ -251,7 +251,6 @@ def get_practice_detail(practice_id: str, db: Session = Depends(get_db)) -> Prac
         performed_at=practice.performed_at,
         filename=practice.filename,
         duration_ms=practice.duration_ms,
-        audio_url=practice.audio_url,
         source_file_missing=not (practice.audio_url and Path(practice.audio_url).exists()),
         status=practice.status,
         error_message=practice.error_message,

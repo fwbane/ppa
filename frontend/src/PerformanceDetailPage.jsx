@@ -14,7 +14,8 @@ import {
   InputLabel,
   Tooltip,
 } from '@mui/material'
-import AudioPlayer from './AudioPlayer.jsx'
+import MidiPlaybackControls from './MidiPlaybackControls.jsx'
+import useMidiPlayback from './hooks/useMidiPlayback.js'
 import PianoRollPlot from './PianoRollPlot.jsx'
 import { getPractice, getSegmentPerformance, getReference } from './api/client'
 import { colorPerformanceNotes, VIZ_MODE_OPTIONS } from './colorModes.js'
@@ -210,8 +211,6 @@ const PerformanceDetailPage = () => {
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState(null)
   const [vizType, setVizType] = React.useState('timing')
-  const [currentTime, setCurrentTime] = React.useState(0)
-  const [audioUrl] = React.useState(null)
   const [plotXRange, setPlotXRange] = React.useState(null)
 
   React.useEffect(() => {
@@ -254,7 +253,7 @@ const PerformanceDetailPage = () => {
 
   // colorPerformanceNotes' banding thresholds are ms-based (see
   // colorModes.js), but PianoRollPlot's axis is labeled "Time (s)" and
-  // AudioPlayer's currentTime is native seconds -- convert once here rather
+  // the playback hook's currentTime are seconds -- convert once here rather
   // than mixing units across the plot/cursor-sync logic below.
   const toSeconds = React.useCallback(
     (note) => ({
@@ -280,9 +279,36 @@ const PerformanceDetailPage = () => {
     }
   }, [performance, vizType, toSeconds])
 
-  const handleTimeUpdate = React.useCallback((time) => {
-    setCurrentTime(time)
-  }, [])
+  // Playback synthesizes the segment's performance notes (seconds, keyed on
+  // `performance` only so changing the viz mode doesn't stop playback).
+  const playbackNotes = React.useMemo(
+    () => (performance?.performance_notes || []).map(toSeconds),
+    [performance, toSeconds],
+  )
+  const { isPlaying, currentTime, play, pause, seek } = useMidiPlayback(playbackNotes)
+  const playbackRange = React.useMemo(() => {
+    if (playbackNotes.length === 0) return null
+    let first = Infinity
+    let last = -Infinity
+    for (const n of playbackNotes) {
+      first = Math.min(first, n.start_time)
+      last = Math.max(last, n.end_time)
+    }
+    return [first, last]
+  }, [playbackNotes])
+
+  // Resume where the cursor is if it's inside the segment, else start at the
+  // segment's first note.
+  const handlePlay = React.useCallback(() => {
+    if (!playbackRange) return
+    const [first, last] = playbackRange
+    play(currentTime >= first && currentTime < last ? currentTime : first)
+  }, [play, currentTime, playbackRange])
+
+  const handleStop = React.useCallback(() => {
+    pause()
+    if (playbackRange) seek(playbackRange[0])
+  }, [pause, seek, playbackRange])
 
   React.useEffect(() => {
     setPlotXRange(null)
@@ -571,15 +597,17 @@ const PerformanceDetailPage = () => {
 
       <Paper elevation={3} sx={{ p: 3 }}>
         <Typography variant="h6" gutterBottom>
-          Audio Player
+          Playback
         </Typography>
-        {audioUrl ? (
-          <AudioPlayer src={audioUrl} onTimeUpdate={handleTimeUpdate} controls={true} />
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            Audio player will be available when audio file is connected.
-          </Typography>
-        )}
+        <MidiPlaybackControls
+          isPlaying={isPlaying}
+          currentTime={currentTime}
+          onPlay={handlePlay}
+          onPause={pause}
+          onStop={handleStop}
+          disabled={!playbackRange}
+          hint="Synthesized from the performance notes; the red cursor follows playback."
+        />
       </Paper>
     </Box>
   )

@@ -23,7 +23,8 @@ import AddIcon from '@mui/icons-material/Add'
 import DeleteIcon from '@mui/icons-material/Delete'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import LabelIcon from '@mui/icons-material/Label'
-import AudioPlayer from './AudioPlayer.jsx'
+import MidiPlaybackControls from './MidiPlaybackControls.jsx'
+import useMidiPlayback from './hooks/useMidiPlayback.js'
 import SessionPianoRoll from './SessionPianoRoll.jsx'
 import GlobalMinimap from './GlobalMinimap.jsx'
 import { getSpanColor } from './spanColors.js'
@@ -114,7 +115,6 @@ const SessionPage = () => {
   const [pendingSelection, setPendingSelection] = React.useState(null)
   const [addSpanDialogOpen, setAddSpanDialogOpen] = React.useState(false)
   const [newSpan, setNewSpan] = React.useState({ referenceId: '', startTime: '', endTime: '' })
-  const [audioUrl] = React.useState(null)
 
   const referenceById = React.useMemo(() => new Map(references.map((r) => [r.reference_id, r])), [references])
 
@@ -182,6 +182,20 @@ const SessionPage = () => {
       .filter((n) => n.end_time >= startMs - padding && n.start_time <= endMs + padding)
       .map((n) => ({ ...n, start_time: n.start_time / MS_PER_SECOND, end_time: n.end_time / MS_PER_SECOND }))
   }, [practice, timeWindow])
+
+  // Playback covers the whole practice (seconds), so it keeps going past the
+  // right edge of the visible window.
+  const playbackNotes = React.useMemo(
+    () =>
+      (practice?.notes || []).map((n) => ({
+        pitch: n.pitch,
+        velocity: n.velocity,
+        start_time: n.start_time / MS_PER_SECOND,
+        end_time: n.end_time / MS_PER_SECOND,
+      })),
+    [practice],
+  )
+  const playback = useMidiPlayback(playbackNotes)
 
   const segmentRows = React.useMemo(() => {
     if (!practice) return []
@@ -523,15 +537,16 @@ const SessionPage = () => {
 
       <Paper elevation={3} sx={{ p: 3 }}>
         <Typography variant="h6" gutterBottom>
-          Audio Player
+          Playback
         </Typography>
-        {audioUrl ? (
-          <AudioPlayer src={audioUrl} controls={true} />
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            Audio player will be available when audio file is connected.
-          </Typography>
-        )}
+        <MidiPlaybackControls
+          isPlaying={playback.isPlaying}
+          currentTime={playback.currentTime}
+          onPlay={() => playback.play(timeWindow.start)}
+          onPause={playback.pause}
+          disabled={playbackNotes.length === 0}
+          hint="Plays from the left edge of the piano-roll window."
+        />
       </Paper>
 
       <Paper elevation={3} sx={{ p: 3 }}>

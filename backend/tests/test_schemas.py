@@ -62,7 +62,6 @@ def test_practice_detail_and_performance_payloads_serialize_fixture():
             "performed_at": "2026-05-25T12:00:00Z",
             "filename": "session.mid",
             "duration_ms": 30250.0,
-            "audio_url": "/audio/p-123.wav",
             "notes": [
                 {
                     "note_id": "n-1",

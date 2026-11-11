@@ -487,6 +487,8 @@ def test_practice_detail_source_file_present_flag_false():
         )
         detail = client.get(f"/api/practices/{upload.json()['practice_id']}")
         assert detail.json()["source_file_missing"] is False
+        # The stored file path is a server filesystem path; it must not leak.
+        assert "audio_url" not in detail.json()
     finally:
         app.dependency_overrides.clear()
         Base.metadata.drop_all(engine)

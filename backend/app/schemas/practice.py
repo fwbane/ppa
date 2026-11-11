@@ -49,7 +49,9 @@ class PracticeDetailResponse(BaseModel):
     performed_at: datetime
     filename: str
     duration_ms: float = Field(ge=0)
-    audio_url: str | None = None
+    # The stored file path (PracticeSession.audio_url) is a server filesystem
+    # path and is deliberately not exposed; playback is synthesized in the
+    # browser from `notes`.
     # True when the stored MIDI file no longer exists on disk. (A file that
     # exists but holds zero notes is not "missing".)
     source_file_missing: bool = False
