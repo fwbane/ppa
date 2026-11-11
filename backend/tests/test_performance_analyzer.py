@@ -242,7 +242,9 @@ def test_performance_analyzer_outputs_required_fields_and_aggregate_stats():
     assert first.signed_timing_error is not None
     assert first.pitch_mismatch_error is not None
     assert first.duration_error is not None
-    assert first.dynamic_jerkiness is not None
+    # Register-aware default: the first note has no earlier neighbour, so it is
+    # unmeasured (None), not scored as perfectly smooth.
+    assert first.dynamic_jerkiness is None
     assert first.tempo_evenness is not None
     assert first.error_cost is not None
 
@@ -652,7 +654,7 @@ def test_dynamic_jerkiness_register_aware_default_window_is_16():
     assert narrow[16] is None
 
 
-def test_error_cost_without_jerkiness_rescales_remaining_weights():
+def test_error_cost_counts_missing_jerkiness_as_zero_at_usual_weight():
     kwargs = dict(
         signed_timing_error=20.0,
         pitch_mismatch_error=2.0,
@@ -662,7 +664,7 @@ def test_error_cost_without_jerkiness_rescales_remaining_weights():
     )
     with_zero = compute_error_cost(dynamic_jerkiness=0.0, **kwargs)
     missing = compute_error_cost(dynamic_jerkiness=None, **kwargs)
-    assert missing == pytest.approx(with_zero / 0.85)
+    assert missing == pytest.approx(with_zero)
     assert compute_error_cost(
         signed_timing_error=1000.0,
         pitch_mismatch_error=24.0,
@@ -670,7 +672,7 @@ def test_error_cost_without_jerkiness_rescales_remaining_weights():
         reference_duration=200.0,
         dynamic_jerkiness=None,
         tempo_evenness=0.0,
-    ) == pytest.approx(1.0)
+    ) == pytest.approx(0.85)
 
 
 def test_unmeasured_jerkiness_is_none_and_left_out_of_segment_mean(monkeypatch):

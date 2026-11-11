@@ -302,23 +302,15 @@ def compute_error_cost(
     """Weighted composite error score with bounded normalization.
 
     ``dynamic_jerkiness=None`` (no same-register neighbour, so not measured)
-    drops the jerkiness term and rescales the remaining weights to sum to 1,
-    rather than scoring the missing measurement as perfectly smooth.
+    counts as 0 at the usual weight: the note's error cost is what it would be
+    with zero jerk.
     """
     timing_component = min(abs(signed_timing_error) / 120.0, 1.0)
     pitch_component = min(abs(pitch_mismatch_error) / 12.0, 1.0)
     duration_component = min(abs(duration_error) / max(reference_duration, 1.0), 1.0)
     tempo_component = min(max(1.0 - tempo_evenness, 0.0), 1.0)
 
-    if dynamic_jerkiness is None:
-        return (
-            (0.25 * timing_component)
-            + (0.35 * pitch_component)
-            + (0.10 * duration_component)
-            + (0.15 * tempo_component)
-        ) / 0.85
-
-    jerkiness_component = min(dynamic_jerkiness, 1.0)
+    jerkiness_component = 0.0 if dynamic_jerkiness is None else min(dynamic_jerkiness, 1.0)
     return (
         (0.25 * timing_component)
         + (0.35 * pitch_component)

@@ -100,6 +100,7 @@ class PerformanceAnalyzer:
             ordered_alignment_pairs=valid_pairs,
             practice_notes=practice_notes,
             reference_notes=reference_notes,
+            max_pitch_distance=7,
         )
         evenness = compute_tempo_evenness(ratios=ratios)
         tempo_ratio_delta = compute_tempo_ratio_delta(ratios=ratios)
@@ -118,7 +119,8 @@ class PerformanceAnalyzer:
             pitch_mismatch_error = float(practice_note.pitch - reference_note.pitch)
             expected_duration = reference_note.duration * local_tempo_ratio
             duration_error = practice_note.duration - expected_duration
-            # None = no same-register neighbour (register-aware mode): not measured.
+            # None = no same-register neighbour: not measured. Stored as None, but
+            # compute_error_cost counts it as 0 jerk at the usual weight.
             dynamic_jerkiness = jerk_by_practice_idx[practice_idx]
             tempo_evenness = evenness[pos] if pos < len(evenness) else 1.0
             note_tempo_ratio_delta = tempo_ratio_delta[pos] if pos < len(tempo_ratio_delta) else 0.0
