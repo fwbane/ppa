@@ -140,7 +140,10 @@ class ReferenceRepository:
                     "stddev_error": stddev_error,
                     "avg_timing_error": _safe_mean(timing_errors),
                     "avg_togetherness": avg_togetherness,
-                    "avg_jerkiness": _safe_mean(jerkiness),
+                    # None (not 0.0) when no take measured this note's jerkiness
+                    # (register-aware mode leaves notes without a same-register
+                    # neighbour unmeasured) -- "no data" is not "smooth".
+                    "avg_jerkiness": _safe_mean(jerkiness) if jerkiness else None,
                     "avg_tempo_evenness": _safe_mean(tempo_evenness),
                     "avg_accuracy": avg_accuracy,
                     "avg_pitch_mismatch": _safe_mean(pitch_mismatches),

@@ -265,6 +265,21 @@ def test_reference_repository_historical_averages_grouped_by_note(sqlite_engine)
         assert note_one["avg_togetherness"] is None
 
 
+def test_reference_repository_historical_jerkiness_is_none_when_never_measured(sqlite_engine):
+    """A reference note whose jerkiness was unmeasured (None) in every take
+    reports avg_jerkiness None, not 0.0 ("smooth")."""
+    with Session(sqlite_engine) as session:
+        _seed_repository_fixture(session)
+        for note in session.query(PerformanceNote).filter(PerformanceNote.mapped_ref_note_index == 1):
+            note.dynamic_jerkiness = None
+        session.commit()
+
+        rows = ReferenceRepository(session).get_historical_note_averages("ref-1")
+
+        assert rows[0]["avg_jerkiness"] == pytest.approx((0.1 + 0.2 + 0.4) / 3)
+        assert rows[1]["avg_jerkiness"] is None
+
+
 def test_reference_repository_historical_togetherness_reflects_real_cluster_offsets(sqlite_engine):
     with Session(sqlite_engine) as session:
         reference = ReferencePiece(
