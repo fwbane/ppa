@@ -279,6 +279,14 @@ def compute_dynamic_jerkiness(
     return jerk_by_practice_idx
 
 
+# Gain applied to |delta R| before the 1 / (1 + x) squash. Since the local
+# tempo ratio became a median slope over previous onset groups (Task 5.2b),
+# |delta R| is about 7-8x smaller than before, so an unscaled evenness bunched
+# near 1.0 and its error_cost share contributed almost nothing. 8 restores the
+# old spread (pooled mean ~0.83, std ~0.21).
+TEMPO_EVENNESS_GAIN = 8.0
+
+
 def compute_tempo_evenness(ratios: list[float]) -> list[float]:
     """Convert local tempo ratios into an evenness score in [0, 1]."""
     if not ratios:
@@ -287,7 +295,7 @@ def compute_tempo_evenness(ratios: list[float]) -> list[float]:
     evenness = [1.0]
     for idx in range(1, len(ratios)):
         delta = abs(ratios[idx] - ratios[idx - 1])
-        evenness.append(1.0 / (1.0 + delta))
+        evenness.append(1.0 / (1.0 + TEMPO_EVENNESS_GAIN * delta))
     return evenness
 
 

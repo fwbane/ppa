@@ -8,6 +8,7 @@ from app.services.metrics import (
     compute_dynamic_jerkiness,
     compute_error_cost,
     compute_expected_start_times,
+    TEMPO_EVENNESS_GAIN,
     compute_tempo_evenness,
     compute_tempo_ratios_for_pairs,
 )
@@ -51,7 +52,7 @@ def test_metric_primitives_are_deterministic():
     assert jerk[2] == pytest.approx(0.0)
 
     evenness = compute_tempo_evenness(ratios)
-    assert evenness == pytest.approx([1.0, 1.0, 1.0 / (1.0 + (1.2 - pair2_ratio))], abs=1e-9)
+    assert evenness == pytest.approx([1.0, 1.0, 1.0 / (1.0 + TEMPO_EVENNESS_GAIN * (1.2 - pair2_ratio))], abs=1e-9)
 
     error_cost = compute_error_cost(
         signed_timing_error=20.0,

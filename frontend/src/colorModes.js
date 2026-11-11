@@ -125,7 +125,7 @@ function evennessMode(note) {
   return {
     value: note.tempo_ratio_delta,
     signed: true,
-    thresholds: [0.05, 0.15, 0.35],
+    thresholds: [0.01, 0.02, 0.05],
     describe: (v) => `${v > 0 ? 'accelerating' : v < 0 ? 'slowing' : 'steady'} (${v > 0 ? '+' : ''}${v.toFixed(3)} tempo ratio)`,
   }
 }
