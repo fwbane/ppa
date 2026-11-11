@@ -175,22 +175,33 @@ const SessionPage = () => {
   const practiceStatus = practice?.status
   React.useEffect(() => {
     if (practiceStatus !== 'processing') return undefined
-    return pollWhileProcessing(
+    // Guards the detail fetch below: pollWhileProcessing's own cancel only
+    // covers the status fetch, so without this a detail that resolves after
+    // unmount or a practiceId change would overwrite the current page.
+    let cancelled = false
+    const stopPolling = pollWhileProcessing(
       () => getPracticeStatus(practiceId),
       async (status) => {
         if (isProcessing(status)) return
         try {
-          const detail = await reloadPractice()
+          const detail = await getPractice(practiceId)
+          if (cancelled) return
+          setPractice(detail)
           const nextWindow = initialTimeWindow(detail)
           if (nextWindow) setTimeWindow(nextWindow)
         } catch (err) {
+          if (cancelled) return
           console.error('Error loading finished practice:', err)
           setLoadError(err.message || 'Failed to load session')
         }
       },
       { onError: (err) => console.error('Error polling practice status:', err) },
     )
-  }, [practiceId, practiceStatus, reloadPractice])
+    return () => {
+      cancelled = true
+      stopPolling()
+    }
+  }, [practiceId, practiceStatus])
 
   // Client-side windowing over the full practice note list (see
   // api/client.js) instead of the old server-side windowed-notes fetch --
