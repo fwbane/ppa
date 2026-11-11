@@ -28,6 +28,7 @@ import SessionPianoRoll from './SessionPianoRoll.jsx'
 import GlobalMinimap from './GlobalMinimap.jsx'
 import { getSpanColor } from './spanColors.js'
 import { getPractice, listReferences, addSegment, updateSegment, deleteSegment } from './api/client'
+import { isProcessing, pollWhileProcessing } from './practiceStatus.js'
 
 // The new backend is milliseconds-native throughout (onset/duration/segment
 // times); this page keeps working in seconds internally to match its
@@ -35,6 +36,22 @@ import { getPractice, listReferences, addSegment, updateSegment, deleteSegment }
 // SessionPianoRoll's second-based conventions, converting only at the API
 // boundary.
 const MS_PER_SECOND = 1000
+
+// Initial piano-roll window: around the first detected segment, else the
+// first 30 s of the practice. null when there is nothing to base it on.
+const initialTimeWindow = (detail) => {
+  if (detail.segments.length > 0) {
+    const first = detail.segments[0]
+    const startSec = first.start_time / MS_PER_SECOND
+    const endSec = first.end_time / MS_PER_SECOND
+    const windowSize = Math.max((endSec - startSec) * 1.5, 30)
+    return { start: Math.max(0, startSec - windowSize * 0.1), end: startSec + windowSize }
+  }
+  if (detail.duration_ms) {
+    return { start: 0, end: Math.min(detail.duration_ms / MS_PER_SECOND, 30) }
+  }
+  return null
+}
 
 // Custom input component that only updates parent state on blur/enter
 // This prevents re-sorting and re-rendering on every keystroke
@@ -116,19 +133,8 @@ const SessionPage = () => {
       .then(([detail, refList]) => {
         if (cancelled) return
         setReferences(refList.items)
-
-        if (detail.segments.length > 0) {
-          const first = detail.segments[0]
-          const startSec = first.start_time / MS_PER_SECOND
-          const endSec = first.end_time / MS_PER_SECOND
-          const windowSize = Math.max((endSec - startSec) * 1.5, 30)
-          setTimeWindow({
-            start: Math.max(0, startSec - windowSize * 0.1),
-            end: startSec + windowSize,
-          })
-        } else if (detail.duration_ms) {
-          setTimeWindow({ start: 0, end: Math.min(detail.duration_ms / MS_PER_SECOND, 30) })
-        }
+        const nextWindow = initialTimeWindow(detail)
+        if (nextWindow) setTimeWindow(nextWindow)
       })
       .catch((err) => {
         if (!cancelled) {
@@ -144,6 +150,24 @@ const SessionPage = () => {
       cancelled = true
     }
   }, [practiceId, reloadPractice])
+
+  // A fresh upload is analyzed in the background: poll until it is 'ready'
+  // or 'failed', then snap the view to the first detected segment.
+  const practiceStatus = practice?.status
+  React.useEffect(() => {
+    if (practiceStatus !== 'processing') return undefined
+    return pollWhileProcessing(
+      () => getPractice(practiceId),
+      (detail) => {
+        setPractice(detail)
+        if (!isProcessing(detail)) {
+          const nextWindow = initialTimeWindow(detail)
+          if (nextWindow) setTimeWindow(nextWindow)
+        }
+      },
+      { onError: (err) => console.error('Error polling practice status:', err) },
+    )
+  }, [practiceId, practiceStatus])
 
   // Client-side windowing over the full practice note list (see
   // api/client.js) instead of the old server-side windowed-notes fetch --
@@ -485,6 +509,7 @@ const SessionPage = () => {
   }
 
   const filename = practice?.filename || 'Unknown'
+  const analysisPending = isProcessing(practice)
   const durationSec = (practice?.duration_ms || 100000) / MS_PER_SECOND
 
   return (
@@ -554,7 +579,13 @@ const SessionPage = () => {
             </Typography>
           </Box>
           <Stack direction="row" spacing={2}>
-            <Button variant="outlined" color="primary" onClick={() => setAddSpanDialogOpen(true)} startIcon={<AddIcon />}>
+            <Button
+              variant="outlined"
+              color="primary"
+              onClick={() => setAddSpanDialogOpen(true)}
+              startIcon={<AddIcon />}
+              disabled={analysisPending}
+            >
               Add Segment
             </Button>
             {dirtyCount > 0 && (
@@ -586,7 +617,20 @@ const SessionPage = () => {
             Changes saved successfully!
           </Alert>
         )}
-        {segmentRows.length === 0 ? (
+        {practice?.status === 'failed' && (
+          <Alert severity="error" sx={{ mb: 2 }}>
+            Analysis of this practice failed{practice.error_message ? `: ${practice.error_message}` : '.'} Delete
+            the practice and upload the file again to retry.
+          </Alert>
+        )}
+        {analysisPending ? (
+          <Box sx={{ p: 3, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
+            <CircularProgress />
+            <Typography variant="body2" color="text.secondary">
+              Analyzing this practice… segments will appear here when it finishes.
+            </Typography>
+          </Box>
+        ) : segmentRows.length === 0 ? (
           <Box sx={{ p: 3, textAlign: 'center' }}>
             <Typography variant="body2" color="text.secondary">
               No segments detected in this session.

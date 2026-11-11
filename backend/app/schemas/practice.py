@@ -28,6 +28,9 @@ class PracticeSummary(BaseModel):
     alignment_cost: float | None = None
     avg_timing_error_ms: float | None = None
     avg_togetherness: float | None = None
+    # 'processing' | 'ready' | 'failed'
+    status: str = "ready"
+    error_message: str | None = None
 
 
 class PracticeListResponse(BaseModel):
@@ -50,6 +53,9 @@ class PracticeDetailResponse(BaseModel):
     # True when the stored MIDI file no longer exists on disk. (A file that
     # exists but holds zero notes is not "missing".)
     source_file_missing: bool = False
+    # 'processing' | 'ready' | 'failed'; segments are empty until 'ready'.
+    status: str = "ready"
+    error_message: str | None = None
     notes: list[NoteEvent]
     segments: list[SegmentBoundary]
 

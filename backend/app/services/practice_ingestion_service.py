@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 import re
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.alignment.base import ReferencePiece as AlignerReferencePiece
@@ -96,6 +96,24 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
         recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
         recompute_reference_note_averages(db=db, reference_id=reference_id)
     return persisted - dropped_segment_count
+
+
+INTERRUPTED_BY_RESTART_MESSAGE = "Interrupted by server restart"
+
+
+def fail_interrupted_practices(db: Session) -> int:
+    """Mark practices left in 'processing' (by a crash or restart) as 'failed'.
+
+    Analysis runs in a background task inside the server process, so on
+    startup nothing can still be working on such a row. Does not commit.
+    Returns the number of rows changed.
+    """
+    result = db.execute(
+        update(PracticeSession)
+        .where(PracticeSession.status == "processing")
+        .values(status="failed", error_message=INTERRUPTED_BY_RESTART_MESSAGE)
+    )
+    return int(result.rowcount or 0)
 
 
 def persist_segment_with_metrics(

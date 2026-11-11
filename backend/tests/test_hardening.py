@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.dependencies import get_db
+from app.api.dependencies import get_background_session_factory, get_db
 from app.db.models import Base
 from app.main import create_app
 
@@ -48,6 +48,8 @@ def _build_client_with_test_db():
             db.close()
 
     app.dependency_overrides[get_db] = _override_get_db
+    # Background analysis (BackgroundTasks) must use the same in-memory engine.
+    app.dependency_overrides[get_background_session_factory] = lambda: testing_session_local
     return TestClient(app), app, engine
 
 

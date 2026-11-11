@@ -8,7 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.dependencies import get_db
+from app.api.dependencies import get_background_session_factory, get_db
 from app.services.practice_ingestion_service import consolidate_overlapping_recognitions
 from app.db.models import Base, PerformanceNote, PracticeSession, ReferencePiece, Segment
 from app.main import create_app
@@ -48,6 +48,8 @@ def _build_client_with_test_db():
             db.close()
 
     app.dependency_overrides[get_db] = _override_get_db
+    # Background analysis (BackgroundTasks) must use the same in-memory engine.
+    app.dependency_overrides[get_background_session_factory] = lambda: TestingSessionLocal
     return TestClient(app), app, engine
 
 
@@ -77,6 +79,9 @@ def test_practice_upload_list_and_detail_flow():
         assert list_payload["total"] == 1
         assert list_payload["items"][0]["practice_id"] == practice_id
         assert list_payload["items"][0]["detected_references_count"] >= 0
+        # TestClient runs BackgroundTasks before returning, so analysis is done.
+        assert list_payload["items"][0]["status"] == "ready"
+        assert list_payload["items"][0]["error_message"] is None
 
         detail_response = client.get(f"/api/practices/{practice_id}")
         assert detail_response.status_code == 200
@@ -84,6 +89,9 @@ def test_practice_upload_list_and_detail_flow():
         assert detail_payload["practice_id"] == practice_id
         assert detail_payload["filename"] == "practice.mid"
         assert len(detail_payload["notes"]) == 6
+        assert detail_payload["status"] == "ready"
+        assert detail_payload["error_message"] is None
+        assert len(detail_payload["segments"]) >= 1
     finally:
         app.dependency_overrides.clear()
         Base.metadata.drop_all(engine)
@@ -526,3 +534,99 @@ def test_practice_delete_removes_file_inside_upload_dir():
 
     target = _delete_practice_with_audio_url(lambda stored: Path(stored))
     assert not target.exists()
+
+
+def test_practice_upload_marks_failed_when_background_analysis_raises(monkeypatch):
+    from app.api.routes import practices as practices_routes
+
+    def _boom(db, *, practice, notes):
+        # Write something first so the test also proves the rollback.
+        db.add(Segment(practice_id=practice.id, reference_id="missing-ref", start_time=0.0, end_time=1.0))
+        db.flush()
+        raise RuntimeError("segmentation exploded")
+
+    # The route module imported analyze_practice by name; patch it there.
+    monkeypatch.setattr(practices_routes, "analyze_practice", _boom)
+    client, app, engine = _build_client_with_test_db()
+    try:
+        upload = client.post(
+            "/api/practices/upload", files={"file": ("p.mid", _build_midi_bytes([60, 62, 64]), "audio/midi")}
+        )
+        assert upload.status_code == 202
+        practice_id = upload.json()["practice_id"]
+
+        detail = client.get(f"/api/practices/{practice_id}").json()
+        assert detail["status"] == "failed"
+        assert "segmentation exploded" in detail["error_message"]
+        assert detail["segments"] == []
+        assert len(detail["notes"]) == 3
+
+        listed = client.get("/api/practices").json()["items"][0]
+        assert listed["status"] == "failed"
+        assert "segmentation exploded" in listed["error_message"]
+
+        with sessionmaker(bind=engine)() as db:
+            assert db.query(Segment).count() == 0
+
+        # Re-uploading the same file is still a duplicate, and says why.
+        again = client.post(
+            "/api/practices/upload", files={"file": ("p.mid", _build_midi_bytes([60, 62, 64]), "audio/midi")}
+        )
+        assert again.status_code == 409
+        body = again.json()
+        assert body["error"] == "duplicate_practice"
+        assert practice_id in body["message"]
+        assert "failed" in body["message"]
+        assert "Delete" in body["message"]
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_corrupt_practice_upload_returns_4xx_and_leaves_no_file():
+    from app.api.routes import practices as practices_routes
+
+    client, app, engine = _build_client_with_test_db()
+    try:
+        upload_root = practices_routes._storage_service.root_dir
+        before = set(upload_root.iterdir())
+        response = client.post(
+            "/api/practices/upload", files={"file": ("bad.mid", b"definitely not midi", "audio/midi")}
+        )
+        assert 400 <= response.status_code < 500
+        assert set(upload_root.iterdir()) == before
+        with sessionmaker(bind=engine)() as db:
+            assert db.query(PracticeSession).count() == 0
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_startup_marks_processing_practices_as_interrupted():
+    """The lifespan hook runs after migrations against the (temp) app database."""
+    from app.db.session import get_session_factory
+    from app.services.practice_ingestion_service import INTERRUPTED_BY_RESTART_MESSAGE
+
+    with TestClient(create_app()):
+        pass  # first start: migrate the temp test database to head
+    session_factory = get_session_factory()
+    with session_factory() as db:
+        db.add(PracticeSession(id="p-stuck", filename="stuck.mid", duration_ms=1.0, status="processing"))
+        db.add(PracticeSession(id="p-ok", filename="ok.mid", duration_ms=1.0, status="ready"))
+        db.commit()
+    try:
+        with TestClient(create_app()):
+            pass
+        with session_factory() as db:
+            stuck = db.get(PracticeSession, "p-stuck")
+            assert stuck.status == "failed"
+            assert stuck.error_message == INTERRUPTED_BY_RESTART_MESSAGE
+            ok = db.get(PracticeSession, "p-ok")
+            assert ok.status == "ready"
+            assert ok.error_message is None
+    finally:
+        with session_factory() as db:
+            db.query(PracticeSession).filter(PracticeSession.id.in_(["p-stuck", "p-ok"])).delete()
+            db.commit()

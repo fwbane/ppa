@@ -7,6 +7,7 @@ import HistoricalLineChart from './HistoricalLineChart.jsx'
 import { usePractices } from './hooks/usePractices'
 import { useReferences } from './hooks/useReferences'
 import { uploadPractice } from './api/client'
+import { formatPracticeStatus } from './practiceStatus.js'
 
 const REFERENCE_SECOND_COLUMN = {
   field: 'mostRecentAccuracy',
@@ -27,6 +28,13 @@ const REFERENCE_COLUMNS = [
 
 const PRACTICE_COLUMNS = [
   { field: 'referencesDetected', headerName: 'References Detected', flex: 1, sortable: true, type: 'number' },
+  {
+    field: 'status',
+    headerName: 'Status',
+    flex: 0.8,
+    sortable: true,
+    valueFormatter: (params) => formatPracticeStatus(params?.value !== undefined ? params.value : params),
+  },
 ]
 
 /**
@@ -281,7 +289,7 @@ const HomePage = () => {
                   <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
                     <CircularProgress />
                     <Typography variant="body2" color="text.secondary">
-                      Uploading and analyzing file...
+                      Uploading file...
                     </Typography>
                   </Box>
                 )}

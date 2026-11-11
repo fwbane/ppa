@@ -83,6 +83,10 @@ class PracticeSession(Base):
     audio_url: Mapped[str | None] = mapped_column(String(1024))
     # SHA-256 of the uploaded file's bytes; used to reject duplicate uploads.
     file_sha256: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    # Analysis lifecycle: 'processing' while the background analysis runs
+    # after upload, then 'ready' or 'failed' (with error_message).
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ready", server_default="ready")
+    error_message: Mapped[str | None] = mapped_column(String(1024))
     # Rolled-up AggregateStats pooled across every segment's performance
     # notes, computed once whenever segments change (see practices.py's
     # _recompute_practice_aggregate_stats) and read as-is thereafter.

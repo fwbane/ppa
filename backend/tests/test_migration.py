@@ -157,3 +157,51 @@ def test_migration_0003_adds_practice_file_sha256_unique_and_preserves_rows(tmp_
     downgraded = create_engine(database_url)
     assert "file_sha256" not in {c["name"] for c in inspect(downgraded).get_columns("practice_sessions")}
     downgraded.dispose()
+
+
+def test_migration_0004_adds_practice_status_defaulting_existing_rows_to_ready(tmp_path):
+    db_path = tmp_path / "migration_0004.db"
+    database_url = f"sqlite:///{db_path}"
+    config = _build_alembic_config(database_url)
+
+    command.upgrade(config, "0003_practice_file_sha256")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO practice_sessions (id, performed_at, filename, duration_ms) "
+                "VALUES ('p-pre-0004', '2026-01-01 00:00:00', 'old.mid', 1000.0)"
+            )
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(database_url)
+    columns = {col["name"]: col for col in inspect(engine).get_columns("practice_sessions")}
+    assert columns["status"]["nullable"] is False
+    assert columns["error_message"]["nullable"] is True
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("SELECT filename, status, error_message FROM practice_sessions WHERE id = 'p-pre-0004'")
+        ).one()
+        assert row.filename == "old.mid"
+        assert row.status == "ready"
+        assert row.error_message is None
+        # Rows inserted without a status (e.g. by older scripts) also default to 'ready'.
+        connection.execute(
+            text(
+                "INSERT INTO practice_sessions (id, performed_at, filename, duration_ms) "
+                "VALUES ('p-new', '2026-01-02 00:00:00', 'new.mid', 1.0)"
+            )
+        )
+        assert connection.execute(text("SELECT status FROM practice_sessions WHERE id = 'p-new'")).scalar() == "ready"
+    engine.dispose()
+
+    command.downgrade(config, "0003_practice_file_sha256")
+    downgraded = create_engine(database_url)
+    downgraded_columns = {c["name"] for c in inspect(downgraded).get_columns("practice_sessions")}
+    assert "status" not in downgraded_columns
+    assert "error_message" not in downgraded_columns
+    assert "file_sha256" in downgraded_columns
+    downgraded.dispose()

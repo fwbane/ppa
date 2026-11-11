@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { listPractices } from '../api/client'
+import { listRefetchInterval } from '../practiceStatus.js'
 
 /**
  * Transforms backend practice data to match FileTable format.
  * @param {Array} items - PracticeSummary rows from GET /api/practices
  * @returns {Array} Transformed practices with id, title, date, referencesDetected,
- *   plus raw performedAt/accuracyPercent for the home page progress dashboard.
+ *   plus raw performedAt/accuracyPercent for the home page progress dashboard
+ *   and the analysis status.
  */
 const transformPractices = (items) => {
   return items.map((practice) => ({
@@ -15,6 +17,7 @@ const transformPractices = (items) => {
     referencesDetected: practice.detected_references_count ?? 0,
     performedAt: practice.performed_at ?? null,
     accuracyPercent: practice.accuracy_percent ?? null,
+    status: practice.status ?? 'ready',
   }))
 }
 
@@ -29,5 +32,7 @@ export const usePractices = () => {
   return useQuery({
     queryKey: ['practices'],
     queryFn: fetchPractices,
+    // Keep the table's status column live while an upload is being analyzed.
+    refetchInterval: (query) => listRefetchInterval(query.state.data?.items),
   })
 }

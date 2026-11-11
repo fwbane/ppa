@@ -20,6 +20,7 @@ import VisibilityIcon from '@mui/icons-material/Visibility'
 import DeleteIcon from '@mui/icons-material/Delete'
 import { useQuery } from '@tanstack/react-query'
 import { listPractices, deletePractice } from './api/client'
+import { formatPracticeStatus, listRefetchInterval } from './practiceStatus.js'
 
 const fetchPractices = async () => {
   const { items } = await listPractices({ limit: 200 })
@@ -45,6 +46,8 @@ const PracticeLibraryPage = () => {
   } = useQuery({
     queryKey: ['practices-raw'],
     queryFn: fetchPractices,
+    // Keep the status column live while an upload is being analyzed.
+    refetchInterval: (query) => listRefetchInterval(query.state.data),
   })
 
   const [deleteTarget, setDeleteTarget] = React.useState(null)
@@ -92,6 +95,13 @@ const PracticeLibraryPage = () => {
           if (!value) return 'N/A'
           return new Date(value).toLocaleDateString()
         },
+      },
+      {
+        field: 'status',
+        headerName: 'Status',
+        flex: 0.8,
+        sortable: true,
+        valueFormatter: (params) => formatPracticeStatus(params?.value !== undefined ? params.value : params),
       },
       {
         field: 'duration_ms',
@@ -228,6 +238,7 @@ const PracticeLibraryPage = () => {
         alignment_cost: practice.alignment_cost,
         avg_timing_error_ms: practice.avg_timing_error_ms,
         avg_togetherness: practice.avg_togetherness,
+        status: practice.status ?? 'ready',
       })),
     [practices],
   )

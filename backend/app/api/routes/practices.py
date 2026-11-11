@@ -5,18 +5,20 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
+from time import perf_counter
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_db
+from app.api.dependencies import get_background_session_factory, get_db
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, ProcessingError
 from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.practice_repository import PracticeRepository
-from app.schemas.note import AggregateStats, AlignedNote, SegmentBoundary, SegmentNotesWindowResponse
+from app.schemas.note import AggregateStats, AlignedNote, NoteEvent, SegmentBoundary, SegmentNotesWindowResponse
 from app.schemas.practice import (
     AddSegmentRequest,
     AddSegmentResponse,
@@ -59,53 +61,119 @@ def _is_inside_storage_root(path: str) -> bool:
 
 
 @router.post("/upload", response_model=PracticeUploadAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
-async def upload_practice(
+def upload_practice(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     # The browser's File.lastModified for the selected file (ms since epoch),
     # if the client sends it -- reflects the original file's OS modified time,
     # which is usually the actual practice date, unlike server upload time.
     client_modified_at: float | None = Form(default=None),
     db: Session = Depends(get_db),
+    session_factory: Callable[[], Session] = Depends(get_background_session_factory),
 ) -> PracticeUploadAcceptedResponse:
-    content = await file.read()
+    """Validate and store the upload, then analyze it in a background task.
+
+    A plain ``def`` so FastAPI runs it in a worker thread. The MIDI is parsed
+    here so a corrupt file is rejected immediately; segmentation runs after
+    the 202 is sent and moves the practice from 'processing' to 'ready' or
+    'failed'.
+    """
+    content = file.file.read()
     logger.info("practice_upload_started filename=%s size_bytes=%s", file.filename or "practice.mid", len(content))
     if not content:
         raise ProcessingError(code="empty_upload", message="Practice upload is empty.", status_code=400)
 
     file_sha256 = hashlib.sha256(content).hexdigest()
-    existing_id = db.scalar(select(PracticeSession.id).where(PracticeSession.file_sha256 == file_sha256))
-    if existing_id is not None:
-        raise ProcessingError(
-            code="duplicate_practice",
-            message=f"This file has already been uploaded as practice '{existing_id}'.",
-            status_code=409,
-        )
+    existing = db.execute(
+        select(PracticeSession.id, PracticeSession.status).where(PracticeSession.file_sha256 == file_sha256)
+    ).first()
+    if existing is not None:
+        message = f"This file has already been uploaded as practice '{existing.id}'."
+        if existing.status == "failed":
+            message = (
+                f"This file has already been uploaded as practice '{existing.id}', whose analysis failed. "
+                "Delete that practice before uploading the file again."
+            )
+        raise ProcessingError(code="duplicate_practice", message=message, status_code=409)
 
     stored_upload = _storage_service.save_practice_upload(file.filename or "practice.mid", content)
     try:
-        notes, metadata = MidiProcessor(stored_upload.absolute_path).extract_notes_with_metadata()
-    except MidiProcessingError as exc:
-        raise ProcessingError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
+        try:
+            notes, metadata = MidiProcessor(stored_upload.absolute_path).extract_notes_with_metadata()
+        except MidiProcessingError as exc:
+            raise ProcessingError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
 
-    practice = PracticeSession(
-        filename=stored_upload.original_filename,
-        duration_ms=metadata.total_duration_ms,
-        audio_url=stored_upload.absolute_path,
-        file_sha256=file_sha256,
-        performed_at=infer_performed_at(stored_upload.original_filename, client_modified_at),
-    )
-    db.add(practice)
-    db.flush()
+        practice = PracticeSession(
+            filename=stored_upload.original_filename,
+            duration_ms=metadata.total_duration_ms,
+            audio_url=stored_upload.absolute_path,
+            file_sha256=file_sha256,
+            performed_at=infer_performed_at(stored_upload.original_filename, client_modified_at),
+            status="processing",
+        )
+        db.add(practice)
+        db.commit()
+    except BaseException:
+        # Nothing references the saved file yet; don't leave it orphaned.
+        db.rollback()
+        Path(stored_upload.absolute_path).unlink(missing_ok=True)
+        raise
 
-    segment_count = analyze_practice(db, practice=practice, notes=notes)
-    db.commit()
-    logger.info(
-        "practice_upload_completed practice_id=%s segments=%s notes=%s",
-        practice.id,
-        segment_count,
-        len(notes),
-    )
+    background_tasks.add_task(_analyze_practice_in_background, practice.id, notes, session_factory)
+    logger.info("practice_upload_accepted practice_id=%s notes=%s", practice.id, len(notes))
     return PracticeUploadAcceptedResponse(practice_id=practice.id, status="processing")
+
+
+def _analyze_practice_in_background(
+    practice_id: str,
+    notes: list[NoteEvent],
+    session_factory: Callable[[], Session],
+) -> None:
+    """Run segmentation for an uploaded practice; never leave it 'processing'.
+
+    Runs after the response is sent (BackgroundTasks), in its own session.
+    ``analyze_practice`` is looked up in this module so tests can patch it here.
+    """
+    started = perf_counter()
+    db = session_factory()
+    try:
+        try:
+            practice = db.get(PracticeSession, practice_id)
+            if practice is None:
+                logger.warning("practice_analysis_skipped practice_id=%s reason=deleted", practice_id)
+                return
+            segment_count = analyze_practice(db, practice=practice, notes=notes)
+            practice.status = "ready"
+            practice.error_message = None
+            db.commit()
+        except Exception as exc:
+            logger.exception("practice_analysis_failed practice_id=%s", practice_id)
+            db.rollback()
+            _mark_practice_failed(db, practice_id, f"{type(exc).__name__}: {exc}")
+            return
+        logger.info(
+            "practice_upload_completed practice_id=%s segments=%s notes=%s duration_ms=%.0f",
+            practice_id,
+            segment_count,
+            len(notes),
+            (perf_counter() - started) * 1000.0,
+        )
+    finally:
+        db.close()
+
+
+def _mark_practice_failed(db: Session, practice_id: str, message: str) -> None:
+    try:
+        practice = db.get(PracticeSession, practice_id)
+        if practice is None:
+            return
+        practice.status = "failed"
+        practice.error_message = message[:1024]
+        db.commit()
+    except Exception:
+        # Startup's fail_interrupted_practices is the last line of defence.
+        logger.exception("practice_mark_failed_failed practice_id=%s", practice_id)
+        db.rollback()
 
 
 def _require_practice_notes(practice: PracticeSession) -> list:
@@ -157,6 +225,8 @@ def list_practices(
                 alignment_cost=aggregate.alignment_cost if aggregate else None,
                 avg_timing_error_ms=aggregate.avg_timing_error_ms if aggregate else None,
                 avg_togetherness=aggregate.avg_togetherness if aggregate else None,
+                status=practice.status,
+                error_message=practice.error_message,
             )
         )
 
@@ -183,6 +253,8 @@ def get_practice_detail(practice_id: str, db: Session = Depends(get_db)) -> Prac
         duration_ms=practice.duration_ms,
         audio_url=practice.audio_url,
         source_file_missing=not (practice.audio_url and Path(practice.audio_url).exists()),
+        status=practice.status,
+        error_message=practice.error_message,
         notes=notes,
         segments=[_segment_to_schema(segment) for segment in segments],
     )

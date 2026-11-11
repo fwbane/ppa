@@ -171,12 +171,12 @@ def update_reference(
 
 
 @router.post("/upload", response_model=ReferenceUploadResponse, status_code=status.HTTP_201_CREATED)
-async def upload_reference(
+def upload_reference(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> ReferenceUploadResponse:
     service = ReferenceIngestionService(db)
-    content = await file.read()
+    content = file.file.read()
     logger.info("reference_upload_started filename=%s size_bytes=%s", file.filename or "reference.mid", len(content))
     result = service.ingest_reference_file(file.filename or "reference.mid", content)
 
@@ -197,7 +197,7 @@ async def upload_reference(
 
 
 @router.post("/upload-batch", response_model=ReferenceBatchUploadResponse)
-async def upload_reference_batch(
+def upload_reference_batch(
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ) -> ReferenceBatchUploadResponse:
@@ -206,7 +206,7 @@ async def upload_reference_batch(
     logger.info("reference_batch_upload_started total_files=%s", len(files))
 
     for upload in files:
-        content = await upload.read()
+        content = upload.file.read()
         outcome = service.ingest_reference_file(upload.filename or "reference.mid", content)
         results.append(ReferenceUploadFileResult(**outcome.__dict__))
 
