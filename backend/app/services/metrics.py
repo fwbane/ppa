@@ -64,7 +64,21 @@ def compute_tempo_ratios_for_pairs(
     reference_notes: list[NoteEvent],
     lookback_notes: int = 10,
 ) -> list[float]:
-    """Compute local tempo ratio R_n across aligned note pairs."""
+    """Compute local tempo ratio R_n across aligned note pairs.
+
+    For pair ``n`` the anchor is the *earliest* pair among the previous
+    ``lookback_notes`` pairs whose reference onset differs from pair ``n``'s
+    by more than 1e-9 ms, and
+    ``R_n = (practice_onset_n - practice_onset_anchor) /
+    (ref_onset_n - ref_onset_anchor)``, floored at 1e-6. Anchoring on the
+    earliest pair (rather than the nearest one) averages the tempo over the
+    whole window, so a single rolled chord or early/late note moves R_n only
+    slightly. With no valid anchor the previous ratio is carried forward
+    (``initial_ratio`` for the first pair).
+
+    Callers pass pairs sorted by reference onset, so the denominator is
+    positive; the 1e-6 floor still guards an out-of-order input.
+    """
     if not ordered_alignment_pairs:
         return []
 
@@ -86,16 +100,16 @@ def compute_tempo_ratios_for_pairs(
 
         search_start = max(0, idx - lookback_notes)
         ratio = ratios[-1] if ratios else initial_ratio
-        for prev_idx in range(idx - 1, search_start - 1, -1):
-            prev_practice_idx, prev_reference_idx = ordered_alignment_pairs[prev_idx]
-            prev_practice = practice_notes[prev_practice_idx]
-            prev_reference = reference_notes[prev_reference_idx]
+        for anchor_idx in range(search_start, idx):
+            anchor_practice_idx, anchor_reference_idx = ordered_alignment_pairs[anchor_idx]
+            anchor_practice = practice_notes[anchor_practice_idx]
+            anchor_reference = reference_notes[anchor_reference_idx]
 
-            ref_delta = current_reference.onset - prev_reference.onset
-            if abs(ref_delta) < 1e-9:
+            ref_delta = current_reference.onset - anchor_reference.onset
+            if abs(ref_delta) <= 1e-9:
                 continue
 
-            practice_delta = current_practice.onset - prev_practice.onset
+            practice_delta = current_practice.onset - anchor_practice.onset
             ratio = max(practice_delta / ref_delta, 1e-6)
             break
         ratios.append(ratio)
