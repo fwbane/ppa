@@ -13,6 +13,7 @@ Run as `python scripts/ingest_practices_from_directory.py [directory]`
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -57,6 +58,15 @@ def main() -> None:
                 skipped += 1
                 continue
 
+            file_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+            duplicate_id = session.scalar(
+                select(PracticeSession.id).where(PracticeSession.file_sha256 == file_sha256).limit(1)
+            )
+            if duplicate_id is not None:
+                print(f"duplicate of {duplicate_id}: {path.name}")
+                skipped += 1
+                continue
+
             try:
                 notes, metadata = MidiProcessor(str(path)).extract_notes_with_metadata()
             except MidiProcessingError as exc:
@@ -68,6 +78,7 @@ def main() -> None:
                 filename=path.name,
                 duration_ms=metadata.total_duration_ms,
                 audio_url=str(path),
+                file_sha256=file_sha256,
                 performed_at=infer_performed_at(path.name, None, file_created_at=_file_created_at(path)),
             )
             session.add(practice)

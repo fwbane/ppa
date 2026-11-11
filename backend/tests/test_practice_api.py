@@ -483,3 +483,46 @@ def test_practice_detail_source_file_present_flag_false():
         app.dependency_overrides.clear()
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+
+def _delete_practice_with_audio_url(audio_url_factory):
+    client, app, engine = _build_client_with_test_db()
+    try:
+        client.post(
+            "/api/references/upload",
+            files={"file": ("reference.mid", _build_midi_bytes([60, 62]), "audio/midi")},
+        )
+        upload = client.post(
+            "/api/practices/upload",
+            files={"file": ("practice.mid", _build_midi_bytes([60, 62]), "audio/midi")},
+        )
+        practice_id = upload.json()["practice_id"]
+        from app.db.models import PracticeSession
+
+        from sqlalchemy.orm import Session
+
+        with Session(engine) as s:
+            practice = s.get(PracticeSession, practice_id)
+            target = audio_url_factory(practice.audio_url)
+            practice.audio_url = str(target)
+            s.commit()
+        assert client.delete(f"/api/practices/{practice_id}").status_code == 204
+        return target
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_practice_delete_keeps_file_outside_upload_dir(tmp_path):
+    outside = tmp_path / "original.mid"
+    outside.write_bytes(b"orig")
+    target = _delete_practice_with_audio_url(lambda _stored: outside)
+    assert target.exists()
+
+
+def test_practice_delete_removes_file_inside_upload_dir():
+    from pathlib import Path
+
+    target = _delete_practice_with_audio_url(lambda stored: Path(stored))
+    assert not target.exists()

@@ -49,6 +49,15 @@ logger = logging.getLogger(__name__)
 _storage_service = StorageService(str(Path(get_settings().upload_dir).resolve()))
 
 
+def _is_inside_storage_root(path: str) -> bool:
+    """True only for files we own (under the upload dir); never delete user originals."""
+    try:
+        Path(path).resolve().relative_to(_storage_service.root_dir.resolve())
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 @router.post("/upload", response_model=PracticeUploadAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
 async def upload_practice(
     file: UploadFile = File(...),
@@ -199,7 +208,7 @@ def delete_practice(practice_id: str, db: Session = Depends(get_db)) -> None:
         recompute_reference_note_averages(db=db, reference_id=reference_id)
     db.commit()
 
-    if audio_path:
+    if audio_path and _is_inside_storage_root(audio_path):
         try:
             os.remove(audio_path)
         except OSError:
