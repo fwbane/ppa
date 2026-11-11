@@ -14,6 +14,14 @@ class PracticeUploadAcceptedResponse(BaseModel):
     status: str = "processing"
 
 
+class PracticeStatusResponse(BaseModel):
+    """Minimal analysis status, cheap enough to poll while a practice processes."""
+
+    id: str
+    status: str
+    error_message: str | None = None
+
+
 class PracticeSummary(BaseModel):
     """Row model for practice library listing."""
 

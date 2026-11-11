@@ -20,11 +20,11 @@ export const listRefetchInterval = (items) =>
   Array.isArray(items) && items.some(isProcessing) ? PRACTICE_POLL_INTERVAL_MS : false
 
 /**
- * Re-fetch a practice every `intervalMs` until its status is no longer
+ * Re-fetch a practice (or just its status) every `intervalMs` until its status is no longer
  * 'processing'. Each result goes to `onUpdate`; fetch errors go to `onError`
  * and polling continues. Returns a cancel function.
  */
-export function pollWhileProcessing(fetchPractice, onUpdate, { intervalMs = PRACTICE_POLL_INTERVAL_MS, onError } = {}) {
+export function pollWhileProcessing(fetchStatus, onUpdate, { intervalMs = PRACTICE_POLL_INTERVAL_MS, onError } = {}) {
   let cancelled = false
   let timer = null
 
@@ -35,7 +35,7 @@ export function pollWhileProcessing(fetchPractice, onUpdate, { intervalMs = PRAC
   const tick = async () => {
     let detail
     try {
-      detail = await fetchPractice()
+      detail = await fetchStatus()
     } catch (err) {
       if (cancelled) return
       onError?.(err)

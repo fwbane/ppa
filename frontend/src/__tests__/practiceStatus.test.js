@@ -29,6 +29,19 @@ describe('pollWhileProcessing', () => {
     expect(fetchPractice).toHaveBeenCalledTimes(3)
   })
 
+  it('works with a bare status payload (no notes) as the polled value', async () => {
+    const responses = [
+      { id: 'p1', status: 'processing', error_message: null },
+      { id: 'p1', status: 'ready', error_message: null },
+    ]
+    const fetchStatus = vi.fn(async () => responses.shift())
+    const onUpdate = vi.fn()
+    pollWhileProcessing(fetchStatus, onUpdate)
+    await vi.advanceTimersByTimeAsync(PRACTICE_POLL_INTERVAL_MS * 5)
+    expect(fetchStatus).toHaveBeenCalledTimes(2)
+    expect(onUpdate).toHaveBeenLastCalledWith({ id: 'p1', status: 'ready', error_message: null })
+  })
+
   it('stops after a failed status too', async () => {
     const fetchPractice = vi.fn(async () => ({ status: 'failed', error_message: 'boom' }))
     const onUpdate = vi.fn()

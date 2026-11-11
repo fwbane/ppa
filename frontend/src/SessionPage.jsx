@@ -28,7 +28,7 @@ import useMidiPlayback from './hooks/useMidiPlayback.js'
 import SessionPianoRoll from './SessionPianoRoll.jsx'
 import GlobalMinimap from './GlobalMinimap.jsx'
 import { getSpanColor } from './spanColors.js'
-import { getPractice, listReferences, addSegment, updateSegment, deleteSegment } from './api/client'
+import { getPractice, getPracticeStatus, listReferences, addSegment, updateSegment, deleteSegment } from './api/client'
 import { isProcessing, pollWhileProcessing } from './practiceStatus.js'
 
 // The new backend is milliseconds-native throughout (onset/duration/segment
@@ -169,23 +169,28 @@ const SessionPage = () => {
     }
   }, [practiceId, reloadPractice])
 
-  // A fresh upload is analyzed in the background: poll until it is 'ready'
-  // or 'failed', then snap the view to the first detected segment.
+  // A fresh upload is analyzed in the background: poll the lightweight status
+  // endpoint until it is 'ready' or 'failed', then fetch the full detail once
+  // and snap the view to the first detected segment.
   const practiceStatus = practice?.status
   React.useEffect(() => {
     if (practiceStatus !== 'processing') return undefined
     return pollWhileProcessing(
-      () => getPractice(practiceId),
-      (detail) => {
-        setPractice(detail)
-        if (!isProcessing(detail)) {
+      () => getPracticeStatus(practiceId),
+      async (status) => {
+        if (isProcessing(status)) return
+        try {
+          const detail = await reloadPractice()
           const nextWindow = initialTimeWindow(detail)
           if (nextWindow) setTimeWindow(nextWindow)
+        } catch (err) {
+          console.error('Error loading finished practice:', err)
+          setLoadError(err.message || 'Failed to load session')
         }
       },
       { onError: (err) => console.error('Error polling practice status:', err) },
     )
-  }, [practiceId, practiceStatus])
+  }, [practiceId, practiceStatus, reloadPractice])
 
   // Client-side windowing over the full practice note list (see
   // api/client.js) instead of the old server-side windowed-notes fetch --

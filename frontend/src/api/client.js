@@ -114,6 +114,11 @@ export function getPractice(practiceId) {
   }))
 }
 
+// Lightweight { id, status, error_message }; no notes, so safe to poll.
+export function getPracticeStatus(practiceId) {
+  return request(`/practices/${practiceId}/status`)
+}
+
 export function deletePractice(practiceId) {
   return request(`/practices/${practiceId}`, { method: 'DELETE' })
 }

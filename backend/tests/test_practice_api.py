@@ -638,3 +638,42 @@ def test_startup_marks_processing_practices_as_interrupted():
         with session_factory() as db:
             db.query(PracticeSession).filter(PracticeSession.id.in_(["p-stuck", "p-ok"])).delete()
             db.commit()
+
+
+def test_practice_status_endpoint_reports_processing_ready_failed_and_404():
+    from sqlalchemy.orm import Session
+
+    client, app, engine = _build_client_with_test_db()
+    try:
+        with Session(engine) as s:
+            s.add(PracticeSession(id="p-proc", filename="a.mid", duration_ms=1.0, status="processing"))
+            s.add(
+                PracticeSession(
+                    id="p-bad", filename="b.mid", duration_ms=1.0, status="failed", error_message="boom"
+                )
+            )
+            s.add(PracticeSession(id="p-ok", filename="c.mid", duration_ms=1.0, status="ready"))
+            s.commit()
+
+        assert client.get("/api/practices/p-proc/status").json() == {
+            "id": "p-proc",
+            "status": "processing",
+            "error_message": None,
+        }
+        assert client.get("/api/practices/p-bad/status").json() == {
+            "id": "p-bad",
+            "status": "failed",
+            "error_message": "boom",
+        }
+        ok = client.get("/api/practices/p-ok/status")
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "ready"
+        assert set(ok.json()) == {"id", "status", "error_message"}
+
+        missing = client.get("/api/practices/nope/status")
+        assert missing.status_code == 404
+        assert missing.json()["error"] == "practice_not_found"
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()

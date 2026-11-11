@@ -25,6 +25,7 @@ from app.schemas.practice import (
     PerformanceDetailResponse,
     PracticeDetailResponse,
     PracticeListResponse,
+    PracticeStatusResponse,
     PracticeSummary,
     PracticeUploadAcceptedResponse,
 )
@@ -238,6 +239,22 @@ def list_practices(
         )
 
     return PracticeListResponse(items=items, limit=limit, offset=offset, total=total)
+
+
+@router.get("/{practice_id}/status", response_model=PracticeStatusResponse)
+def get_practice_status(practice_id: str, db: Session = Depends(get_db)) -> PracticeStatusResponse:
+    # Column-only select: no ORM entity, no MIDI file, no notes.
+    row = db.execute(
+        select(PracticeSession.id, PracticeSession.status, PracticeSession.error_message).where(
+            PracticeSession.id == practice_id
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+    return PracticeStatusResponse(id=row.id, status=row.status, error_message=row.error_message)
 
 
 @router.get("/{practice_id}", response_model=PracticeDetailResponse)
