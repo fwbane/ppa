@@ -14,6 +14,11 @@ loop is both fast enough and far easier to verify against the algorithm's
 textbook definition than a partially-vectorized hybrid. Revisit with
 banding or a compiled inner loop only if profiling on real data shows this
 is a bottleneck.
+
+Two cheap savings are applied without changing any result: distances are
+looked up in a per-call table built once per distinct (query, series) item
+pair, and the DP keeps only two rows of scores plus one packed byte of
+traceback pointers per cell.
 """
 
 from __future__ import annotations
@@ -37,6 +42,13 @@ _FROM_F = 3
 _GAP_OPEN = 0
 _GAP_EXTEND = 1
 
+# The three pointer matrices are packed into one byte per DP cell (one
+# ``bytearray`` per row): bits 0-1 hold the main-matrix code above, bit 2 is
+# set when the E (series-gap) pointer is _GAP_EXTEND, bit 3 likewise for F.
+_H_PTR_MASK = 0b0011
+_E_EXTEND_BIT = 0b0100
+_F_EXTEND_BIT = 0b1000
+
 
 @dataclass(frozen=True)
 class LocalAlignmentMatch:
@@ -56,6 +68,59 @@ def chord_distance(a: frozenset, b: frozenset) -> float:
     if not union:
         return 0.0
     return 1.0 - (len(a & b) / len(union))
+
+
+def _intern(items: Sequence[T]) -> tuple[list[int], list[T]]:
+    """Give each distinct item a small integer id, in first-seen order."""
+    id_of: dict[T, int] = {}
+    distinct: list[T] = []
+    ids: list[int] = []
+    for item in items:
+        item_id = id_of.get(item)
+        if item_id is None:
+            item_id = len(distinct)
+            id_of[item] = item_id
+            distinct.append(item)
+        ids.append(item_id)
+    return ids, distinct
+
+
+def _score_table(
+    query: Sequence[T],
+    series: Sequence[T],
+    *,
+    distance_fn: Callable[[T, T], float],
+    match_bonus: float,
+    mismatch_penalty: float,
+) -> tuple[list[list[float]], list[int], list[int], int]:
+    """Precompute the diagonal score of every distinct (query, series) pair.
+
+    ``distance_fn`` is called once per distinct pair instead of once per DP
+    cell (the sequences repeat a small set of chords many times). The table
+    entry is computed with exactly the expression the DP used per cell,
+    ``(1.0 - distance) * scale - mismatch_penalty``, so results are
+    bit-identical. Column ``masked_id`` (one past the last distinct series
+    item) holds the score for a masked, unmatchable series position
+    (similarity 0.0).
+    """
+    # score(a, b) is linear in similarity: +match_bonus at similarity=1,
+    # -mismatch_penalty at similarity=0.
+    scale = match_bonus + mismatch_penalty
+    query_ids, distinct_query = _intern(query)
+    series_ids, distinct_series = _intern(series)
+    masked_score = 0.0 * scale - mismatch_penalty
+    table = [
+        [(1.0 - distance_fn(query_item, series_item)) * scale - mismatch_penalty for series_item in distinct_series]
+        + [masked_score]
+        for query_item in distinct_query
+    ]
+    return table, query_ids, series_ids, len(distinct_series)
+
+
+def _apply_mask(series_ids: list[int], series_mask: Sequence[bool] | None, masked_id: int) -> list[int]:
+    if series_mask is None:
+        return series_ids
+    return [series_id if series_mask[j] else masked_id for j, series_id in enumerate(series_ids)]
 
 
 def local_align(
@@ -79,80 +144,97 @@ def local_align(
     n, m = len(query), len(series)
     if n == 0 or m == 0:
         return None
-    if series_mask is None:
-        series_mask = [True] * m
+    table, query_ids, series_ids, masked_id = _score_table(
+        query, series, distance_fn=distance_fn, match_bonus=match_bonus, mismatch_penalty=mismatch_penalty
+    )
+    return _local_align_ids(
+        query_ids,
+        _apply_mask(series_ids, series_mask, masked_id),
+        table,
+        gap_open=gap_open,
+        gap_extend=gap_extend,
+    )
 
-    # score(a, b) is linear in similarity: +match_bonus at similarity=1,
-    # -mismatch_penalty at similarity=0.
-    scale = match_bonus + mismatch_penalty
 
-    h = [[0.0] * (m + 1) for _ in range(n + 1)]
-    e = [[NEG_INF] * (m + 1) for _ in range(n + 1)]
-    f = [[NEG_INF] * (m + 1) for _ in range(n + 1)]
-    ptr_h = [[_STOP] * (m + 1) for _ in range(n + 1)]
-    ptr_e = [[_GAP_OPEN] * (m + 1) for _ in range(n + 1)]
-    ptr_f = [[_GAP_OPEN] * (m + 1) for _ in range(n + 1)]
+def _local_align_ids(
+    query_ids: Sequence[int],
+    series_ids: Sequence[int],
+    table: Sequence[Sequence[float]],
+    *,
+    gap_open: float,
+    gap_extend: float,
+) -> LocalAlignmentMatch | None:
+    """Smith-Waterman/Gotoh over interned ids; see ``_score_table``.
+
+    Only two rows of ``h``/``f`` are kept (``e`` and the left/diagonal ``h``
+    values are scalars), plus one packed pointer ``bytearray`` per row for
+    the traceback.
+    """
+    m = len(series_ids)
+    h_prev = [0.0] * (m + 1)
+    h_cur = [0.0] * (m + 1)
+    f_prev = [NEG_INF] * (m + 1)
+    f_cur = [NEG_INF] * (m + 1)
+    # Row 0 (and column 0 of every row): ptr_h=_STOP, ptr_e=ptr_f=_GAP_OPEN.
+    ptr_rows: list[bytearray] = [bytearray(m + 1)]
 
     best_score = 0.0
     best_i, best_j = 0, 0
 
-    for i in range(1, n + 1):
-        query_item = query[i - 1]
-        h_prev_row = h[i - 1]
-        f_prev_row = f[i - 1]
-        h_row = h[i]
-        e_row = e[i]
-        f_row = f[i]
-        ptr_h_row = ptr_h[i]
-        ptr_e_row = ptr_e[i]
-        ptr_f_row = ptr_f[i]
+    for i, query_id in enumerate(query_ids, 1):
+        score_row = table[query_id]
+        ptr_row = bytearray(m + 1)
+        h_left = 0.0  # h[i][j - 1]; column 0 is 0 in local alignment
+        h_diag = 0.0  # h[i - 1][j - 1]
+        e_left = NEG_INF  # e[i][j - 1]
 
-        for j in range(1, m + 1):
-            f_open = h_prev_row[j] - gap_open
-            f_extend = f_prev_row[j] - gap_extend
+        for j, series_id in enumerate(series_ids, 1):
+            h_up = h_prev[j]
+            f_open = h_up - gap_open
+            f_extend = f_prev[j] - gap_extend
             if f_open >= f_extend:
-                f_row[j] = f_open
-                ptr_f_row[j] = _GAP_OPEN
+                f_val = f_open
+                code = 0
             else:
-                f_row[j] = f_extend
-                ptr_f_row[j] = _GAP_EXTEND
+                f_val = f_extend
+                code = _F_EXTEND_BIT
+            f_cur[j] = f_val
 
-            e_open = h_row[j - 1] - gap_open
-            e_extend = e_row[j - 1] - gap_extend
+            e_open = h_left - gap_open
+            e_extend = e_left - gap_extend
             if e_open >= e_extend:
-                e_row[j] = e_open
-                ptr_e_row[j] = _GAP_OPEN
+                e_left = e_open
             else:
-                e_row[j] = e_extend
-                ptr_e_row[j] = _GAP_EXTEND
+                e_left = e_extend
+                code |= _E_EXTEND_BIT
 
-            if series_mask[j - 1]:
-                similarity = 1.0 - distance_fn(query_item, series[j - 1])
-            else:
-                similarity = 0.0
-            diag_score = h_prev_row[j - 1] + (similarity * scale - mismatch_penalty)
+            diag_score = h_diag + score_row[series_id]
 
             best = 0.0
             ptr = _STOP
             if diag_score > best:
                 best, ptr = diag_score, _DIAG
-            if e_row[j] > best:
-                best, ptr = e_row[j], _FROM_E
-            if f_row[j] > best:
-                best, ptr = f_row[j], _FROM_F
-            h_row[j] = best
-            ptr_h_row[j] = ptr
+            if e_left > best:
+                best, ptr = e_left, _FROM_E
+            if f_val > best:
+                best, ptr = f_val, _FROM_F
+            h_cur[j] = best
+            ptr_row[j] = code | ptr
+            h_left = best
+            h_diag = h_up
 
             if best > best_score:
                 best_score = best
                 best_i, best_j = i, j
 
+        ptr_rows.append(ptr_row)
+        h_prev, h_cur = h_cur, h_prev
+        f_prev, f_cur = f_cur, f_prev
+
     if best_score <= 0.0:
         return None
 
-    pairs, query_span, series_span = _traceback(
-        h=h, ptr_h=ptr_h, ptr_e=ptr_e, ptr_f=ptr_f, start_i=best_i, start_j=best_j
-    )
+    pairs, query_span, series_span = _traceback(ptr_rows, start_i=best_i, start_j=best_j, glocal=False)
     return LocalAlignmentMatch(
         score=best_score,
         query_range=query_span,
@@ -187,85 +269,84 @@ def glocal_align(
     if n == 0 or m == 0:
         return None
 
-    scale = match_bonus + mismatch_penalty
+    table, query_ids, series_ids, _masked_id = _score_table(
+        query, series, distance_fn=distance_fn, match_bonus=match_bonus, mismatch_penalty=mismatch_penalty
+    )
 
-    h = [[0.0] * (m + 1) for _ in range(n + 1)]
-    e = [[NEG_INF] * (m + 1) for _ in range(n + 1)]
-    f = [[NEG_INF] * (m + 1) for _ in range(n + 1)]
-    ptr_h = [[_STOP] * (m + 1) for _ in range(n + 1)]
-    ptr_e = [[_GAP_OPEN] * (m + 1) for _ in range(n + 1)]
-    ptr_f = [[_GAP_OPEN] * (m + 1) for _ in range(n + 1)]
+    # Same memory layout as _local_align_ids: two rows of h/f, scalar e,
+    # one packed pointer bytearray per row.
+    h_prev = [0.0] * (m + 1)  # row 0 is free: zero cost at every series position
+    h_cur = [0.0] * (m + 1)
+    f_prev = [NEG_INF] * (m + 1)
+    f_cur = [NEG_INF] * (m + 1)
+    ptr_rows: list[bytearray] = [bytearray(m + 1)]
 
-    # Row 0 is free (query hasn't started yet, series may be at any
-    # position at zero cost). Column 0 for i>0 is real, gap-priced cost:
-    # explaining i query items with zero series items consumed so far.
-    for i in range(1, n + 1):
-        h[i][0] = -gap_open - gap_extend * (i - 1)
-        f[i][0] = h[i][0]
-        ptr_h[i][0] = _FROM_F
-        ptr_f[i][0] = _GAP_OPEN if i == 1 else _GAP_EXTEND
+    for i, query_id in enumerate(query_ids, 1):
+        score_row = table[query_id]
+        ptr_row = bytearray(m + 1)
+        # Column 0 for i>0 is real, gap-priced cost: explaining i query
+        # items with zero series items consumed so far.
+        h_col0 = -gap_open - gap_extend * (i - 1)
+        h_cur[0] = h_col0
+        ptr_row[0] = _FROM_F | (0 if i == 1 else _F_EXTEND_BIT)
+        h_left = h_col0
+        h_diag = h_prev[0]
+        e_left = NEG_INF
 
-    for i in range(1, n + 1):
-        query_item = query[i - 1]
-        h_prev_row = h[i - 1]
-        f_prev_row = f[i - 1]
-        h_row = h[i]
-        e_row = e[i]
-        f_row = f[i]
-        ptr_h_row = ptr_h[i]
-        ptr_e_row = ptr_e[i]
-        ptr_f_row = ptr_f[i]
-
-        for j in range(1, m + 1):
-            f_open = h_prev_row[j] - gap_open
-            f_extend = f_prev_row[j] - gap_extend
+        for j, series_id in enumerate(series_ids, 1):
+            h_up = h_prev[j]
+            f_open = h_up - gap_open
+            f_extend = f_prev[j] - gap_extend
             if f_open >= f_extend:
-                f_row[j] = f_open
-                ptr_f_row[j] = _GAP_OPEN
+                f_val = f_open
+                code = 0
             else:
-                f_row[j] = f_extend
-                ptr_f_row[j] = _GAP_EXTEND
+                f_val = f_extend
+                code = _F_EXTEND_BIT
+            f_cur[j] = f_val
 
-            e_open = h_row[j - 1] - gap_open
-            e_extend = e_row[j - 1] - gap_extend
+            e_open = h_left - gap_open
+            e_extend = e_left - gap_extend
             if e_open >= e_extend:
-                e_row[j] = e_open
-                ptr_e_row[j] = _GAP_OPEN
+                e_left = e_open
             else:
-                e_row[j] = e_extend
-                ptr_e_row[j] = _GAP_EXTEND
+                e_left = e_extend
+                code |= _E_EXTEND_BIT
 
-            similarity = 1.0 - distance_fn(query_item, series[j - 1])
-            diag_score = h_prev_row[j - 1] + (similarity * scale - mismatch_penalty)
+            diag_score = h_diag + score_row[series_id]
 
             # No zero alternative here -- unlike local_align, the path can
             # never "restart"; every cell must be reached via a real match
             # or gap continuation from what came before.
-            if diag_score >= e_row[j] and diag_score >= f_row[j]:
+            if diag_score >= e_left and diag_score >= f_val:
                 best, ptr = diag_score, _DIAG
-            elif e_row[j] >= f_row[j]:
-                best, ptr = e_row[j], _FROM_E
+            elif e_left >= f_val:
+                best, ptr = e_left, _FROM_E
             else:
-                best, ptr = f_row[j], _FROM_F
-            h_row[j] = best
-            ptr_h_row[j] = ptr
+                best, ptr = f_val, _FROM_F
+            h_cur[j] = best
+            ptr_row[j] = code | ptr
+            h_left = best
+            h_diag = h_up
 
-    # Free end: the query must be fully consumed (row n), but the series
-    # may end anywhere -- pick whichever series position best explains the
-    # whole query.
+        ptr_rows.append(ptr_row)
+        h_prev, h_cur = h_cur, h_prev
+        f_prev, f_cur = f_cur, f_prev
+
+    # Free end: the query must be fully consumed (row n, now in h_prev), but
+    # the series may end anywhere -- pick whichever series position best
+    # explains the whole query.
     best_score = NEG_INF
     best_j = 0
     for j in range(0, m + 1):
-        if h[n][j] > best_score:
-            best_score = h[n][j]
+        if h_prev[j] > best_score:
+            best_score = h_prev[j]
             best_j = j
 
     if best_score <= 0.0:
         return None
 
-    pairs, query_span, series_span = _traceback_glocal(
-        h=h, ptr_h=ptr_h, ptr_e=ptr_e, ptr_f=ptr_f, start_i=n, start_j=best_j
-    )
+    pairs, query_span, series_span = _traceback(ptr_rows, start_i=n, start_j=best_j, glocal=True)
     return LocalAlignmentMatch(
         score=best_score,
         query_range=query_span,
@@ -322,16 +403,19 @@ def top_k_matches(
     """
     mask = [True] * len(series)
     matches: list[LocalAlignmentMatch] = []
-    for _ in range(max(0, k)):
-        match = local_align(
-            query,
-            series,
-            distance_fn=distance_fn,
+    if k <= 0 or not query or not series:
+        return matches
+    # One score table serves every round; only the mask changes between them.
+    table, query_ids, series_ids, masked_id = _score_table(
+        query, series, distance_fn=distance_fn, match_bonus=match_bonus, mismatch_penalty=mismatch_penalty
+    )
+    for _ in range(k):
+        match = _local_align_ids(
+            query_ids,
+            _apply_mask(series_ids, mask, masked_id),
+            table,
             gap_open=gap_open,
             gap_extend=gap_extend,
-            match_bonus=match_bonus,
-            mismatch_penalty=mismatch_penalty,
-            series_mask=mask,
         )
         if match is None:
             break
@@ -383,23 +467,33 @@ def interpolate_time_map(
 
 
 def _traceback(
+    ptr_rows: Sequence[bytearray],
     *,
-    h: list[list[float]],
-    ptr_h: list[list[int]],
-    ptr_e: list[list[int]],
-    ptr_f: list[list[int]],
     start_i: int,
     start_j: int,
+    glocal: bool,
 ) -> tuple[list[tuple[int, int]], tuple[int, int], tuple[int, int]]:
+    """Follow the packed pointers back from ``(start_i, start_j)``.
+
+    ``local_align`` stops at the first H cell whose pointer is ``_STOP``:
+    that is exactly the set of cells with ``h <= 0``, since a cell only gets
+    a non-stop pointer when one of its candidates beats 0. ``glocal_align``
+    has no zero floor and stops at the free-start boundary (``i == 0``).
+    """
     pairs: list[tuple[int, int]] = []
     i, j = start_i, start_j
     end_i, end_j = i, j
     state = "H"
     while True:
         if state == "H":
-            if h[i][j] <= 0.0:
-                break
-            ptr = ptr_h[i][j]
+            if glocal:
+                if i == 0:
+                    break
+                ptr = ptr_rows[i][j] & _H_PTR_MASK
+            else:
+                ptr = ptr_rows[i][j] & _H_PTR_MASK
+                if ptr == _STOP:
+                    break
             if ptr == _DIAG:
                 pairs.append((i - 1, j - 1))
                 i, j = i - 1, j - 1
@@ -408,57 +502,12 @@ def _traceback(
             else:
                 state = "F"
         elif state == "E":
-            opened = ptr_e[i][j] == _GAP_OPEN
+            opened = not (ptr_rows[i][j] & _E_EXTEND_BIT)
             j -= 1
             if opened:
                 state = "H"
         else:  # state == "F"
-            opened = ptr_f[i][j] == _GAP_OPEN
-            i -= 1
-            if opened:
-                state = "H"
-
-    pairs.reverse()
-    query_span = (i, end_i - 1)
-    series_span = (j, end_j - 1)
-    return pairs, query_span, series_span
-
-
-def _traceback_glocal(
-    *,
-    h: list[list[float]],
-    ptr_h: list[list[int]],
-    ptr_e: list[list[int]],
-    ptr_f: list[list[int]],
-    start_i: int,
-    start_j: int,
-) -> tuple[list[tuple[int, int]], tuple[int, int], tuple[int, int]]:
-    """Same state machine as ``_traceback``, but stops at the free-start
-    boundary (``i == 0``) instead of ``h[i][j] <= 0`` -- ``glocal_align``
-    has no zero-floor to stop at."""
-    pairs: list[tuple[int, int]] = []
-    i, j = start_i, start_j
-    end_i, end_j = i, j
-    state = "H"
-    while True:
-        if state == "H":
-            if i == 0:
-                break
-            ptr = ptr_h[i][j]
-            if ptr == _DIAG:
-                pairs.append((i - 1, j - 1))
-                i, j = i - 1, j - 1
-            elif ptr == _FROM_E:
-                state = "E"
-            else:
-                state = "F"
-        elif state == "E":
-            opened = ptr_e[i][j] == _GAP_OPEN
-            j -= 1
-            if opened:
-                state = "H"
-        else:  # state == "F"
-            opened = ptr_f[i][j] == _GAP_OPEN
+            opened = not (ptr_rows[i][j] & _F_EXTEND_BIT)
             i -= 1
             if opened:
                 state = "H"
