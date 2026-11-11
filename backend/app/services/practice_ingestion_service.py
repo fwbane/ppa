@@ -49,6 +49,7 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
             notes=to_reference_events(reference.notes),
             title=reference.title,
             timing_metadata=reference.timing_metadata,
+            pattern_family=reference.pattern_family,
         )
         for reference in references
         if reference.notes

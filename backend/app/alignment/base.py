@@ -16,6 +16,9 @@ class ReferencePiece:
     notes: list[NoteEvent]
     title: str | None = None
     timing_metadata: dict[str, object] | None = None
+    # Name from pattern_catalog.FAMILIES_BY_NAME for materialized drills; None
+    # for ordinary pieces, which fall back to title-based classification.
+    pattern_family: str | None = None
 
 
 class SequenceAligner(ABC):

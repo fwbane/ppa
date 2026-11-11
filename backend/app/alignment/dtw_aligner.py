@@ -174,7 +174,7 @@ class DTWSequenceAligner(SequenceAligner):
             if not windows:
                 continue
 
-            ref_class = self._reference_class(reference.title)
+            ref_class = self._reference_class(reference.title, reference.pattern_family)
             threshold = self.min_average_score.get(ref_class, self.min_average_score["default"])
             reference_chord_count = len(reference_chords)
             reference_query = [chord.pitches for chord in reference_chords]
@@ -547,7 +547,18 @@ class DTWSequenceAligner(SequenceAligner):
     def _boundaries_overlap(self, first: SegmentBoundary, second: SegmentBoundary) -> bool:
         return not (first.end_time < second.start_time or second.end_time < first.start_time)
 
-    def _reference_class(self, title: str | None) -> str:
+    def _reference_class(self, title: str | None, pattern_family: str | None = None) -> str:
+        """Threshold class: from the pattern family when known, else the title.
+
+        A set family is authoritative, so an unrecognised family is "default"
+        rather than a title guess.
+        """
+        if pattern_family:
+            if pattern_family.endswith("_arp"):
+                return "arp"
+            if pattern_family.endswith("_scale"):
+                return "scale"
+            return "default"
         normalized = (title or "").lower()
         if "arp" in normalized:
             return "arp"

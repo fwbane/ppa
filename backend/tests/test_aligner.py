@@ -318,3 +318,32 @@ def test_coarse_align_confidence_scales_with_reference_coverage():
     )
     assert len(boundaries) == 1
     assert 0.4 <= boundaries[0].confidence_score <= 0.65
+
+
+def test_reference_class_prefers_pattern_family_over_title():
+    aligner = DTWSequenceAligner()
+    assert aligner._reference_class("Harp Etude", "major_scale") == "scale"
+    assert aligner._reference_class("Harp Etude", "major_arp") == "arp"
+    assert aligner._reference_class("C major scale", "major_arp") == "arp"
+    assert aligner._reference_class("Harp Etude", "some_future_family") == "default"
+
+
+def test_reference_class_falls_back_to_title_without_family():
+    aligner = DTWSequenceAligner()
+    assert aligner._reference_class("Harp Etude") == "arp"
+    assert aligner._reference_class("C major scale", None) == "scale"
+    assert aligner._reference_class("Bach prelude", None) == "default"
+
+
+def test_coarse_align_uses_pattern_family_for_threshold():
+    reference_notes = [_note(f"r-{idx}", pitch=60 + idx, onset=idx * 500.0) for idx in range(8)]
+    practice_notes = [_note(f"p-{idx}", pitch=60 + idx, onset=idx * 520.0) for idx in range(8)]
+    aligner = DTWSequenceAligner(min_average_score_overrides={"arp": 99.0, "scale": 99.0, "default": 0.0})
+
+    def detected(title, family):
+        piece = ReferencePiece(reference_id="r", notes=reference_notes, title=title, pattern_family=family)
+        return bool(aligner.coarse_align(practice_notes=practice_notes, reference_library=[piece]))
+
+    assert detected("Bach prelude", "major_arp") is False
+    assert detected("Bach prelude", None) is True
+    assert detected("Harp Etude", "unknown_family") is True
