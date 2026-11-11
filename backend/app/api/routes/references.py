@@ -41,6 +41,40 @@ def list_references(
     repository = ReferenceRepository(db)
     references, total = repository.get_paginated_references(limit=limit, offset=offset)
 
+    # Two grouped queries for the whole page instead of two per reference.
+    reference_ids = [reference.id for reference in references]
+    times_performed_by_ref: dict[str, int] = {}
+    latest_stats_by_ref: dict[str, dict | None] = {}
+    if reference_ids:
+        times_performed_by_ref = {
+            reference_id: int(count)
+            for reference_id, count in db.execute(
+                select(Segment.reference_id, func.count(func.distinct(Segment.practice_id)))
+                .where(Segment.reference_id.in_(reference_ids))
+                .group_by(Segment.reference_id)
+            )
+        }
+        # Most recent take per reference (newest practice, then latest start).
+        ranked = (
+            select(
+                Segment.reference_id.label("reference_id"),
+                Segment.aggregate_stats.label("aggregate_stats"),
+                func.row_number()
+                .over(
+                    partition_by=Segment.reference_id,
+                    order_by=(PracticeSession.performed_at.desc(), Segment.start_time.desc()),
+                )
+                .label("rank"),
+            )
+            .join(PracticeSession, PracticeSession.id == Segment.practice_id)
+            .where(Segment.reference_id.in_(reference_ids))
+            .subquery()
+        )
+        latest_stats_by_ref = {
+            reference_id: stats
+            for reference_id, stats in db.execute(select(ranked.c.reference_id, ranked.c.aggregate_stats).where(ranked.c.rank == 1))
+        }
+
     items: list[ReferenceSummary] = []
     for reference in references:
         # aggregate_stats is computed once whenever a segment referencing
@@ -48,21 +82,10 @@ def list_references(
         # _recompute_reference_aggregate_stats) -- not recomputed from raw
         # notes on every list request.
         aggregate = AggregateStats(**reference.aggregate_stats) if reference.aggregate_stats else None
-        times_performed = int(
-            db.scalar(
-                select(func.count(func.distinct(Segment.practice_id))).where(Segment.reference_id == reference.id)
-            )
-            or 0
-        )
+        times_performed = times_performed_by_ref.get(reference.id, 0)
         # Most recent take's own accuracy, distinct from `aggregate` above
         # (which pools every historical take into one running average).
-        latest_segment_stats = db.scalar(
-            select(Segment.aggregate_stats)
-            .join(PracticeSession, PracticeSession.id == Segment.practice_id)
-            .where(Segment.reference_id == reference.id)
-            .order_by(PracticeSession.performed_at.desc(), Segment.start_time.desc())
-            .limit(1)
-        )
+        latest_segment_stats = latest_stats_by_ref.get(reference.id)
         latest_accuracy_percent = (
             AggregateStats(**latest_segment_stats).accuracy_percent if latest_segment_stats else None
         )

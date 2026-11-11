@@ -200,14 +200,21 @@ def list_practices(
     repository = PracticeRepository(db)
     practices, total = repository.get_paginated_practices(limit=limit, offset=offset)
 
+    # One grouped query for the whole page instead of one count per practice.
+    detected_counts: dict[str, int] = {}
+    if practices:
+        detected_counts = {
+            practice_id: int(count)
+            for practice_id, count in db.execute(
+                select(Segment.practice_id, func.count(func.distinct(Segment.reference_id)))
+                .where(Segment.practice_id.in_([practice.id for practice in practices]))
+                .group_by(Segment.practice_id)
+            )
+        }
+
     items: list[PracticeSummary] = []
     for practice in practices:
-        detected_references_count = int(
-            db.scalar(
-                select(func.count(func.distinct(Segment.reference_id))).where(Segment.practice_id == practice.id)
-            )
-            or 0
-        )
+        detected_references_count = detected_counts.get(practice.id, 0)
         # aggregate_stats is computed once whenever this practice's segments
         # change (see recompute_practice_aggregate_stats) -- not recomputed
         # from raw notes on every list request.
@@ -510,6 +517,7 @@ def get_performance_detail(
         practice_id=practice_id,
         reference_id=reference_id,
         reference=reference,
+        practice=practice,
         performance_notes=[performance_row_to_aligned(row) for row in performance_rows],
         # Match-classification counts (matched/wrong/missed/extra) don't have a
         # clean meaning once multiple takes are pooled together -- e.g. a note
@@ -544,6 +552,13 @@ def get_segment_performance_detail(
             message=f"Reference '{segment.reference_id}' not found.",
         )
 
+    practice = db.get(PracticeSession, practice_id)
+    if practice is None:
+        raise NotFoundError(
+            code="practice_not_found",
+            message=f"Practice '{practice_id}' not found.",
+        )
+
     performance_rows = db.scalars(
         select(PerformanceNote)
         .where(PerformanceNote.segment_id == segment_id)
@@ -553,6 +568,7 @@ def get_segment_performance_detail(
         practice_id=practice_id,
         reference_id=segment.reference_id,
         reference=reference,
+        practice=practice,
         performance_notes=[performance_row_to_aligned(row) for row in performance_rows],
         # Already computed once and persisted when the segment's notes were
         # last (re)aligned -- reuse it instead of rolling the stats up again.
@@ -565,6 +581,7 @@ def _build_performance_detail_response(
     practice_id: str,
     reference_id: str,
     reference: ReferencePiece,
+    practice: PracticeSession,
     performance_notes: list[AlignedNote],
     include_match_counts: bool = True,
     precomputed_stats: AggregateStats | None = None,
@@ -617,6 +634,8 @@ def _build_performance_detail_response(
     return PerformanceDetailResponse(
         practice_id=practice_id,
         reference_id=reference_id,
+        practice_filename=practice.filename,
+        reference_title=reference.title,
         performance_notes=performance_notes,
         reference_notes=reference_notes,
         aggregate_stats=precomputed_stats

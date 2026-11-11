@@ -719,6 +719,7 @@ def test_performance_detail_reference_note_jerkiness_skips_unmeasured():
     from app.schemas.note import AggregateStats
 
     reference = SimpleNamespace(
+        title="Piece",
         notes=[
             SimpleNamespace(id=f"r{i}", pitch=60, onset=i * 100.0, duration=100.0, velocity=64, note_index=i, cluster_id=None)
             for i in range(3)
@@ -736,6 +737,7 @@ def test_performance_detail_reference_note_jerkiness_skips_unmeasured():
         practice_id="p",
         reference_id="r",
         reference=reference,
+        practice=SimpleNamespace(filename="practice.mid"),
         performance_notes=[
             performed("a", 0, 0.2),
             performed("b", 0, None),

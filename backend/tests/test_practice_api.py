@@ -136,8 +136,14 @@ def test_practice_manual_segment_performance_and_notes_window():
         performance_payload = performance_response.json()
         assert performance_payload["practice_id"] == practice_id
         assert performance_payload["reference_id"] == reference_id
+        assert performance_payload["practice_filename"] == "practice.mid"
+        assert performance_payload["reference_title"] == client.get(f"/api/references/{reference_id}").json()["title"]
         assert len(performance_payload["reference_notes"]) >= 4
         assert len(performance_payload["performance_notes"]) >= 1
+
+        segment_performance = client.get(f"/api/practices/{practice_id}/segments/{segment_id}/performance").json()
+        assert segment_performance["practice_filename"] == "practice.mid"
+        assert segment_performance["reference_title"] == performance_payload["reference_title"]
         assert "accuracy_percent" in performance_payload["aggregate_stats"]
         first_aligned = performance_payload["performance_notes"][0]
         # PRD-required note-level analytical payload fields.

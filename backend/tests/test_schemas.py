@@ -85,7 +85,9 @@ def test_practice_detail_and_performance_payloads_serialize_fixture():
 
     performance = PerformanceDetailResponse(
         practice_id="p-123",
+        practice_filename="practice.mid",
         reference_id="ref-1",
+        reference_title="Piece",
         performance_notes=[
             AlignedNote(
                 note_id="n-1",

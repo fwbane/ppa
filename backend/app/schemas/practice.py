@@ -87,7 +87,9 @@ class PerformanceDetailResponse(BaseModel):
     """Payload for the dual-roll performance analytical view."""
 
     practice_id: str
+    practice_filename: str
     reference_id: str
+    reference_title: str
     performance_notes: list[AlignedNote]
     reference_notes: list[AlignedNote]
     aggregate_stats: AggregateStats = Field(default_factory=AggregateStats)

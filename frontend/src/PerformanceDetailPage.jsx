@@ -17,7 +17,7 @@ import {
 import MidiPlaybackControls from './MidiPlaybackControls.jsx'
 import useMidiPlayback from './hooks/useMidiPlayback.js'
 import PianoRollPlot from './PianoRollPlot.jsx'
-import { getPractice, getSegmentPerformance, getReference } from './api/client'
+import { getSegmentPerformance } from './api/client'
 import { colorPerformanceNotes, VIZ_MODE_OPTIONS } from './colorModes.js'
 
 const MS_PER_SECOND = 1000
@@ -205,8 +205,6 @@ const PerformanceDetailPage = () => {
   const { practiceId, segmentId } = useParams()
   const navigate = useNavigate()
 
-  const [practice, setPractice] = React.useState(null)
-  const [reference, setReference] = React.useState(null)
   const [performance, setPerformance] = React.useState(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState(null)
@@ -225,16 +223,9 @@ const PerformanceDetailPage = () => {
 
     const load = async () => {
       try {
-        const [practiceDetail, performanceDetail] = await Promise.all([
-          getPractice(practiceId),
-          getSegmentPerformance(practiceId, segmentId),
-        ])
+        const performanceDetail = await getSegmentPerformance(practiceId, segmentId)
         if (cancelled) return
-        setPractice(practiceDetail)
         setPerformance(performanceDetail)
-
-        const referenceDetail = await getReference(performanceDetail.reference_id)
-        if (!cancelled) setReference(referenceDetail)
       } catch (err) {
         if (!cancelled) {
           console.error('Error loading performance:', err)
@@ -410,8 +401,8 @@ const PerformanceDetailPage = () => {
     )
   }
 
-  const performanceTitle = reference?.title?.trim() || `Reference ${performance.reference_id}`
-  const practiceFilename = practice?.filename || 'Unknown'
+  const performanceTitle = performance.reference_title?.trim() || `Reference ${performance.reference_id}`
+  const practiceFilename = performance.practice_filename || 'Unknown'
 
   const renderAnalysisDetail = () => {
     if (!stats) {
