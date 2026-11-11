@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select  # noqa: E402
 
-from app.api.routes.practices import _parse_date_from_filename  # noqa: E402
+from app.services.practice_ingestion_service import parse_date_from_filename  # noqa: E402
 from app.db.models import PracticeSession  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
 
@@ -28,7 +28,7 @@ def main() -> None:
         practices = session.scalars(select(PracticeSession)).all()
         updated = 0
         for practice in practices:
-            parsed = _parse_date_from_filename(practice.filename)
+            parsed = parse_date_from_filename(practice.filename)
             if parsed is None:
                 continue
             print(f"{practice.filename}: {practice.performed_at} -> {parsed}")

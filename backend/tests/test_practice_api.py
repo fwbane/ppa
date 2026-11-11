@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.dependencies import get_db
-from app.api.routes.practices import _consolidate_overlapping_recognitions
+from app.services.practice_ingestion_service import consolidate_overlapping_recognitions
 from app.db.models import Base, PracticeSession, ReferencePiece, Segment
 from app.main import create_app
 
@@ -243,7 +243,7 @@ def test_consolidate_overlapping_recognitions_keeps_higher_confidence_segment():
             db.add_all([worse, better])
             db.flush()
 
-            dropped = _consolidate_overlapping_recognitions(db=db, practice=practice)
+            dropped = consolidate_overlapping_recognitions(db=db, practice=practice)
             db.commit()
 
             assert dropped == 1
@@ -284,7 +284,7 @@ def test_consolidate_overlapping_recognitions_breaks_confidence_tie_on_alignment
             db.add_all([higher_cost, lower_cost])
             db.flush()
 
-            dropped = _consolidate_overlapping_recognitions(db=db, practice=practice)
+            dropped = consolidate_overlapping_recognitions(db=db, practice=practice)
             db.commit()
 
             assert dropped == 1
@@ -327,7 +327,7 @@ def test_consolidate_overlapping_recognitions_leaves_barely_overlapping_segments
             db.add_all([first, second])
             db.flush()
 
-            dropped = _consolidate_overlapping_recognitions(db=db, practice=practice)
+            dropped = consolidate_overlapping_recognitions(db=db, practice=practice)
             db.commit()
 
             assert dropped == 0

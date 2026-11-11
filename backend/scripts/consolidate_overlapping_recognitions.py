@@ -2,7 +2,7 @@
 """Drop duplicate segment recognitions for every existing practice.
 
 New uploads consolidate overlapping recognitions themselves (see
-practices.py's _consolidate_overlapping_recognitions), but that only runs at
+practice_ingestion_service's consolidate_overlapping_recognitions), but that only runs at
 upload time. Run this once against a pre-existing database to clean up
 practices that were analyzed before that consolidation step existed -- e.g.
 a played passage that matched two references whose notes mostly overlap
@@ -22,11 +22,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select  # noqa: E402
 
-from app.api.routes.practices import (  # noqa: E402
-    _consolidate_overlapping_recognitions,
-    _recompute_practice_aggregate_stats,
-    _recompute_reference_aggregate_stats,
-    _recompute_reference_note_averages,
+from app.services.practice_ingestion_service import (  # noqa: E402
+    consolidate_overlapping_recognitions,
+    recompute_practice_aggregate_stats,
+    recompute_reference_aggregate_stats,
+    recompute_reference_note_averages,
 )
 from app.db.models import PracticeSession, Segment  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
@@ -50,15 +50,15 @@ def main() -> None:
             reference_ids_before = set(
                 session.scalars(select(Segment.reference_id).where(Segment.practice_id == practice.id)).all()
             )
-            dropped = _consolidate_overlapping_recognitions(db=session, practice=practice)
+            dropped = consolidate_overlapping_recognitions(db=session, practice=practice)
             if not dropped:
                 continue
             total_dropped += dropped
             print(f"  practice {practice.id} ({practice.filename}): dropped {dropped} duplicate segment(s)")
-            _recompute_practice_aggregate_stats(db=session, practice=practice)
+            recompute_practice_aggregate_stats(db=session, practice=practice)
             for reference_id in reference_ids_before:
-                _recompute_reference_aggregate_stats(db=session, reference_id=reference_id)
-                _recompute_reference_note_averages(db=session, reference_id=reference_id)
+                recompute_reference_aggregate_stats(db=session, reference_id=reference_id)
+                recompute_reference_note_averages(db=session, reference_id=reference_id)
 
         if args.dry_run:
             session.rollback()

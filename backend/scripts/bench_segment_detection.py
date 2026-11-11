@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select  # noqa: E402
 
 from app.alignment.base import ReferencePiece as AlignerReferencePiece  # noqa: E402
-from app.api.routes.practices import _to_reference_events  # noqa: E402
+from app.services.practice_ingestion_service import to_reference_events  # noqa: E402
 from app.db.models import ReferencePiece  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
 from app.services.midi_processor import MidiProcessor  # noqa: E402
@@ -43,7 +43,7 @@ def main() -> None:
         library = [
             AlignerReferencePiece(
                 reference_id=reference.id,
-                notes=_to_reference_events(reference.notes),
+                notes=to_reference_events(reference.notes),
                 title=reference.title,
                 timing_metadata=reference.timing_metadata,
             )
