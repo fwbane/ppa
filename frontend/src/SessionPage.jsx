@@ -570,6 +570,12 @@ const SessionPage = () => {
             )}
           </Stack>
         </Stack>
+        {practice?.source_file_missing && (
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            The source MIDI file for this practice is missing from the server, so the notes cannot be
+            shown and segments cannot be edited or added.
+          </Alert>
+        )}
         {saveError && (
           <Alert severity="error" sx={{ mb: 2 }} onClose={() => setSaveError(null)}>
             {saveError}

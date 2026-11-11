@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.api.dependencies import get_db
 from app.services.practice_ingestion_service import consolidate_overlapping_recognitions
-from app.db.models import Base, PracticeSession, ReferencePiece, Segment
+from app.db.models import Base, PerformanceNote, PracticeSession, ReferencePiece, Segment
 from app.main import create_app
 
 
@@ -381,3 +381,105 @@ def test_practice_delete_removes_practice_and_recomputes_reference_stats():
         Base.metadata.drop_all(engine)
         engine.dispose()
 
+
+
+def _setup_practice_with_segment(client):
+    reference_midi = _build_midi_bytes([60, 62, 64, 65])
+    ref_response = client.post(
+        "/api/references/upload",
+        files={"file": ("reference.mid", reference_midi, "audio/midi")},
+    )
+    reference_id = ref_response.json()["result"]["reference_id"]
+    upload_response = client.post(
+        "/api/practices/upload",
+        files={"file": ("practice.mid", _build_midi_bytes([60, 63, 64, 65]), "audio/midi")},
+    )
+    practice_id = upload_response.json()["practice_id"]
+    seg_response = client.post(
+        f"/api/practices/{practice_id}/segments",
+        json={"reference_id": reference_id, "start_time": 0.0, "end_time": 1800.0},
+    )
+    assert seg_response.status_code == 200
+    return practice_id, reference_id, seg_response.json()["segments"][0]["segment_id"]
+
+
+def test_duplicate_practice_upload_returns_409_with_existing_id():
+    client, app, engine = _build_client_with_test_db()
+    try:
+        content = _build_midi_bytes([60, 62, 64])
+        first = client.post("/api/practices/upload", files={"file": ("a.mid", content, "audio/midi")})
+        assert first.status_code == 202
+        practice_id = first.json()["practice_id"]
+
+        second = client.post("/api/practices/upload", files={"file": ("renamed.mid", content, "audio/midi")})
+        assert second.status_code == 409
+        body = second.json()
+        assert body["error"] == "duplicate_practice"
+        assert practice_id in body["message"]
+
+        with sessionmaker(bind=engine)() as db:
+            rows = db.query(PracticeSession).all()
+            assert len(rows) == 1
+            assert rows[0].file_sha256 is not None and len(rows[0].file_sha256) == 64
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_segment_edit_with_missing_file_returns_409_and_keeps_notes():
+    import os
+
+    client, app, engine = _build_client_with_test_db()
+    try:
+        practice_id, reference_id, segment_id = _setup_practice_with_segment(client)
+        SessionLocal = sessionmaker(bind=engine)
+        with SessionLocal() as db:
+            before = db.query(PerformanceNote).filter(PerformanceNote.segment_id == segment_id).count()
+            audio_path = db.get(PracticeSession, practice_id).audio_url
+            n_segments = db.query(Segment).count()
+            orig_end = db.get(Segment, segment_id).end_time
+        assert before > 0
+        os.remove(audio_path)
+
+        detail = client.get(f"/api/practices/{practice_id}")
+        assert detail.status_code == 200
+        assert detail.json()["source_file_missing"] is True
+
+        put = client.put(
+            f"/api/practices/{practice_id}/segments/{segment_id}",
+            json={"reference_id": reference_id, "start_time": 0.0, "end_time": 900.0},
+        )
+        assert put.status_code == 409
+        assert put.json()["error"] == "practice_file_missing"
+
+        post = client.post(
+            f"/api/practices/{practice_id}/segments",
+            json={"reference_id": reference_id, "start_time": 0.0, "end_time": 900.0},
+        )
+        assert post.status_code == 409
+        assert post.json()["error"] == "practice_file_missing"
+
+        with SessionLocal() as db:
+            seg = db.get(Segment, segment_id)
+            assert seg.end_time == orig_end
+            assert db.query(PerformanceNote).filter(PerformanceNote.segment_id == segment_id).count() == before
+            assert db.query(Segment).count() == n_segments
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_practice_detail_source_file_present_flag_false():
+    client, app, engine = _build_client_with_test_db()
+    try:
+        upload = client.post(
+            "/api/practices/upload", files={"file": ("p.mid", _build_midi_bytes([60, 62]), "audio/midi")}
+        )
+        detail = client.get(f"/api/practices/{upload.json()['practice_id']}")
+        assert detail.json()["source_file_missing"] is False
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(engine)
+        engine.dispose()

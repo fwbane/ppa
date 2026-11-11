@@ -47,6 +47,9 @@ class PracticeDetailResponse(BaseModel):
     filename: str
     duration_ms: float = Field(ge=0)
     audio_url: str | None = None
+    # True when the stored MIDI file no longer exists on disk. (A file that
+    # exists but holds zero notes is not "missing".)
+    source_file_missing: bool = False
     notes: list[NoteEvent]
     segments: list[SegmentBoundary]
 

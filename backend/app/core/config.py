@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     api_prefix: str = Field(default="/api")
     debug: bool = Field(default=False)
     database_url: str = Field(default=DEFAULT_DATABASE_URL)
+    # Durable home for raw practice MIDI uploads (not the OS temp dir).
+    upload_dir: Path = Field(default=BACKEND_DIR / "uploads")
     cors_origins: str = Field(default="http://localhost:5173,http://localhost:3000")
 
     @field_validator("api_prefix")

@@ -81,6 +81,8 @@ class PracticeSession(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     duration_ms: Mapped[float] = mapped_column(Float, nullable=False)
     audio_url: Mapped[str | None] = mapped_column(String(1024))
+    # SHA-256 of the uploaded file's bytes; used to reject duplicate uploads.
+    file_sha256: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     # Rolled-up AggregateStats pooled across every segment's performance
     # notes, computed once whenever segments change (see practices.py's
     # _recompute_practice_aggregate_stats) and read as-is thereafter.

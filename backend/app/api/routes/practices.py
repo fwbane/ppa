@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from pathlib import Path
-import tempfile
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.core.config import get_settings
 from app.core.errors import NotFoundError, ProcessingError
 from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.practice_repository import PracticeRepository
@@ -45,7 +46,7 @@ from app.services.storage import StorageService
 router = APIRouter(prefix="/practices", tags=["practices"])
 logger = logging.getLogger(__name__)
 
-_storage_service = StorageService(str((Path(tempfile.gettempdir()) / "ppa2-practice-uploads").resolve()))
+_storage_service = StorageService(str(Path(get_settings().upload_dir).resolve()))
 
 
 @router.post("/upload", response_model=PracticeUploadAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -62,6 +63,15 @@ async def upload_practice(
     if not content:
         raise ProcessingError(code="empty_upload", message="Practice upload is empty.", status_code=400)
 
+    file_sha256 = hashlib.sha256(content).hexdigest()
+    existing_id = db.scalar(select(PracticeSession.id).where(PracticeSession.file_sha256 == file_sha256))
+    if existing_id is not None:
+        raise ProcessingError(
+            code="duplicate_practice",
+            message=f"This file has already been uploaded as practice '{existing_id}'.",
+            status_code=409,
+        )
+
     stored_upload = _storage_service.save_practice_upload(file.filename or "practice.mid", content)
     try:
         notes, metadata = MidiProcessor(stored_upload.absolute_path).extract_notes_with_metadata()
@@ -72,6 +82,7 @@ async def upload_practice(
         filename=stored_upload.original_filename,
         duration_ms=metadata.total_duration_ms,
         audio_url=stored_upload.absolute_path,
+        file_sha256=file_sha256,
         performed_at=infer_performed_at(stored_upload.original_filename, client_modified_at),
     )
     db.add(practice)
@@ -86,6 +97,21 @@ async def upload_practice(
         len(notes),
     )
     return PracticeUploadAcceptedResponse(practice_id=practice.id, status="processing")
+
+
+def _require_practice_notes(practice: PracticeSession) -> list:
+    """Return the practice's notes or raise 409 if the source file is unusable."""
+    notes = read_practice_notes(practice)
+    if not notes:
+        raise ProcessingError(
+            code="practice_file_missing",
+            message=(
+                f"The source MIDI file for practice '{practice.id}' is missing or empty, "
+                "so this segment cannot be re-analyzed."
+            ),
+            status_code=409,
+        )
+    return notes
 
 
 @router.get("", response_model=PracticeListResponse)
@@ -147,6 +173,7 @@ def get_practice_detail(practice_id: str, db: Session = Depends(get_db)) -> Prac
         filename=practice.filename,
         duration_ms=practice.duration_ms,
         audio_url=practice.audio_url,
+        source_file_missing=not (practice.audio_url and Path(practice.audio_url).exists()),
         notes=notes,
         segments=[_segment_to_schema(segment) for segment in segments],
     )
@@ -208,7 +235,7 @@ def add_manual_segment(
             message=f"Reference '{payload.reference_id}' not found.",
         )
 
-    notes = read_practice_notes(practice)
+    notes = _require_practice_notes(practice)
     boundary = SegmentBoundary(
         reference_id=payload.reference_id,
         start_time=payload.start_time,
@@ -279,6 +306,10 @@ def update_segment(
         payload.end_time,
     )
 
+    # Read the notes before touching anything: if the source file is gone the
+    # segment (and its stored notes) must be left exactly as they are.
+    notes = _require_practice_notes(practice)
+
     old_reference_id = segment.reference_id
     segment.reference_id = payload.reference_id
     segment.start_time = payload.start_time
@@ -287,7 +318,6 @@ def update_segment(
     db.query(PerformanceNote).filter(PerformanceNote.segment_id == segment.id).delete()
     db.flush()
 
-    notes = read_practice_notes(practice)
     boundary = SegmentBoundary(
         reference_id=payload.reference_id,
         start_time=payload.start_time,

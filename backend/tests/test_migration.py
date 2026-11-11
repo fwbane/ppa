@@ -104,3 +104,56 @@ def test_migration_0002_adds_pattern_columns_and_preserves_existing_rows(tmp_pat
     assert "pattern_family" not in downgraded_columns
     assert "pattern_params" not in downgraded_columns
     downgraded_engine.dispose()
+
+
+def test_migration_0003_adds_practice_file_sha256_unique_and_preserves_rows(tmp_path):
+    db_path = tmp_path / "migration_0003.db"
+    database_url = f"sqlite:///{db_path}"
+    config = _build_alembic_config(database_url)
+
+    command.upgrade(config, "0002_reference_pattern_params")
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO practice_sessions (id, performed_at, filename, duration_ms) "
+                "VALUES ('p-pre-0003', '2026-01-01 00:00:00', 'old.mid', 1000.0)"
+            )
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(database_url)
+    inspector = inspect(engine)
+    columns = {col["name"]: col for col in inspector.get_columns("practice_sessions")}
+    assert columns["file_sha256"]["nullable"] is True
+    indexes = {idx["name"]: idx for idx in inspector.get_indexes("practice_sessions")}
+    assert indexes["ix_practice_sessions_file_sha256"]["unique"]
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("SELECT filename, file_sha256 FROM practice_sessions WHERE id = 'p-pre-0003'")
+        ).one()
+        assert row.filename == "old.mid"
+        assert row.file_sha256 is None
+        # Several legacy NULLs are fine; a repeated non-NULL hash is not.
+        connection.execute(
+            text(
+                "INSERT INTO practice_sessions (id, performed_at, filename, duration_ms) "
+                "VALUES ('p2', '2026-01-01 00:00:00', 'b.mid', 1.0)"
+            )
+        )
+        connection.execute(text("UPDATE practice_sessions SET file_sha256 = :h WHERE id = 'p-pre-0003'"), {"h": "b" * 64})
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE practice_sessions SET file_sha256 = :h WHERE id = 'p2'"), {"h": "b" * 64})
+    engine.dispose()
+
+    command.downgrade(config, "0002_reference_pattern_params")
+    downgraded = create_engine(database_url)
+    assert "file_sha256" not in {c["name"] for c in inspect(downgraded).get_columns("practice_sessions")}
+    downgraded.dispose()
