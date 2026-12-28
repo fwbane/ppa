@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
 from pathlib import Path
 import tempfile
@@ -14,6 +14,7 @@ from app.db.models import ReferenceNote, ReferencePiece
 from app.services.metrics import build_reference_clusters
 from app.services.midi_processor import MidiProcessingError, MidiProcessor
 from app.services.reference_seed_builder import ReferenceSeedBuilder
+from app.services.score_import import ScoreImportError, ScoreNoteInfo, import_score, is_score_filename
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class IngestionResult:
 
 
 class ReferenceIngestionService:
-    """Ingest reference MIDI files and persist reusable coarse seeds."""
+    """Ingest reference MIDI files or MusicXML scores and persist reusable coarse seeds."""
 
     def __init__(self, db: Session, seed_builder: ReferenceSeedBuilder | None = None):
         self.db = db
@@ -52,12 +53,28 @@ class ReferenceIngestionService:
             )
 
         try:
-            with tempfile.NamedTemporaryFile(suffix=".mid", delete=True) as temp_file:
-                temp_file.write(content)
-                temp_file.flush()
-                notes, metadata = MidiProcessor(temp_file.name).extract_notes_with_metadata()
+            if is_score_filename(safe_name):
+                score = import_score(content)
+                notes = score.notes
+                score_info: list[ScoreNoteInfo] | None = score.info
+                timing_metadata: dict[str, object] = {
+                    "source": "musicxml",
+                    "measure_starts_ms": score.measure_starts_ms,
+                    "hidden_notes_dropped": score.hidden_notes_dropped,
+                    "grace_notes_dropped": score.grace_notes_dropped,
+                    "warnings": score.warnings,
+                }
+            else:
+                with tempfile.NamedTemporaryFile(suffix=".mid", delete=True) as temp_file:
+                    temp_file.write(content)
+                    temp_file.flush()
+                    notes, metadata = MidiProcessor(temp_file.name).extract_notes_with_metadata()
+                score_info = None
+                timing_metadata = metadata.timing_metadata
         except MidiProcessingError as exc:
             return IngestionResult(filename=safe_name, status="failed", error=exc.message)
+        except ScoreImportError as exc:
+            return IngestionResult(filename=safe_name, status="failed", error=str(exc))
 
         if not notes:
             return IngestionResult(filename=safe_name, status="failed", error="No playable notes found.")
@@ -70,7 +87,7 @@ class ReferenceIngestionService:
             filename=safe_name,
             file_sha256=file_hash,
             coarse_seed_signature=seed_signature,
-            timing_metadata=metadata.timing_metadata,
+            timing_metadata=timing_metadata,
             seed_version=1,
         )
         self.db.add(reference)
@@ -87,6 +104,7 @@ class ReferenceIngestionService:
                     duration=note.duration,
                     velocity=note.velocity,
                     cluster_id=cluster_by_index.get(idx),
+                    **(asdict(score_info[idx]) if score_info else {}),
                 )
             )
 

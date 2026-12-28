@@ -28,6 +28,8 @@ const BAND_COLORS = {
 
 export const MISSED_COLOR = '#9e9e9e'
 export const EXTRA_COLOR = '#ffa726'
+// Further attacks of a written ornament (e.g. inside a trill): not mistakes.
+export const ORNAMENT_COLOR = '#7e57c2'
 export const UNCLUSTERED_COLOR = '#bdbdbd'
 
 export const VIZ_MODE_OPTIONS = [
@@ -202,7 +204,11 @@ function isMissedReferenceNote(note) {
 }
 
 function isExtraPerformanceNote(note) {
-  return note.ref_note_index == null
+  return note.ref_note_index == null && note.ornament_ref_note_index == null
+}
+
+function isOrnamentNote(note) {
+  return note.ref_note_index == null && note.ornament_ref_note_index != null
 }
 
 // Appended to hover_text for every note that carries a cluster_id, regardless
@@ -212,9 +218,12 @@ function clusterTag(note) {
   return note.cluster_id != null ? ` • cluster #${note.cluster_id}` : ''
 }
 
-function colorOneNote(note, mode, baseline, { missed = false, extra = false } = {}) {
+function colorOneNote(note, mode, baseline, { missed = false, extra = false, ornament = false } = {}) {
   if (missed) {
     return { color: MISSED_COLOR, opacity: 1, hover_text: `Missed: pitch ${note.pitch} (${midiToNoteName(note.pitch)})${clusterTag(note)}` }
+  }
+  if (ornament) {
+    return { color: ORNAMENT_COLOR, opacity: 1, hover_text: `Ornament note: pitch ${note.pitch} (${midiToNoteName(note.pitch)})${clusterTag(note)}` }
   }
   if (extra) {
     return { color: EXTRA_COLOR, opacity: 1, hover_text: `Extra note: pitch ${note.pitch} (${midiToNoteName(note.pitch)})${clusterTag(note)}` }
@@ -272,8 +281,8 @@ export function colorPerformanceNotes({ referenceNotes = [], performanceNotes = 
 
   const coloredPerformance = performanceNotes.map((note, index) => {
     const extra = isExtraPerformanceNote(note)
-    const style = colorOneNote(note, vizType, baseline, { extra })
-    const refNote = !extra ? refByIndex.get(note.ref_note_index) : null
+    const style = colorOneNote(note, vizType, baseline, { extra, ornament: isOrnamentNote(note) })
+    const refNote = note.ref_note_index != null ? refByIndex.get(note.ref_note_index) : null
     return {
       ...toViewModel(
         { ...note, perf_note_index: note.perf_note_index ?? note.note_index ?? index },

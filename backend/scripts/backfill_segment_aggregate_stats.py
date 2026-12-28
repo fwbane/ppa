@@ -39,6 +39,7 @@ def _performance_row_to_aligned(row: PerformanceNote):
         duration=row.duration,
         velocity=row.velocity,
         ref_note_index=row.mapped_ref_note_index,
+        ornament_ref_note_index=row.ornament_ref_note_index,
         expected_start_time=row.expected_start_time,
         segment_id=row.segment_id,
         cluster_id=row.cluster_id,

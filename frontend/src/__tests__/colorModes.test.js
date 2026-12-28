@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { colorPerformanceNotes, colorHistoricalReferenceNotes, MISSED_COLOR, EXTRA_COLOR } from '../colorModes.js'
+import { colorPerformanceNotes, colorHistoricalReferenceNotes, MISSED_COLOR, EXTRA_COLOR, ORNAMENT_COLOR } from '../colorModes.js'
 
 const perfNote = (overrides) => ({
   note_id: 'p1',
@@ -166,5 +166,20 @@ describe('colorHistoricalReferenceNotes', () => {
       vizType: 'overall',
     })
     expect(colored[0].hover_text).toContain('avg error')
+  })
+})
+
+describe('ornament notes', () => {
+  it('are coloured apart from extra notes in every mode', () => {
+    const base = { pitch: 71, start_time: 0, end_time: 100, velocity: 64, ref_note_index: null }
+    for (const vizType of ['timing', 'pitch', 'velocity']) {
+      const { performanceNotes } = colorPerformanceNotes({
+        referenceNotes: [],
+        performanceNotes: [{ ...base, ornament_ref_note_index: 3 }, base],
+        vizType,
+      })
+      expect(performanceNotes.map((n) => n.color)).toEqual([ORNAMENT_COLOR, EXTRA_COLOR])
+      expect(performanceNotes[0].ref_start_time).toBeNull()
+    }
   })
 })

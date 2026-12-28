@@ -420,6 +420,7 @@ const PerformanceDetailPage = () => {
             <Typography variant="body2">Wrong notes: {stats.wrong_pitch_count}</Typography>
             <Typography variant="body2">Missed notes: {stats.missed_count}</Typography>
             <Typography variant="body2">Additional notes: {stats.extra_count}</Typography>
+            <Typography variant="body2">Ornament notes: {stats.ornament_note_count ?? 0}</Typography>
           </Stack>
         )
       case 'timing':

@@ -442,7 +442,7 @@ const ReferenceLibraryPage = () => {
               type="file"
               label="MIDI File"
               InputLabelProps={{ shrink: true }}
-              inputProps={{ accept: '.mid,.midi' }}
+              inputProps={{ accept: '.mid,.midi,.musicxml,.xml,.mxl' }}
               onChange={handleFileChange}
               fullWidth
             />
@@ -492,7 +492,7 @@ const ReferenceLibraryPage = () => {
               type="file"
               label="MIDI Files"
               InputLabelProps={{ shrink: true }}
-              inputProps={{ accept: '.mid,.midi', multiple: true }}
+              inputProps={{ accept: '.mid,.midi,.musicxml,.xml,.mxl', multiple: true }}
               onChange={(e) => setBatchFiles(Array.from(e.target.files || []))}
               fullWidth
               helperText={batchFiles.length > 0 ? `${batchFiles.length} file(s) selected` : 'Select all the MIDI files to add at once'}

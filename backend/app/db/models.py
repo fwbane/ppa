@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -146,6 +146,14 @@ class ReferenceNote(Base):
     duration: Mapped[float] = mapped_column(Float, nullable=False)
     velocity: Mapped[int] = mapped_column(Integer, nullable=False)
     cluster_id: Mapped[int | None] = mapped_column(Integer)
+    # Score-only fields, NULL for references ingested from MIDI. Beats are
+    # quarter notes from the start of the score; ``ornament`` is the MusicXML
+    # sign on the note (see app.services.score_import).
+    onset_beat: Mapped[float | None] = mapped_column(Float)
+    duration_beat: Mapped[float | None] = mapped_column(Float)
+    voice: Mapped[int | None] = mapped_column(Integer)
+    ornament: Mapped[str | None] = mapped_column(String(32))
+    arpeggiated: Mapped[bool | None] = mapped_column(Boolean)
 
     reference: Mapped[ReferencePiece] = relationship(back_populates="notes")
 
@@ -168,6 +176,9 @@ class PerformanceNote(Base):
     velocity: Mapped[int] = mapped_column(Integer, nullable=False)
 
     mapped_ref_note_index: Mapped[int | None] = mapped_column(Integer)
+    # Set (with mapped_ref_note_index NULL) when this note is a further attack
+    # of the ornament written on that reference note, e.g. within a trill.
+    ornament_ref_note_index: Mapped[int | None] = mapped_column(Integer)
     expected_start_time: Mapped[float | None] = mapped_column(Float)
     cluster_id: Mapped[int | None] = mapped_column(Integer)
     signed_timing_error: Mapped[float | None] = mapped_column(Float)

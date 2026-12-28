@@ -15,6 +15,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.alignment.base import ReferencePiece as AlignerReferencePiece
+from app.alignment.ornament_matching import match_ornaments
 from app.alignment.pattern_matching import detect_patterns
 from app.db.models import PerformanceNote, PracticeSession, ReferenceNote, ReferencePiece, Segment
 from app.repositories.reference_repository import ReferenceRepository
@@ -179,6 +180,13 @@ def recompute_and_persist_performance_notes(
         reference_title=reference_title,
         reference_pattern_family=reference_pattern_family,
     )
+    ornament_map = match_segment_ornaments(
+        practice_notes=practice_notes,
+        boundary=boundary,
+        reference_notes=reference_notes,
+        mapping=mapping,
+        ornaments=reference_ornaments(db, boundary.reference_id),
+    )
     aligned_notes = performance_analyzer.calculate_note_metrics(
         practice_notes=practice_notes,
         reference_notes=reference_notes,
@@ -187,6 +195,7 @@ def recompute_and_persist_performance_notes(
         reference_timing_metadata=reference_timing_metadata,
         segment_start=boundary.start_time,
         segment_end=boundary.end_time,
+        ornament_map=ornament_map,
     )
     # Roll up the aggregate stats once, here, and persist them on the segment
     # -- callers (the practice detail response, the session table, etc.)
@@ -204,6 +213,7 @@ def recompute_and_persist_performance_notes(
                 duration=note.duration,
                 velocity=note.velocity,
                 mapped_ref_note_index=note.ref_note_index,
+                ornament_ref_note_index=note.ornament_ref_note_index,
                 expected_start_time=note.expected_start_time,
                 cluster_id=note.cluster_id,
                 signed_timing_error=note.signed_timing_error,
@@ -451,6 +461,40 @@ def reference_notes_for_id(db: Session, reference_id: str) -> list[NoteEvent]:
     return to_reference_events(rows)
 
 
+def reference_ornaments(db: Session, reference_id: str) -> dict[int, str]:
+    """Ornament signs by note index; empty for references without a score."""
+    rows = db.execute(
+        select(ReferenceNote.note_index, ReferenceNote.ornament)
+        .where(ReferenceNote.reference_id == reference_id)
+        .where(ReferenceNote.ornament.is_not(None))
+    ).all()
+    return {int(index): sign for index, sign in rows}
+
+
+def match_segment_ornaments(
+    *,
+    practice_notes: list[NoteEvent],
+    boundary: SegmentBoundary,
+    reference_notes: list[NoteEvent],
+    mapping: list[tuple[int, int]],
+    ornaments: dict[int, str],
+) -> dict[int, int]:
+    """``match_ornaments`` limited to the segment, in practice-global indices."""
+    if not ornaments or not mapping:
+        return {}
+    inside = [
+        idx for idx, note in enumerate(practice_notes) if boundary.start_time <= note.onset <= boundary.end_time
+    ]
+    local_by_global = {global_idx: local_idx for local_idx, global_idx in enumerate(inside)}
+    assigned = match_ornaments(
+        [practice_notes[idx] for idx in inside],
+        reference_notes,
+        [(local_by_global[practice_idx], ref_idx) for practice_idx, ref_idx in mapping],
+        ornaments,
+    )
+    return {inside[local_idx]: ref_idx for local_idx, ref_idx in assigned.items()}
+
+
 def performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
     return AlignedNote(
         note_id=row.id,
@@ -459,6 +503,7 @@ def performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
         duration=row.duration,
         velocity=row.velocity,
         ref_note_index=row.mapped_ref_note_index,
+        ornament_ref_note_index=row.ornament_ref_note_index,
         expected_start_time=row.expected_start_time,
         segment_id=row.segment_id,
         cluster_id=row.cluster_id,

@@ -366,7 +366,7 @@ def compute_match_counts(
     """Classify performance notes against the reference note universe.
 
     A performance note with no ref_note_index is "extra" (played but not in
-    the reference); one with a ref_note_index but a nonzero pitch mismatch is
+    the reference), unless it belongs to a written ornament; one with a ref_note_index but a nonzero pitch mismatch is
     "wrong"; otherwise it's "matched".
 
     The "attempted span" is every reference note whose onset lies between the
@@ -378,11 +378,15 @@ def compute_match_counts(
     matched_count = 0
     wrong_pitch_count = 0
     extra_count = 0
+    ornament_note_count = 0
     matched_ref_indices: set[int] = set()
 
     for note in performance_notes:
         if note.ref_note_index is None:
-            extra_count += 1
+            if note.ornament_ref_note_index is None:
+                extra_count += 1
+            else:
+                ornament_note_count += 1
             continue
         matched_ref_indices.add(note.ref_note_index)
         if note.pitch_mismatch_error:
@@ -413,6 +417,7 @@ def compute_match_counts(
         "wrong_pitch_count": float(wrong_pitch_count),
         "missed_count": float(missed_count),
         "extra_count": float(extra_count),
+        "ornament_note_count": float(ornament_note_count),
         "percent_right_notes": round(percent_right_notes, 3),
         "reference_note_count": float(total_reference_notes),
         "attempted_reference_note_count": float(attempted_count),

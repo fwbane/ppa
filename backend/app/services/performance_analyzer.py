@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from statistics import fmean, median, pstdev
 
 from app.schemas.note import AggregateStats, AlignedNote, MetricStatBundle, NoteEvent
@@ -24,6 +25,7 @@ _COUNT_FIELDS = (
     "wrong_pitch_count",
     "missed_count",
     "extra_count",
+    "ornament_note_count",
     "reference_note_count",
     "attempted_reference_note_count",
     "unplayed_count",
@@ -58,6 +60,7 @@ class PerformanceAnalyzer:
         reference_timing_metadata: dict[str, object] | None = None,
         segment_start: float | None = None,
         segment_end: float | None = None,
+        ornament_map: Mapping[int, int] | None = None,
     ) -> list[AlignedNote]:
         """Produce per-note analytical payload from a fine alignment map.
 
@@ -65,7 +68,8 @@ class PerformanceAnalyzer:
         onset lies in ``[segment_start, segment_end]`` but is not in the
         alignment map is also returned as an "extra" note: ``ref_note_index``
         and every metric field are ``None``. Without them only matched notes
-        are returned.
+        are returned. ``ornament_map`` (practice index to reference index)
+        marks which of them belong to a written ornament.
         """
         if not practice_notes or not reference_notes or not alignment_map:
             return []
@@ -167,6 +171,7 @@ class PerformanceAnalyzer:
                         onset=practice_note.onset,
                         duration=practice_note.duration,
                         velocity=practice_note.velocity,
+                        ornament_ref_note_index=(ornament_map or {}).get(practice_idx),
                     )
                 )
 

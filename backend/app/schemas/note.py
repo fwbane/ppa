@@ -17,6 +17,9 @@ class AlignedNote(NoteEvent):
     """Aligned note with analytical metadata used by visualization modes."""
 
     ref_note_index: int | None = None
+    # Further attack of the ornament on this reference note (ref_note_index is
+    # then None): neither matched one-to-one nor an extra note.
+    ornament_ref_note_index: int | None = None
     expected_start_time: float | None = None
     # cluster_id is only unique within the segment/reference it was assigned
     # from (see build_reference_clusters) -- callers that pool AlignedNotes
@@ -67,6 +70,7 @@ class AggregateStats(BaseModel):
     wrong_pitch_count: int = 0
     missed_count: int = 0
     extra_count: int = 0
+    ornament_note_count: int = 0
     percent_right_notes: float = 0.0
 
     # Coverage/accuracy split (see compute_match_counts). The "attempted span"
