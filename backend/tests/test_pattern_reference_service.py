@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 
 from app.alignment.pattern_catalog import FAMILIES_BY_NAME, PatternMatch
-from app.db.models import Base, ReferencePiece
+from app.db.models import Base, PracticeSession, ReferencePiece
 from app.services.pattern_reference_service import resolve_pattern_reference
 
 
@@ -31,7 +33,7 @@ def _match(
     family: str = "major_scale",
     tonic_pc: int = 9,
     start_pitch: int = 33,
-    octaves: int = 2,
+    octaves: int = 6,
 ) -> PatternMatch:
     return PatternMatch(
         family=family,
@@ -61,6 +63,7 @@ def test_creates_new_row_when_none_matches(sqlite_engine):
             "octaves": family.canonical_octaves,
             "repeat_apex": True,
             "tail_trim": 0,
+            "hands_apart": 0,
         }
         assert reference.composer == "Exercise"
         assert reference.filename is None
@@ -80,52 +83,16 @@ def test_creates_new_row_when_none_matches(sqlite_engine):
         assert len(total) == 1
 
 
-def test_reuses_existing_row_covering_extent(sqlite_engine):
+def test_shorter_drill_gets_a_reference_of_its_own_length(sqlite_engine):
+    """Against a longer row the unplayed top octave would count as missed."""
     with Session(sqlite_engine) as session:
-        seed_match = _match(octaves=6)
-        seeded = resolve_pattern_reference(session, seed_match)
+        usual = resolve_pattern_reference(session, _match(octaves=6))
+        shorter = resolve_pattern_reference(session, _match(octaves=4))
 
-        shorter_match = _match(octaves=4)
-        reused = resolve_pattern_reference(session, shorter_match)
-
-        assert reused.id == seeded.id
-        total = session.scalars(select(ReferencePiece)).all()
-        assert len(total) == 1
-
-
-def test_smallest_covering_row_is_chosen(sqlite_engine):
-    with Session(sqlite_engine) as session:
-        wide_match = _match(octaves=6)
-        wide = resolve_pattern_reference(session, wide_match)
-
-        # Force a second, narrower row to exist for the same pattern_key by
-        # directly stamping one in -- resolve_pattern_reference itself would
-        # never create a second row for the same key (that's exactly the
-        # smallest-covering-row rule under test), so this simulates a
-        # narrower row having been created first, independently.
-        narrow = ReferencePiece(
-            title="A major scale (from A1) [narrow]",
-            composer="Exercise",
-            file_sha256="b" * 64,
-            coarse_seed_signature=[33, 35],
-            seed_version=1,
-            pattern_family="major_scale",
-            pattern_params={
-                "tonic_pc": 9,
-                "start_pitch": 33,
-                "octaves": 3,
-                "repeat_apex": True,
-                "tail_trim": 0,
-            },
-        )
-        session.add(narrow)
-        session.commit()
-
-        query_match = _match(octaves=2)
-        resolved = resolve_pattern_reference(session, query_match)
-
-        assert resolved.id == narrow.id
-        assert resolved.id != wide.id
+        assert shorter.id != usual.id
+        assert shorter.title == "A major scale (from A1, 4 octaves)"
+        assert max(note.pitch for note in shorter.notes) == 33 + 48
+        assert resolve_pattern_reference(session, _match(octaves=4)).id == shorter.id
 
 
 def test_resolve_is_idempotent(sqlite_engine):
@@ -141,7 +108,7 @@ def test_resolve_is_idempotent(sqlite_engine):
 
 def test_arp_family_new_row_closes_on_root_unlike_legacy_tail_trim(sqlite_engine):
     with Session(sqlite_engine) as session:
-        match = _match(family="major_arp", tonic_pc=9, start_pitch=33, octaves=2)
+        match = _match(family="major_arp", tonic_pc=9, start_pitch=33, octaves=4)
         reference = resolve_pattern_reference(session, match)
 
         family = FAMILIES_BY_NAME["major_arp"]
@@ -153,3 +120,62 @@ def test_arp_family_new_row_closes_on_root_unlike_legacy_tail_trim(sqlite_engine
         # more, ending back on the root instead of stopping short of it.
         assert len(notes) == 25
         assert notes[-1].pitch == 33
+
+
+def test_longer_than_usual_drill_gets_its_own_row_and_keeps_pending_work(sqlite_engine):
+    """A 5-octave take after a 4-octave row exists used to collide on
+    file_sha256 and roll back the caller's whole transaction."""
+    with Session(sqlite_engine) as session:
+        usual = resolve_pattern_reference(session, _match(family="major_arp", octaves=4))
+        session.add(PracticeSession(id="pending", filename="take.mid", duration_ms=1.0))
+        session.flush()
+
+        longer = resolve_pattern_reference(session, _match(family="major_arp", octaves=5))
+        session.commit()
+
+        assert longer.id != usual.id
+        assert longer.pattern_params["octaves"] == 5
+        assert longer.title != usual.title
+        assert session.get(PracticeSession, "pending") is not None
+        assert resolve_pattern_reference(session, _match(family="major_arp", octaves=5)).id == longer.id
+        assert resolve_pattern_reference(session, _match(family="major_arp", octaves=4)).id == usual.id
+
+
+def test_losing_the_insert_race_keeps_pending_work(sqlite_engine):
+    with Session(sqlite_engine) as session:
+        winner = resolve_pattern_reference(session, _match(family="major_arp", octaves=4))
+        # Hide the row from the lookup, as if it were committed just after it.
+        winner.pattern_params = {**winner.pattern_params, "octaves": 1}
+        session.commit()
+        session.add(PracticeSession(id="pending", filename="take.mid", duration_ms=1.0))
+        session.flush()
+
+        assert resolve_pattern_reference(session, _match(family="major_arp", octaves=4)).id == winner.id
+        session.commit()
+        assert session.get(PracticeSession, "pending") is not None
+
+
+def test_hands_together_gets_its_own_row_with_both_lines(sqlite_engine):
+    with Session(sqlite_engine) as session:
+        single = resolve_pattern_reference(session, _match(octaves=5))
+        match = replace(_match(octaves=5), hands_apart=12)
+        both = resolve_pattern_reference(session, match)
+
+        assert both.id != single.id
+        assert both.title == "A major scale, hands together (from A1)"
+        assert resolve_pattern_reference(session, match).id == both.id
+        assert resolve_pattern_reference(session, _match(octaves=5)).id == single.id
+
+        notes = sorted(both.notes, key=lambda note: note.note_index)
+        assert len(notes) == 2 * len(single.notes)
+        assert [(note.pitch, note.staff) for note in notes[:4]] == [(33, 2), (45, 1), (35, 2), (47, 1)]
+        assert notes[0].onset == notes[1].onset and notes[0].cluster_id == notes[1].cluster_id
+
+
+def test_rows_from_before_hands_together_still_serve_single_lines(sqlite_engine):
+    with Session(sqlite_engine) as session:
+        old = resolve_pattern_reference(session, _match())
+        old.pattern_params = {key: value for key, value in old.pattern_params.items() if key != "hands_apart"}
+        session.commit()
+        assert resolve_pattern_reference(session, _match()).id == old.id
+        assert resolve_pattern_reference(session, replace(_match(), hands_apart=12)).id != old.id

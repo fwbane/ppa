@@ -105,36 +105,34 @@ function durationMode(note) {
 }
 
 function dynamicsMode(note) {
-  // null = not measured: the note has no same-register neighbour on one side
-  // (backend compute_dynamic_jerkiness), which is not the same as smooth.
-  if (note.dynamic_jerkiness == null) {
-    return { value: null, notMeasured: 'jerkiness not measured (no same-register neighbour)' }
+  // How much louder or softer than the surrounding notes of the same line.
+  if (note.velocity_deviation == null) {
+    return { value: null, notMeasured: 'dynamics not measured (no line to compare with)' }
   }
   return {
-    value: note.dynamic_jerkiness,
-    signed: false,
-    thresholds: [0.05, 0.15, 0.35],
-    describe: (v) => `jerkiness ${v.toFixed(2)}`,
+    value: note.velocity_deviation,
+    signed: true,
+    thresholds: [5, 10, 20], // MIDI velocity
+    describe: (v) => `${Math.abs(v).toFixed(0)} ${v < 0 ? 'softer' : 'louder'} than its line`,
   }
 }
 
 function evennessMode(note) {
-  // Signed change in local tempo ratio vs. the previous note (see
-  // compute_tempo_ratio_delta) -- unlike tempo_evenness (an unsigned 0-1
-  // smoothness score that also feeds compute_error_cost server-side and
-  // must stay unsigned), this field exists purely to give this mode a
-  // direction, mirroring dev's "Slowing"/"Accelerating" legend.
+  // Length of the step into this note against the player's own local tempo;
+  // positive = came sooner than that tempo calls for.
+  if (note.tempo_ratio_delta == null) {
+    return { value: null, notMeasured: 'evenness not measured (nothing just before it)' }
+  }
   return {
     value: note.tempo_ratio_delta,
     signed: true,
-    thresholds: [0.01, 0.02, 0.05],
-    describe: (v) => `${v > 0 ? 'accelerating' : v < 0 ? 'slowing' : 'steady'} (${v > 0 ? '+' : ''}${v.toFixed(3)} tempo ratio)`,
+    thresholds: [0.1, 0.2, 0.4],
+    describe: (v) => `${v > 0 ? 'hurried' : v < 0 ? 'dragged' : 'even'} (step ${Math.abs(v * 100).toFixed(0)}% ${v < 0 ? 'longer' : 'shorter'})`,
   }
 }
 
-// Velocity and cluster/togetherness need a baseline computed across the
-// whole note set (mean velocity, per-cluster mean onset) before any single
-// note's value is meaningful -- built once per applyColorMode() call below.
+// Velocity needs a baseline computed across the whole note set (its mean)
+// before any single note's value is meaningful -- built once per applyColorMode() call below.
 
 function buildVelocityBaseline(notes) {
   const baseline = mean(notes.map((n) => n.velocity).filter((v) => Number.isFinite(v)))
@@ -151,28 +149,16 @@ function velocityMode(note, { velocityMean }) {
   }
 }
 
-function buildClusterBaseline(notes) {
-  const onsetsByCluster = new Map()
-  for (const note of notes) {
-    if (note.cluster_id == null) continue
-    if (!onsetsByCluster.has(note.cluster_id)) onsetsByCluster.set(note.cluster_id, [])
-    onsetsByCluster.get(note.cluster_id).push(note.start_time ?? note.onset ?? 0)
+function clusterMode(note) {
+  // The backend leaves chord_offset out for notes played alone and for rolls.
+  if (note.chord_offset == null) {
+    return {
+      value: null,
+      notMeasured: note.cluster_id == null ? 'not part of a chord cluster' : 'togetherness not measured (rolled or incomplete chord)',
+    }
   }
-  const meanByCluster = new Map()
-  for (const [clusterId, onsets] of onsetsByCluster) {
-    meanByCluster.set(clusterId, mean(onsets))
-  }
-  return { clusterMeanOnset: meanByCluster }
-}
-
-function clusterMode(note, { clusterMeanOnset }) {
-  if (note.cluster_id == null || !clusterMeanOnset.has(note.cluster_id)) {
-    return { value: null, unclustered: true }
-  }
-  const onset = note.start_time ?? note.onset ?? 0
-  const value = onset - clusterMeanOnset.get(note.cluster_id) // onset/start_time are already in ms at this stage
   return {
-    value,
+    value: note.chord_offset,
     signed: true,
     thresholds: [10, 25, 50],
     describe: (v) => `${v > 0 ? '+' : ''}${v.toFixed(0)}ms from cluster onset`,
@@ -186,11 +172,11 @@ const MODE_HANDLERS = {
   dynamics: { compute: dynamicsMode },
   evenness: { compute: evennessMode },
   velocity: { compute: velocityMode, buildBaseline: buildVelocityBaseline },
-  cluster: { compute: clusterMode, buildBaseline: buildClusterBaseline },
+  cluster: { compute: clusterMode },
 }
 
-function colorForResult({ value, signed, thresholds, unclustered, notMeasured }) {
-  if (unclustered || notMeasured) return UNCLUSTERED_COLOR
+function colorForResult({ value, signed, thresholds, notMeasured }) {
+  if (notMeasured) return UNCLUSTERED_COLOR
   if (value == null || !Number.isFinite(value)) return BAND_COLORS[0]
   const band = signed ? signedBand(value, thresholds) : magnitudeBand(Math.abs(value), thresholds)
   return BAND_COLORS[band]
@@ -231,13 +217,11 @@ function colorOneNote(note, mode, baseline, { missed = false, extra = false, orn
   const handler = MODE_HANDLERS[mode] || MODE_HANDLERS.timing
   const result = handler.compute(note, baseline)
   const color = colorForResult(result)
-  const detail = result.unclustered
-    ? 'not part of a chord cluster'
-    : result.notMeasured
-      ? result.notMeasured
-      : result.value == null
-        ? 'no data'
-        : result.describe(result.value)
+  const detail = result.notMeasured
+    ? result.notMeasured
+    : result.value == null
+      ? 'no data'
+      : result.describe(result.value)
   return {
     color,
     opacity: 1,
@@ -317,13 +301,14 @@ const HISTORICAL_MODE_HANDLERS = {
     describe: (v) => `avg timing ${v > 0 ? '+' : ''}${v.toFixed(0)}ms`,
   },
   dynamics: {
-    thresholds: [0.05, 0.15, 0.35],
+    // avg_jerkiness is the mean size of velocity_deviation, as a share of 127.
+    thresholds: [5, 10, 20],
     signed: false,
-    getValue: (avg) => avg.avg_jerkiness,
-    describe: (v) => `avg jerkiness ${v?.toFixed(2)}`,
+    getValue: (avg) => (avg.avg_jerkiness != null ? avg.avg_jerkiness * 127 : null),
+    describe: (v) => `on average ${v.toFixed(0)} away from its line's loudness`,
   },
   evenness: {
-    thresholds: [0.05, 0.15, 0.35],
+    thresholds: [0.1, 0.2, 0.4],
     signed: false,
     getValue: (avg) => (avg.avg_tempo_evenness != null ? 1 - avg.avg_tempo_evenness : null),
     describe: (v) => `avg tempo evenness ${(1 - v).toFixed(2)}`,

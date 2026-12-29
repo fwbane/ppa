@@ -36,7 +36,8 @@ from app.alignment.chord_alignment import (
     top_k_matches,
 )
 from app.alignment.chord_grouping import NoteChord, group_performance_chords, group_reference_chords
-from app.alignment.note_assignment import assign_notes_for_chord_pair
+from app.alignment.note_assignment import assign_notes_for_chord_pair, rescue_rolled_notes
+from app.alignment.played_range import limit_to_played_range
 from app.schemas.note import NoteEvent, SegmentBoundary
 
 
@@ -378,7 +379,11 @@ class ChordSequenceAligner(SequenceAligner):
             )
             pairs.extend(local_pairs)
 
-        return self._dedupe_pairs(pairs)
+        pairs = self._dedupe_pairs(pairs)
+        pairs.extend(rescue_rolled_notes(reference_chords, reference_notes, practice_segment, pairs))
+        if ref_class == "default":  # drills are bounded by the pattern detector
+            pairs = limit_to_played_range(pairs, practice_segment, reference_notes)
+        return sorted(pairs, key=lambda pair: (pair[1], pair[0]))
 
     def _boundary_from_match(
         self,

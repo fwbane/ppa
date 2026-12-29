@@ -113,3 +113,45 @@ def _pair_cost(
     pitch_distance = abs(reference_note.pitch - practice_note.pitch)
     time_distance = abs(practice_note.onset - mapped_time)
     return pitch_distance + (time_weight * time_distance)
+
+
+def rescue_rolled_notes(
+    reference_chords: list[NoteChord],
+    reference_notes: list[NoteEvent],
+    practice_notes: list[NoteEvent],
+    pairs: list[tuple[int, int]],
+    max_gap_ms: float = 300.0,
+) -> list[tuple[int, int]]:
+    """Pair the rest of slowly rolled chords; returns the additional pairs.
+
+    A slow roll outlasts the fixed window around the chord's mapped time, so
+    its later notes come out both "missed" and "extra". Starting from the chord
+    notes that did match, follow the roll: an unmatched note of the chord takes
+    an unmatched played note of exactly the same pitch, as long as each is
+    within ``max_gap_ms`` of a chord note already found.
+    """
+    practice_by_ref = {ref_idx: practice_idx for practice_idx, ref_idx in pairs}
+    free_by_pitch: dict[int, list[int]] = {}
+    matched_practice = set(practice_by_ref.values())
+    for idx, note in enumerate(practice_notes):
+        if idx not in matched_practice:
+            free_by_pitch.setdefault(note.pitch, []).append(idx)
+
+    rescued: list[tuple[int, int]] = []
+    for chord in reference_chords:
+        missing = {idx for idx in chord.note_indices if idx not in practice_by_ref}
+        found = [practice_notes[practice_by_ref[idx]].onset for idx in chord.note_indices if idx in practice_by_ref]
+        while missing and found:
+            options = [
+                (min(abs(practice_notes[idx].onset - onset) for onset in found), idx, ref_idx)
+                for ref_idx in missing
+                for idx in free_by_pitch.get(reference_notes[ref_idx].pitch, ())
+            ]
+            gap, practice_idx, ref_idx = min(options, default=(max_gap_ms + 1.0, -1, -1))
+            if gap > max_gap_ms:
+                break
+            rescued.append((practice_idx, ref_idx))
+            missing.discard(ref_idx)
+            free_by_pitch[practice_notes[practice_idx].pitch].remove(practice_idx)
+            found.append(practice_notes[practice_idx].onset)
+    return rescued

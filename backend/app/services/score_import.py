@@ -57,6 +57,7 @@ class ScoreNoteInfo:
     onset_beat: float  # quarter notes from the start of the score
     duration_beat: float
     voice: int
+    staff: int | None = None  # 1 = right hand, 2 = left
     ornament: str | None = None
     arpeggiated: bool = False
 
@@ -89,6 +90,7 @@ def import_score(content: bytes) -> ImportedScore:
 
     hidden_dropped = _drop_unplayed_notes(root)
     signs = _tag_notes(root)
+    staves = _note_staves(root)
     has_repeats = root.find(".//repeat") is not None
 
     try:
@@ -115,7 +117,7 @@ def import_score(content: bytes) -> ImportedScore:
         ornament, arpeggiated = signs.get(str(row["id"]), (None, False))
         key = (round(float(row["onset_quarter"]), 6), int(row["pitch"]))
         strike = strikes.setdefault(
-            key, {"duration": 0.0, "voice": int(row["voice"]), "ornament": None, "arpeggiated": False}
+            key, {"duration": 0.0, "voice": int(row["voice"]), "staff": staves.get(str(row["id"])), "ornament": None, "arpeggiated": False}
         )
         strike["duration"] = max(strike["duration"], float(row["duration_quarter"]))
         strike["ornament"] = strike["ornament"] or ornament
@@ -143,6 +145,7 @@ def import_score(content: bytes) -> ImportedScore:
                 onset_beat=round(beat, 6),
                 duration_beat=round(strike["duration"], 6),
                 voice=strike["voice"],
+                staff=strike["staff"],
                 ornament=strike["ornament"],
                 arpeggiated=strike["arpeggiated"],
             )
@@ -226,3 +229,16 @@ def _tag_notes(root: ET.Element) -> dict[str, tuple[str | None, bool]]:
         if ornament or arpeggiated:
             signs[note_id] = (ornament, arpeggiated)
     return signs
+
+
+def _note_staves(root: ET.Element) -> dict[str, int]:
+    """Piano staff (1 = right hand, 2 = left) by the ids ``_tag_notes`` gave.
+
+    Usually one part with two staves; some files store each hand as a part of
+    its own. Any other layout says nothing about hands, so it yields nothing.
+    """
+    parts = root.findall("part")
+    if len(parts) == 2:
+        return {note.get("id", ""): hand for hand, part in enumerate(parts, start=1) for note in part.iter("note")}
+    staves = {note.get("id", ""): int(note.findtext("staff") or 1) for note in root.iter("note")}
+    return staves if len(parts) == 1 and set(staves.values()) == {1, 2} else {}

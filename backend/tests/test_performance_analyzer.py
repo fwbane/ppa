@@ -5,11 +5,8 @@ import pytest
 from app.schemas.note import AlignedNote, NoteEvent
 from app.services.metrics import (
     build_reference_clusters,
-    compute_dynamic_jerkiness,
     compute_error_cost,
     compute_expected_start_times,
-    TEMPO_EVENNESS_GAIN,
-    compute_tempo_evenness,
     compute_tempo_ratios_for_pairs,
 )
 from app.services.performance_analyzer import PerformanceAnalyzer
@@ -46,23 +43,15 @@ def test_metric_primitives_are_deterministic():
     assert expected[1] == pytest.approx(46.0)
     assert expected[2] == pytest.approx(370.0)
 
-    jerk = compute_dynamic_jerkiness(pairs, practice_notes)
-    assert jerk[0] == pytest.approx(0.0)
-    assert jerk[1] == pytest.approx(abs(95 - 2 * 75 + 60) / 127.0)
-    assert jerk[2] == pytest.approx(0.0)
-
-    evenness = compute_tempo_evenness(ratios)
-    assert evenness == pytest.approx([1.0, 1.0, 1.0 / (1.0 + TEMPO_EVENNESS_GAIN * (1.2 - pair2_ratio))], abs=1e-9)
-
     error_cost = compute_error_cost(
         signed_timing_error=20.0,
         pitch_mismatch_error=2.0,
         duration_error=10.0,
         reference_duration=200.0,
-        dynamic_jerkiness=0.4,
+        dynamic_jerkiness=20.0 / 127.0,  # half of a full dynamics error
         tempo_evenness=0.8,
     )
-    assert error_cost == pytest.approx(0.195, abs=1e-9)
+    assert error_cost == pytest.approx(0.21, abs=1e-9)
 
 
 
@@ -243,10 +232,11 @@ def test_performance_analyzer_outputs_required_fields_and_aggregate_stats():
     assert first.signed_timing_error is not None
     assert first.pitch_mismatch_error is not None
     assert first.duration_error is not None
-    # Register-aware default: the first note has no earlier neighbour, so it is
-    # unmeasured (None), not scored as perfectly smooth.
+    # Three notes are too few to compare with one another: unmeasured (None),
+    # not scored as perfectly smooth or even.
     assert first.dynamic_jerkiness is None
-    assert first.tempo_evenness is not None
+    assert first.tempo_evenness is None
+    assert first.chord_offset == pytest.approx(-7.0)
     assert first.error_cost is not None
 
     aggregate = analyzer.aggregate_performance_stats(aligned)
@@ -503,159 +493,7 @@ def test_pooled_accuracy_and_coverage_are_weighted_by_segment_size():
     assert pooled.execution_score_percent == pytest.approx(90.0)
 
 
-def test_dynamic_jerkiness_explicit_none_matches_default():
-    practice = [
-        _note(f"p{i}", 48 + (i * 7) % 30, i * 100.0, velocity=40 + (i * 37) % 80)
-        for i in range(30)
-    ]
-    pairs = [(i, i) for i in range(30)]
-
-    default = compute_dynamic_jerkiness(pairs, practice)
-    explicit = compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=None)
-
-    assert explicit == default
-    for idx in range(1, 29):
-        velocities = (practice[idx - 1].velocity, practice[idx].velocity, practice[idx + 1].velocity)
-        assert default[idx] == abs(velocities[2] - 2 * velocities[1] + velocities[0]) / 127.0
-    assert default[0] == 0.0 and default[29] == 0.0
-
-
-def _alternating_hands(count: int):
-    """Melody (high, velocity 90) alternating with accompaniment (low, velocity 40)."""
-    practice = []
-    for i in range(count):
-        if i % 2 == 0:
-            practice.append(_note(f"p{i}", 72 + (i // 2) % 5, i * 100.0, velocity=90))
-        else:
-            practice.append(_note(f"p{i}", 48 + (i // 2) % 5, i * 100.0, velocity=40))
-    return practice, [(i, i) for i in range(count)]
-
-
-def test_dynamic_jerkiness_register_aware_ignores_alternating_hands():
-    practice, pairs = _alternating_hands(40)
-
-    adjacent = compute_dynamic_jerkiness(pairs, practice)
-    register = compute_dynamic_jerkiness(pairs, practice, reference_notes=practice, max_pitch_distance=7)
-
-    # Adjacent neighbours compare melody with accompaniment: |40 - 180 + 40| / 127.
-    assert adjacent[10] == pytest.approx(100.0 / 127.0)
-    assert sum(adjacent.values()) / len(adjacent) > 0.7
-    # The first and last note of each hand have no neighbour on one side (None).
-    assert [idx for idx, value in register.items() if value is None] == [0, 1, 38, 39]
-    assert max(value for value in register.values() if value is not None) == pytest.approx(0.0)
-
-
-def test_dynamic_jerkiness_register_aware_detects_spike_within_register():
-    practice, pairs = _alternating_hands(40)
-    spike_idx = 20  # a melody note
-    practice[spike_idx] = _note("spike", practice[spike_idx].pitch, practice[spike_idx].onset, velocity=127)
-
-    register = compute_dynamic_jerkiness(pairs, practice, reference_notes=practice, max_pitch_distance=7)
-
-    # Spike compared with its melody neighbours: |90 - 254 + 90| / 127.
-    assert register[spike_idx] == pytest.approx(74.0 / 127.0)
-    # Neighbouring melody notes see it too; accompaniment does not.
-    assert register[spike_idx - 2] == pytest.approx(37.0 / 127.0)
-    assert register[spike_idx + 2] == pytest.approx(37.0 / 127.0)
-    assert register[spike_idx - 1] == pytest.approx(0.0)
-    assert register[spike_idx + 1] == pytest.approx(0.0)
-
-
-def test_dynamic_jerkiness_register_aware_window_and_missing_neighbours():
-    # A lone high note among low notes has no in-register neighbour within the window.
-    practice = [_note(f"p{i}", 48, i * 100.0, velocity=60) for i in range(5)]
-    practice[2] = _note("high", 84, 200.0, velocity=100)
-    pairs = [(i, i) for i in range(5)]
-
-    register = compute_dynamic_jerkiness(pairs, practice, reference_notes=practice, max_pitch_distance=7)
-    assert register[2] is None
-    # Low note 1 skips the high note and uses note 3 as its next neighbour.
-    assert register[1] == pytest.approx(0.0)
-
-    # With a window of 1 the skip is not allowed, so note 1 has no next neighbour.
-    practice[3] = _note("p3", 48, 300.0, velocity=20)
-    assert compute_dynamic_jerkiness(
-        pairs, practice, reference_notes=practice, max_pitch_distance=7
-    )[1] == pytest.approx(40.0 / 127.0)
-    assert compute_dynamic_jerkiness(
-        pairs, practice, reference_notes=practice, max_pitch_distance=7, neighbour_window=1
-    )[1] is None
-
-
-def test_dynamic_jerkiness_register_aware_requires_reference_notes():
-    practice, pairs = _alternating_hands(6)
-    with pytest.raises(ValueError):
-        compute_dynamic_jerkiness(pairs, practice, max_pitch_distance=7)
-
-
-def _block_chords(velocities: list[tuple[int, int, int]]):
-    """Three-note chords (C-E-G) every 500 ms; reference and practice share onsets."""
-    reference, practice, pairs = [], [], []
-    for chord, chord_velocities in enumerate(velocities):
-        for voice, (pitch, velocity) in enumerate(zip((60, 64, 67), chord_velocities)):
-            idx = len(reference)
-            reference.append(_note(f"r{idx}", pitch, chord * 500.0))
-            practice.append(_note(f"p{idx}", pitch, chord * 500.0 + voice, velocity=velocity))
-            pairs.append((idx, idx))
-    return reference, practice, pairs
-
-
-def test_dynamic_jerkiness_register_aware_never_uses_chord_mates():
-    # A steady crescendo, chord by chord. Comparing with a chord mate (same
-    # velocity) on one side and the neighbouring chord on the other would read
-    # it as uneven: |60 - 120 + 50| / 127 for chord 1's first voice.
-    reference, practice, pairs = _block_chords([(v, v, v) for v in (50, 60, 70, 80, 90)])
-
-    register = compute_dynamic_jerkiness(pairs, practice, reference_notes=reference, max_pitch_distance=7)
-
-    # Chord 0 and chord 4 have no earlier / later chord: not measured.
-    assert all(register[idx] is None for idx in (0, 1, 2, 12, 13, 14))
-    # Middle chords compare with the neighbouring chords, never with their own voices.
-    assert all(register[idx] == pytest.approx(0.0) for idx in range(3, 12))
-
-    # Order within the chord does not matter: reversing the voices gives the same values.
-    reversed_pairs = []
-    for chord in range(5):
-        reversed_pairs += [pairs[chord * 3 + voice] for voice in (2, 1, 0)]
-    assert compute_dynamic_jerkiness(
-        reversed_pairs, practice, reference_notes=reference, max_pitch_distance=7
-    ) == register
-
-
-def test_dynamic_jerkiness_register_aware_uses_nearest_earlier_and_later_chord():
-    reference, practice, pairs = _block_chords([(60, 60, 60), (60, 60, 60), (60, 100, 60), (60, 60, 60)])
-
-    register = compute_dynamic_jerkiness(pairs, practice, reference_notes=reference, max_pitch_distance=7)
-
-    # Chord 1, middle voice (64): previous neighbour is the nearest earlier
-    # in-range pair (chord 0's G, 67), next is chord 2's C (60) -- both 60.
-    assert register[4] == pytest.approx(0.0)
-    # Chord 2, middle voice spikes: neighbours are chord 1's G and chord 3's C.
-    assert register[7] == pytest.approx(80.0 / 127.0)
-    # Chord 2's other voices are not compared with the spiking mate.
-    assert register[6] == pytest.approx(0.0)
-    assert register[8] == pytest.approx(0.0)
-    # Chord 1's G (67) sees chord 2's C (60) as its next neighbour, not the spike.
-    assert register[5] == pytest.approx(0.0)
-
-
-def test_dynamic_jerkiness_register_aware_default_window_is_16():
-    # Low notes at 0, 16 and 17; fifteen high notes in between.
-    practice = [_note("p0", 48, 0.0, velocity=60)]
-    practice += [_note(f"p{i}", 84, i * 100.0, velocity=60) for i in range(1, 16)]
-    practice += [_note("p16", 48, 1600.0, velocity=60), _note("p17", 48, 1700.0, velocity=60)]
-    pairs = [(i, i) for i in range(len(practice))]
-
-    register = compute_dynamic_jerkiness(pairs, practice, reference_notes=practice, max_pitch_distance=7)
-    # Note 16 reaches back 16 pairs to note 0.
-    assert register[16] == pytest.approx(0.0)
-    narrow = compute_dynamic_jerkiness(
-        pairs, practice, reference_notes=practice, max_pitch_distance=7, neighbour_window=8
-    )
-    assert narrow[16] is None
-
-
-def test_error_cost_counts_missing_jerkiness_as_zero_at_usual_weight():
+def test_error_cost_counts_missing_measurements_as_no_error():
     kwargs = dict(
         signed_timing_error=20.0,
         pitch_mismatch_error=2.0,
@@ -666,6 +504,10 @@ def test_error_cost_counts_missing_jerkiness_as_zero_at_usual_weight():
     with_zero = compute_error_cost(dynamic_jerkiness=0.0, **kwargs)
     missing = compute_error_cost(dynamic_jerkiness=None, **kwargs)
     assert missing == pytest.approx(with_zero)
+    even = kwargs | {"tempo_evenness": 1.0}
+    assert compute_error_cost(dynamic_jerkiness=0.0, **(kwargs | {"tempo_evenness": None})) == pytest.approx(
+        compute_error_cost(dynamic_jerkiness=0.0, **even)
+    )
     assert compute_error_cost(
         signed_timing_error=1000.0,
         pitch_mismatch_error=24.0,
@@ -674,42 +516,6 @@ def test_error_cost_counts_missing_jerkiness_as_zero_at_usual_weight():
         dynamic_jerkiness=None,
         tempo_evenness=0.0,
     ) == pytest.approx(0.85)
-
-
-def test_unmeasured_jerkiness_is_none_and_left_out_of_segment_mean(monkeypatch):
-    import functools
-
-    from app.services import performance_analyzer as analyzer_module
-
-    # Force register-aware mode in the analyzer, whatever the default is.
-    monkeypatch.setattr(
-        analyzer_module,
-        "compute_dynamic_jerkiness",
-        functools.partial(compute_dynamic_jerkiness, max_pitch_distance=7),
-    )
-    # Low line with a lone high note (index 3) that has no in-register neighbour.
-    pitches = [48, 50, 52, 84, 53, 52, 50, 48]
-    velocities = [60, 70, 60, 100, 60, 70, 60, 70]
-    reference = [_note(f"r{i}", pitch, i * 250.0) for i, pitch in enumerate(pitches)]
-    practice = [
-        _note(f"p{i}", pitch, 1000.0 + i * 250.0, velocity=velocity)
-        for i, (pitch, velocity) in enumerate(zip(pitches, velocities))
-    ]
-    analyzer = PerformanceAnalyzer()
-    aligned = analyzer.calculate_note_metrics(practice, reference, [(i, i) for i in range(len(pitches))])
-
-    by_id = {note.note_id: note for note in aligned}
-    assert by_id["p0"].dynamic_jerkiness is None
-    assert by_id["p3"].dynamic_jerkiness is None
-    assert by_id["p7"].dynamic_jerkiness is None
-    assert by_id["p3"].error_cost is not None and 0.0 <= by_id["p3"].error_cost <= 1.0
-    measured = [note.dynamic_jerkiness for note in aligned if note.dynamic_jerkiness is not None]
-    assert len(measured) == 5
-    assert all(value > 0.0 for value in measured)
-
-    stats = analyzer.aggregate_performance_stats(aligned)
-    assert stats.avg_dynamic_jerkiness == pytest.approx(sum(measured) / len(measured), abs=1e-6)
-    assert stats.jerkiness_stats.min == pytest.approx(min(measured), abs=1e-6)
 
 
 def test_performance_detail_reference_note_jerkiness_skips_unmeasured():

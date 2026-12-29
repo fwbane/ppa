@@ -24,7 +24,7 @@ Piano Practice Analyzer (PPA) is a tool for analyzing piano practice sessions. I
 **Key Features:**
 - Upload and analyze MIDI practice recordings
 - Automatic detection of reference pieces within a practice session, including repeated/partial takes
-- Detailed note-by-note analysis: timing error, pitch mismatch, duration error, dynamic jerkiness, tempo evenness
+- Detailed note-by-note analysis: timing error, pitch mismatch, duration error, dynamic and tempo evenness, togetherness and the gap between the hands (see "What the metrics mean")
 - Interactive piano roll visualizations with several analytical color modes (timing, pitch, velocity, dynamics, tempo evenness, togetherness, duration)
 - Manual segment editing: add, adjust, or delete a detected match
 - Reference library management with per-piece historical trends and "trouble spots"
@@ -42,8 +42,19 @@ The repository is split into two independent projects:
 ```
 backend/    FastAPI + SQLAlchemy service (Python) — see backend_architecture.md
 frontend/   React + Vite single-page app (JavaScript)
-data/       Sample reference/ and performance/ MIDI files for local testing
+data/       Sample scores/ (MusicXML), reference/ and performance/ (MIDI) for local testing
 ```
+
+
+### What the metrics mean
+
+Each is measured against your own playing, not against a metronome or another pianist, and is left blank where there is nothing to compare a note with.
+
+- **Timing error** (ms): distance from a smooth tempo curve through your surrounding notes. Rubato and stops are reported separately.
+- **Tempo evenness**: how close the step into each note is to the length your local tempo calls for; 0.9 means steps are typically 10% too short (hurried) or too long (dragged).
+- **Dynamic evenness** (MIDI velocity): how much louder or softer a note is than the surrounding notes of the same voice.
+- **Togetherness**: 1 when notes written together are struck at the same instant, 0 at 50 ms or more from the chord's average. Rolled chords and single lines are not scored.
+- **Gap between hands** (ms): the typical distance between the hands where both play, and which one tends to come later. Needs a score with two staves, or a hands-together scale or arpeggio.
 
 ## Backend
 
@@ -87,7 +98,7 @@ npm install
 
 ## Sample data
 
-`data/reference/` and `data/performance/` contain sample MIDI files (scales, arpeggios, Bach preludes, Beethoven variations, and real practice takes) useful for exercising the pipeline locally without your own recordings.
+`data/scores/` holds MusicXML scores (all of WTC Book 1's preludes, three from Book 2, Invention 8; origins and licences in its `SOURCES.md`), `data/reference/` holds MIDI references for scales, arpeggios and the Beethoven variations, and `data/performance/` holds real practice takes. They are useful for exercising the pipeline locally without your own recordings.
 
 # 🚀 How to run it
 
@@ -174,9 +185,9 @@ There's also a real-data smoke script (`backend/scripts/alignment_real_data_smok
 
 `backend/scripts/` also has a few one-off maintenance scripts, run as `python scripts/<name>.py` from `backend/`:
 
-- `ingest_practices_from_directory.py` — bulk-ingest every MIDI file in a directory (default: `data/performance`) as a practice session, reusing the same upload pipeline as the API; skips files already ingested
+- `ingest_practices_from_directory.py` — bulk-ingest every MIDI file in a directory (default: `data/performance`) as a practice session, reusing the same upload pipeline as the API; skips files already ingested and empty recordings, and needs the references uploaded first
 - `backfill_practice_aggregate_stats.py`, `backfill_reference_aggregate_stats.py`, `backfill_segment_aggregate_stats.py` — recompute the precomputed `aggregate_stats` JSON columns for existing rows after the `AggregateStats` shape changes
-- `backfill_performed_at_from_filename.py`, `backfill_signed_pitch_mismatch.py`, `backfill_tempo_ratio_delta.py` — re-derive specific fields on existing rows after a one-time change in how that field is computed
+- `backfill_performed_at_from_filename.py`, `backfill_signed_pitch_mismatch.py` — re-derive specific fields on existing rows after a one-time change in how that field is computed
 
 # 🚧 Limitations
 

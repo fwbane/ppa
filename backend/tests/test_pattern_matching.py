@@ -10,16 +10,20 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
-from app.alignment.pattern_catalog import FAMILIES, MAJOR_ARP, MAJOR_SCALE
-from app.alignment.pattern_matching import detect_patterns, synthesize_pattern_notes
+from app.alignment.pattern_catalog import FAMILIES, MAJOR_ARP, MAJOR_SCALE, PatternMatch
+from app.alignment.pattern_matching import _join_hands, detect_patterns, pattern_pitches, synthesize_pattern_notes
+from app.db.models import Base, PracticeSession
 from app.schemas.note import NoteEvent
+from app.services.practice_ingestion_service import analyze_practice
 from app.services.midi_processor import MidiProcessor
+from app.services.score_import import import_score
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
-REFERENCES_DIR = (BACKEND_ROOT / ".." / "data" / "reference").resolve()
 PERFORMANCE_DIR = (BACKEND_ROOT / ".." / "data" / "performance").resolve()
-BACH_PRELUDE1 = REFERENCES_DIR / "bach_wtc1_Prelude1.mid"
+BACH_PRELUDE1 = (BACKEND_ROOT / ".." / "data" / "scores" / "bach_wtc1_Prelude1.mxl").resolve()
 SCALES_TAKE = PERFORMANCE_DIR / "20241004_scales.mid"
 
 
@@ -175,7 +179,7 @@ def test_no_match_for_short_incidental_scalar_figure():
     assert detect_patterns(notes) == []
 
 
-@pytest.mark.skipif(not BACH_PRELUDE1.is_file(), reason="real MIDI reference data not present")
+@pytest.mark.skipif(not BACH_PRELUDE1.is_file(), reason="score not present")
 def test_no_false_positive_against_bach_prelude1():
     """Real repertoire (Bach WTC1 Prelude 1, continuous broken-chord figuration)
     must not be claimed as a scale/arpeggio drill.
@@ -191,39 +195,80 @@ def test_no_false_positive_against_bach_prelude1():
     rather than only synthetic cases specifically because that combination
     was tuned against, and needs to keep working against, real repertoire.
     """
-    processor = MidiProcessor(str(BACH_PRELUDE1))
-    notes = processor.extract_notes()
+    notes = import_score(BACH_PRELUDE1.read_bytes()).notes
 
     matches = detect_patterns(notes)
 
     assert matches == [], f"unexpected pattern match(es) in Bach WTC1 Prelude 1: {matches}"
 
 
-def test_hands_together_detects_both_streams():
-    """Two synthesized scales an octave apart, played in strict unison (same
-    onsets), must be detected as two separate matches -- one per hand -- not
-    zero (today's single-line reference scores ~0.5 Jaccard per chord here)
-    and not one (the streams must stay independently attributable).
-    """
-    low_notes = synthesize_pattern_notes(MAJOR_SCALE, 24, MAJOR_SCALE.min_octaves)  # C1
-    high_notes = synthesize_pattern_notes(MAJOR_SCALE, 36, MAJOR_SCALE.min_octaves)  # C2, one octave up
-    assert [n.onset for n in low_notes] == [n.onset for n in high_notes]  # identical onsets, by construction
-
-    merged = [n.model_copy(update={"note_id": f"low-{i}"}) for i, n in enumerate(low_notes)] + [
-        n.model_copy(update={"note_id": f"high-{i}"}) for i, n in enumerate(high_notes)
+def _hands_together(apart: int, late_ms: float = 0.0, drop: tuple[int, ...] = ()):
+    lower = synthesize_pattern_notes(MAJOR_SCALE, 24, MAJOR_SCALE.min_octaves)
+    return [n.model_copy(update={"note_id": f"low-{i}"}) for i, n in enumerate(lower)] + [
+        n.model_copy(update={"note_id": f"high-{i}", "pitch": n.pitch + apart, "onset": n.onset + late_ms})
+        for i, n in enumerate(lower)
+        if i not in drop
     ]
 
-    matches = detect_patterns(merged)
 
-    assert len(matches) == 2
-    start_pitches = sorted(match.start_pitch for match in matches)
-    assert start_pitches == [24, 36]
-    for match in matches:
-        assert match.family == MAJOR_SCALE.name
-        assert match.tonic_pc == 0
-        assert match.confidence == pytest.approx(1.0)
-    # The two matches must not share any underlying note.
-    assert set(matches[0].note_indices).isdisjoint(matches[1].note_indices)
+@pytest.mark.parametrize("apart", [12, 24])
+@pytest.mark.parametrize("late_ms", [0.0, 25.0])
+def test_hands_together_is_one_drill(apart, late_ms):
+    notes = _hands_together(apart, late_ms)
+    (match,) = detect_patterns(notes)
+    assert (match.start_pitch, match.hands_apart, match.tonic_pc) == (24, apart, 0)
+    assert match.confidence == pytest.approx(1.0)
+    assert len(match.note_indices) == len(notes)
+
+
+def test_hands_together_with_slips_in_one_hand():
+    (match,) = detect_patterns(_hands_together(12, 10.0, drop=(5, 13, 22, 31, 40)))
+    assert (match.start_pitch, match.hands_apart) == (24, 12)
+
+
+def test_hands_joined_when_the_recognized_line_hops_between_them():
+    """Three octaves per hand, read as one line from the left hand's root over
+    the right hand's apex."""
+    lower = synthesize_pattern_notes(MAJOR_ARP, 45, 3)
+    notes = [
+        note.model_copy(update={"pitch": note.pitch + hand * 12, "onset": note.onset + hand * 15.0})
+        for note in lower
+        for hand in (0, 1)
+    ]
+    line = tuple(2 * i + (1 if 3 <= i < len(lower) - 3 else 0) for i in range(len(lower)))
+    hopping = PatternMatch(
+        family=MAJOR_ARP.name,
+        tonic_pc=9,
+        start_pitch=45,
+        octaves=4,
+        note_indices=line,
+        start_time=notes[line[0]].onset,
+        end_time=notes[line[-1]].onset,
+        confidence=0.8,
+    )
+    (joined,) = _join_hands(notes, [hopping])
+    assert (joined.start_pitch, joined.octaves, joined.hands_apart) == (45, 3, 12)
+    assert len(joined.note_indices) == len(notes)
+
+
+def test_one_hand_alone_is_not_hands_together():
+    (match,) = detect_patterns(synthesize_pattern_notes(MAJOR_SCALE, 24, MAJOR_SCALE.min_octaves))
+    assert match.hands_apart == 0
+
+
+def test_hands_together_drill_is_scored_with_the_gap_between_hands():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        practice = PracticeSession(filename="x.mid", duration_ms=1.0)
+        db.add(practice)
+        db.flush()
+        analyze_practice(db, practice=practice, notes=_hands_together(12, 25.0))
+        (segment,) = practice.segments
+        stats = segment.aggregate_stats
+    assert stats["accuracy_percent"] == 100.0
+    assert (stats["hand_gap_ms"], stats["hand_lag_ms"]) == (25.0, 25.0)  # right hand later
+    assert stats["avg_togetherness"] == pytest.approx(0.75)
 
 
 def test_major_arp_round_trip_confidence_and_min_run_notes():
@@ -263,3 +308,47 @@ def test_recovers_all_twelve_scales_from_a_real_practice_take():
     assert tonics_found == list(range(12)), (len(scale_matches), tonics_found)
     for match in scale_matches:
         assert match.octaves == 6
+
+
+def _played(pitches: list[int], step: float = 110.0, start: float = 0.0) -> list[NoteEvent]:
+    return [
+        NoteEvent(note_id=str(i), pitch=p, onset=start + i * step, duration=step, velocity=70)
+        for i, p in enumerate(pitches)
+    ]
+
+
+_C2_ARP = pattern_pitches(MAJOR_ARP, 36, 4)
+
+
+def test_drill_with_one_messy_half_is_still_detected():
+    """Every slip breaks the interval chain; the climb here never has three
+    clean notes in a row, the descent is clean."""
+    climb = [36, 40, 41, 43, 48, 50, 52, 55, 57, 60, 64, 65, 67, 72, 74, 76, 79]
+    matches = detect_patterns(_played(climb + _C2_ARP[12:]))
+    assert [(m.family, m.start_pitch, m.octaves) for m in matches] == [("major_arp", 36, 4)]
+    assert matches[0].start_time == 0.0
+
+
+def test_back_to_back_drills_keep_their_last_note_and_do_not_overlap():
+    first = _played(_C2_ARP)
+    second = _played([p + 1 for p in _C2_ARP], start=first[-1].onset + 13.0)
+    one, two = detect_patterns(first + second)
+    assert one.note_indices[-1] == len(first) - 1
+    assert first[-1].onset <= one.end_time < two.start_time == second[0].onset
+
+
+def test_long_held_last_note_does_not_extend_the_drill():
+    notes = _played(_C2_ARP)
+    notes[-1] = notes[-1].model_copy(update={"duration": 3000.0})
+    (match,) = detect_patterns(notes)
+    assert match.end_time <= notes[-1].onset + 111.0
+
+
+def test_drill_is_named_after_its_starting_note_when_it_descends_further():
+    climb_and_back = pattern_pitches(MAJOR_ARP, 48, 4)
+    matches = detect_patterns(_played(climb_and_back + [43, 40, 36]))
+    assert [(m.start_pitch, m.octaves) for m in matches] == [(48, 4)]
+
+
+def test_clean_descent_alone_is_not_a_drill():
+    assert detect_patterns(_played(_C2_ARP[12:])) == []

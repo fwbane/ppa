@@ -31,11 +31,16 @@ class AlignedNote(NoteEvent):
     pitch_mismatch_error: float | None = None
     duration_error: float | None = None
     dynamic_jerkiness: float | None = None
+    # Signed companion of dynamic_jerkiness (= its size / 127), in MIDI velocity:
+    # positive = louder than the surrounding notes of the same line.
+    velocity_deviation: float | None = None
     tempo_evenness: float | None = None
-    # Signed companion to tempo_evenness (which stays unsigned -- it feeds
-    # compute_error_cost's 0-1 assumption directly). Direction-only signal
-    # for coloring; see compute_tempo_ratio_delta.
+    # Signed companion of tempo_evenness (= 1 - its size): how much shorter the
+    # step into this note was than the player's own local tempo calls for.
+    # Positive = hurried, negative = dragged. See app.services.tempo_curve.
     tempo_ratio_delta: float | None = None
+    # Onset minus its chord's mean onset; None for lone notes and rolled chords.
+    chord_offset: float | None = None
     error_cost: float | None = None
 
 
@@ -58,7 +63,7 @@ class AggregateStats(BaseModel):
     alignment_cost: float = 0.0
     average_error_cost: float = 0.0
     avg_timing_error_ms: float = 0.0
-    avg_togetherness: float = 0.0
+    avg_togetherness: float | None = None  # None = nothing written together
     avg_dynamic_jerkiness: float = 0.0
     avg_tempo_evenness: float = 0.0
 
@@ -76,7 +81,8 @@ class AggregateStats(BaseModel):
     # Coverage/accuracy split (see compute_match_counts). The "attempted span"
     # is the reference notes between the first and last matched reference
     # onset; unmatched reference notes inside it are "missed", outside it
-    # "unplayed". accuracy_percent above charges missed and extra notes;
+    # "unplayed". accuracy_percent above is about notes only: right notes over
+    # attempted plus extra notes;
     # execution_score_percent is the matched-notes-only score
     # (100 * (1 - mean error_cost)).
     reference_note_count: int = 0
@@ -85,11 +91,22 @@ class AggregateStats(BaseModel):
     coverage_percent: float = 0.0
     execution_score_percent: float = 0.0
 
+    # From the tempo curve fitted to the take (app.services.tempo_curve): stops
+    # and deliberate tempo change, both kept out of the timing error.
+    pause_count: int = 0
+    tempo_variation_percent: float = 0.0
+
+    # Moments where both hands play: the typical distance between them, and
+    # which one tends to come later (positive = right). None = not measured.
+    hand_gap_ms: float | None = None
+    hand_lag_ms: float | None = None
+
     timing_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     pitch_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     duration_error_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     jerkiness_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     tempo_evenness_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
+    velocity_deviation_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     velocity_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
     cluster_offset_stats: MetricStatBundle = Field(default_factory=MetricStatBundle)
 

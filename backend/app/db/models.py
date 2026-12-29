@@ -152,6 +152,8 @@ class ReferenceNote(Base):
     onset_beat: Mapped[float | None] = mapped_column(Float)
     duration_beat: Mapped[float | None] = mapped_column(Float)
     voice: Mapped[int | None] = mapped_column(Integer)
+    # Piano staff: 1 = right hand, 2 = left. Also set on hands-together drills.
+    staff: Mapped[int | None] = mapped_column(Integer)
     ornament: Mapped[str | None] = mapped_column(String(32))
     arpeggiated: Mapped[bool | None] = mapped_column(Boolean)
 
@@ -187,6 +189,8 @@ class PerformanceNote(Base):
     dynamic_jerkiness: Mapped[float | None] = mapped_column(Float)
     tempo_evenness: Mapped[float | None] = mapped_column(Float)
     tempo_ratio_delta: Mapped[float | None] = mapped_column(Float)
+    velocity_deviation: Mapped[float | None] = mapped_column(Float)
+    chord_offset: Mapped[float | None] = mapped_column(Float)
     error_cost: Mapped[float | None] = mapped_column(Float)
 
     segment: Mapped[Segment] = relationship(back_populates="performance_notes")

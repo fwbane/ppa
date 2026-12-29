@@ -19,11 +19,13 @@ against the materialized reference.
 from __future__ import annotations
 
 import bisect
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from statistics import median
 
 from app.alignment.chord_grouping import group_performance_chords
 from app.alignment.pattern_catalog import (
     FAMILIES,
+    FAMILIES_BY_NAME,
     NOTE_DURATION_MS,
     VELOCITY,
     PatternFamily,
@@ -109,6 +111,27 @@ _STITCH_MIN_FRAGMENT_NOTES = 3
 # to trimming away a large fraction of a short, borderline-length run just
 # to force it to pass.
 _MAX_ANCHOR_TRIM = 3
+
+# Reading a messy edge note by note (see ``_follow_pattern``): how many pattern
+# notes may be missing between two played ones, how long a silence (in typical
+# note spacings) still belongs to the same run, and what a wrong note costs
+# relative to a right one.
+_EDGE_LOOKAHEAD = 5
+_EDGE_MAX_GAP_STEPS = 6.0
+_EDGE_WRONG_NOTE_COST = 0.5
+# A silence this long before the first note marks a deliberate start there.
+_START_PAUSE_STEPS = 2.5
+# When only one half of an up-and-down run verified cleanly, how much of the
+# other half must be there for the whole to count as a drill.
+_MIN_OTHER_HALF_SHARE = 0.6
+# Hands together: the distances looked for (one or two octaves), how close in
+# time the partner note must be, and how much of the drill must have one.
+_HANDS_APART = (12, 24)
+_HANDS_WINDOW_MS = 100.0
+_MIN_DOUBLED_SHARE = 0.6
+# A finished match with fewer than half its notes in place is a chance
+# resemblance inside a piece, not a drill.
+_MIN_CONFIDENCE = 0.5
 
 
 def pattern_pitches(
@@ -280,7 +303,251 @@ def detect_patterns(notes: list[NoteEvent]) -> list[PatternMatch]:
                 match = _match_from_run(stream, run)
                 if match is not None:
                     candidates.append((match, run.fragment_count))
-    return _resolve_overlaps(candidates)
+                    continue
+                match = _match_from_half_run(notes, stream, run)
+                if match is not None:
+                    # Always yields to a run that verified in both directions.
+                    candidates.append((match, run.fragment_count + len(notes)))
+    return _join_hands(notes, _settle_edges(notes, _resolve_overlaps(candidates)))
+
+
+def _pattern_pitches_below(family: PatternFamily, tonic_pc: int, pitch: int, floor: int) -> list[int]:
+    """The pattern's pitches from just under ``pitch`` down to ``floor``."""
+    degrees = {tonic_pc % 12}
+    for step in family.ascending_cycle:
+        degrees.add((max(degrees, key=lambda pc: (pc - tonic_pc) % 12) + step) % 12)
+    return [p for p in range(pitch - 1, floor - 1, -1) if p % 12 in degrees]
+
+
+def _follow_pattern(
+    notes: list[NoteEvent],
+    order: list[int],
+    from_onset: float,
+    expected: list[int],
+    step_ms: float,
+) -> list[int]:
+    """Walk ``order`` (note indices leading away from a verified run) picking
+    out ``expected`` pitches in sequence, past wrong and missing notes.
+
+    Works the same outward in either direction, since a drill descends from
+    its verified part towards the root both ways: forwards in time after the
+    apex, backwards before it. Keeps the best-scoring prefix, so it stops
+    where wrong notes take over.
+    """
+    hits: list[int] = []
+    kept, score, best, position, last_onset = 0, 0.0, 0.0, 0, from_onset
+    for index in order:
+        note = notes[index]
+        if position >= len(expected) or abs(note.onset - last_onset) > _EDGE_MAX_GAP_STEPS * step_ms:
+            break
+        window = expected[position : position + _EDGE_LOOKAHEAD]
+        if note.pitch in window:
+            position += window.index(note.pitch) + 1
+            hits.append(index)
+            last_onset = note.onset
+            score += 1.0
+            if score > best:
+                best, kept = score, len(hits)
+        else:
+            score -= _EDGE_WRONG_NOTE_COST
+    return hits[:kept]
+
+
+def _typical_step(onsets: list[float]) -> float:
+    gaps = [later - earlier for earlier, later in zip(onsets, onsets[1:]) if later > earlier]
+    return median(gaps) if gaps else NOTE_DURATION_MS
+
+
+def _match_from_half_run(notes: list[NoteEvent], stream: list[_StreamNote], run: _Run) -> PatternMatch | None:
+    """Recognize a drill of which only the way up, or the way down, is clean.
+
+    A wrong note every few notes breaks one half into fragments too short to
+    stitch, leaving an (almost) one-directional run that ``_match_from_run``
+    rightly refuses on its own. The other half is then looked for note by note.
+    """
+    family = run.family
+    if run.matched_count < family.min_run_notes:
+        return None
+    span = stream[run.start : run.end + 1]
+    # The clean half runs from the apex outwards, and the apex is the tonic. A
+    # note or two of the other half may have verified along with it.
+    peak = max(range(len(span)), key=lambda position: span[position].pitch)
+    descending = len(span) - peak > peak + 1
+    outward = span[peak:] if descending else span[peak::-1]
+    for _ in range(_MAX_ANCHOR_TRIM):
+        if outward[0].pitch % 12 == run.tonic_pc:
+            break
+        outward = outward[1:]
+    if len(outward) < family.min_run_notes or outward[0].pitch % 12 != run.tonic_pc:
+        return None
+    apex = outward[0]
+
+    by_time = sorted(range(len(notes)), key=lambda index: notes[index].onset)
+    if descending:
+        order = [index for index in reversed(by_time) if notes[index].onset < apex.onset]
+    else:
+        order = [index for index in by_time if notes[index].onset > apex.onset]
+    step = _typical_step(sorted(note.onset for note in span))
+    expected = _pattern_pitches_below(family, run.tonic_pc, apex.pitch, 0)
+    other = _follow_pattern(notes, order, apex.onset, expected, step)
+    while other and notes[other[-1]].pitch % 12 != run.tonic_pc:
+        other.pop()
+    if not other:
+        return None
+    start_pitch = notes[other[-1]].pitch
+    octaves = (apex.pitch - start_pitch) // 12
+    half_length = octaves * len(family.ascending_cycle)
+    if octaves < family.min_octaves or len(other) < _MIN_OTHER_HALF_SHARE * half_length:
+        return None
+    verified = [note for note in outward if note.pitch >= start_pitch]
+    if len(verified) < _MIN_OTHER_HALF_SHARE * half_length:
+        return None
+
+    indices = sorted({*other, *(note.note_index for note in verified)}, key=lambda index: notes[index].onset)
+    expected_notes = len(pattern_pitches(family, start_pitch, octaves))
+    return PatternMatch(
+        family=family.name,
+        tonic_pc=run.tonic_pc,
+        start_pitch=start_pitch,
+        octaves=octaves,
+        note_indices=tuple(indices),
+        start_time=notes[indices[0]].onset,
+        end_time=max(notes[index].onset + notes[index].duration for index in indices),
+        confidence=round(min(len(indices) / expected_notes, 1.0), 4),
+    )
+
+
+def _settle_edges(notes: list[NoteEvent], matches: list[PatternMatch]) -> list[PatternMatch]:
+    """Give each match its true first and last note.
+
+    Verified runs stop at the last clean interval, so slips near the root cut
+    a drill short, and back-to-back drills can share a chord group at the
+    join. Missing edge notes are picked up from notes no other match claims,
+    and a match never extends into the next one.
+    """
+    claimed = {index for match in matches for index in match.note_indices}
+    by_time = sorted(range(len(notes)), key=lambda index: notes[index].onset)
+    settled: list[PatternMatch] = []
+    for match in matches:
+        family = FAMILIES_BY_NAME[match.family]
+        indices = sorted(match.note_indices, key=lambda index: notes[index].onset)
+        first, last = notes[indices[0]], notes[indices[-1]]
+        step = _typical_step([notes[index].onset for index in indices])
+
+        def below(note: NoteEvent) -> list[int]:
+            return _pattern_pitches_below(family, match.tonic_pc, note.pitch, match.start_pitch)
+
+        before = [index for index in reversed(by_time) if notes[index].onset < first.onset and index not in claimed]
+        after = [index for index in by_time if notes[index].onset > last.onset and index not in claimed]
+        head = _follow_pattern(notes, before, first.onset, below(first), step)
+        tail = _follow_pattern(notes, after, last.onset, below(last), step)
+        added = len(head) + len(tail)
+        indices = [*reversed(head), *indices, *tail]
+        claimed.update(indices)
+
+        start_pitch, octaves = match.start_pitch, match.octaves
+        opening = notes[indices[0]]
+        if opening.pitch > start_pitch and opening.pitch % 12 == match.tonic_pc:
+            # Started an octave up and ran past the start on the way down: the
+            # drill is the one that was started.
+            earlier = [notes[index].onset for index in before if notes[index].onset < opening.onset]
+            deliberate = not earlier or opening.onset - earlier[0] >= _START_PAUSE_STEPS * step
+            apex = max(notes[index].pitch for index in indices)
+            higher_octaves = round((apex - opening.pitch) / 12)
+            if deliberate and higher_octaves >= family.min_octaves:
+                start_pitch, octaves = opening.pitch, higher_octaves
+                while notes[indices[-1]].pitch < start_pitch:
+                    indices.pop()
+
+        expected_before = len(pattern_pitches(family, match.start_pitch, match.octaves))
+        expected_now = len(pattern_pitches(family, start_pitch, octaves))
+        confidence = min((match.confidence * expected_before + added) / expected_now, 1.0)
+        settled.append(
+            replace(
+                match,
+                start_pitch=start_pitch,
+                octaves=octaves,
+                note_indices=tuple(indices),
+                start_time=notes[indices[0]].onset,
+                # A long-held last note must not pull in what was played over it.
+                end_time=notes[indices[-1]].onset + min(notes[indices[-1]].duration, step),
+                confidence=round(confidence, 4),
+            )
+        )
+
+    settled = [match for match in settled if match.confidence >= _MIN_CONFIDENCE]
+    settled.sort(key=lambda match: match.start_time)
+    for position, (match, following) in enumerate(zip(settled, settled[1:])):
+        if match.end_time >= following.start_time:
+            last_onset = max(notes[index].onset for index in match.note_indices)
+            settled[position] = replace(match, end_time=max(last_onset, following.start_time - 1.0))
+    return settled
+
+
+def _join_hands(notes: list[NoteEvent], matches: list[PatternMatch]) -> list[PatternMatch]:
+    """Turn a drill doubled at the octave into one hands-together match.
+
+    Each hand's line is recognized on its own -- sometimes both, sometimes only
+    the cleaner one -- so the partner is looked for among the played notes, not
+    among the other matches.
+    """
+    joined: list[PatternMatch] = []
+    for match in sorted(matches, key=lambda match: -match.confidence):
+        if any(
+            other.hands_apart and match.start_time < other.end_time and other.start_time < match.end_time
+            for other in joined
+        ):
+            continue  # the other hand of a drill already joined
+        # The recognized line may hop between the hands, so look both ways.
+        doubled = {
+            distance: (_partner_notes(notes, match, distance), _partner_notes(notes, match, -distance))
+            for distance in _HANDS_APART
+        }
+        distance, (above, below) = max(doubled.items(), key=lambda item: sum(map(len, item[1])))
+        if len(above) + len(below) < _MIN_DOUBLED_SHARE * len(match.note_indices):
+            joined.append(match)
+            continue
+        indices = sorted({*match.note_indices, *above, *below}, key=lambda index: notes[index].onset)
+        tonics = [notes[index].pitch for index in indices if notes[index].pitch % 12 == match.tonic_pc]
+        # From the left hand's root to the right hand's apex.
+        octaves = (max(tonics) - min(tonics) - distance) // 12 if tonics else 0
+        if octaves < 1:
+            joined.append(match)
+            continue
+        joined.append(
+            replace(
+                match,
+                start_pitch=min(tonics),
+                octaves=octaves,
+                hands_apart=distance,
+                note_indices=tuple(indices),
+                start_time=notes[indices[0]].onset,
+                end_time=max(match.end_time, notes[indices[-1]].onset),
+            )
+        )
+    return sorted(joined, key=lambda match: match.start_time)
+
+
+def _partner_notes(notes: list[NoteEvent], match: PatternMatch, interval: int) -> set[int]:
+    """Notes ``interval`` semitones away played along with the match's own."""
+    first = notes[match.note_indices[0]].onset - _HANDS_WINDOW_MS
+    last = notes[match.note_indices[-1]].onset + _HANDS_WINDOW_MS
+    own = set(match.note_indices)
+    by_pitch: dict[int, list[int]] = {}
+    for index, note in enumerate(notes):
+        if first <= note.onset <= last and index not in own:
+            by_pitch.setdefault(note.pitch, []).append(index)
+    found: set[int] = set()
+    for own_index in match.note_indices:
+        onset = notes[own_index].onset
+        nearby = [
+            (abs(notes[index].onset - onset), index)
+            for index in by_pitch.get(notes[own_index].pitch + interval, ())
+            if index not in found and abs(notes[index].onset - onset) <= _HANDS_WINDOW_MS
+        ]
+        if nearby:
+            found.add(min(nearby)[1])
+    return found
 
 
 def _build_note_streams(notes: list[NoteEvent]) -> list[list[_StreamNote]]:

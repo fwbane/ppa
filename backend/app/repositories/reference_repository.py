@@ -11,10 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import PerformanceNote, PracticeSession, ReferencePiece, Segment
 
-# Historical per-note togetherness uses a tighter window than the
-# per-performance default in app.services.metrics
-# (build_reference_clusters / compute_togetherness_score, 50ms) -- 25ms here.
-_CLUSTER_WINDOW_MS = 25.0
+# Same window as the per-take score (metrics.compute_togetherness_score).
+_CLUSTER_WINDOW_MS = 50.0
 
 # Modes whose per-note value is signed; the trend averages magnitude so early
 # and late notes do not cancel each other out.
@@ -64,14 +62,12 @@ class ReferenceRepository:
                 PerformanceNote.mapped_ref_note_index,
                 PerformanceNote.error_cost,
                 PerformanceNote.signed_timing_error,
-                PerformanceNote.cluster_id,
+                PerformanceNote.chord_offset,
                 PerformanceNote.dynamic_jerkiness,
                 PerformanceNote.tempo_evenness,
                 PerformanceNote.pitch_mismatch_error,
                 PerformanceNote.velocity,
                 PerformanceNote.duration_error,
-                PerformanceNote.segment_id,
-                PerformanceNote.onset,
             )
             .join(Segment, Segment.id == PerformanceNote.segment_id)
             .where(Segment.reference_id == reference_id)
@@ -79,20 +75,6 @@ class ReferenceRepository:
         ).all()
         if not rows:
             return []
-
-        # Per-take cluster onset centroids, keyed by (segment_id, cluster_id)
-        # since cluster_id is only unique within one segment/take (see
-        # AlignedNote.cluster_id docstring) -- mirrors the grouping in
-        # metrics.compute_togetherness_score. A group needs 2+ members to mean
-        # anything; solo entries (the chord's other note(s) weren't matched in
-        # that take) are dropped rather than scored.
-        cluster_onsets: dict[tuple[str, int], list[float]] = defaultdict(list)
-        for row in rows:
-            cluster_id = row[3]
-            if cluster_id is None:
-                continue
-            cluster_onsets[(row[9], int(cluster_id))].append(float(row[10]))
-        cluster_means = {key: fmean(onsets) for key, onsets in cluster_onsets.items() if len(onsets) > 1}
 
         grouped: dict[int, list] = defaultdict(list)
         for row in rows:
@@ -111,22 +93,11 @@ class ReferenceRepository:
             velocities = [float(row[7]) for row in values if row[7] is not None]
             duration_errors = [float(row[8]) for row in values if row[8] is not None]
 
-            # Real cross-performance togetherness: for every take where this
-            # note landed in a 2+ note cluster, how close was its onset to
-            # that take's cluster-mean onset (see compute_togetherness_score).
-            # Notes never played as part of a chord have no such score --
-            # None (not 0.0) so the UI can distinguish "always played alone"
-            # from "always played badly out of sync".
-            togetherness_scores = []
-            for row in values:
-                cluster_id = row[3]
-                if cluster_id is None:
-                    continue
-                mean_onset = cluster_means.get((row[9], int(cluster_id)))
-                if mean_onset is None:
-                    continue
-                offset = abs(float(row[10]) - mean_onset)
-                togetherness_scores.append(max(0.0, 1.0 - (offset / _CLUSTER_WINDOW_MS)))
+            # Notes never struck as part of a chord have no togetherness: None,
+            # not 0.0, so the UI can tell "alone" from "badly out of sync".
+            togetherness_scores = [
+                max(0.0, 1.0 - abs(float(row[3])) / _CLUSTER_WINDOW_MS) for row in values if row[3] is not None
+            ]
 
             mean_error = _safe_mean(error_costs)
             stddev_error = float(pstdev(error_costs)) if len(error_costs) > 1 else 0.0
@@ -140,11 +111,9 @@ class ReferenceRepository:
                     "stddev_error": stddev_error,
                     "avg_timing_error": _safe_mean(timing_errors),
                     "avg_togetherness": avg_togetherness,
-                    # None (not 0.0) when no take measured this note's jerkiness
-                    # (register-aware mode leaves notes without a same-register
-                    # neighbour unmeasured) -- "no data" is not "smooth".
+                    # None (not 0.0) when no take measured it: "no data" is not "smooth".
                     "avg_jerkiness": _safe_mean(jerkiness) if jerkiness else None,
-                    "avg_tempo_evenness": _safe_mean(tempo_evenness),
+                    "avg_tempo_evenness": _safe_mean(tempo_evenness) if tempo_evenness else None,
                     "avg_accuracy": avg_accuracy,
                     "avg_pitch_mismatch": _safe_mean(pitch_mismatches),
                     "avg_velocity": _safe_mean(velocities),

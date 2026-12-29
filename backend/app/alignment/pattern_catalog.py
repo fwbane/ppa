@@ -128,13 +128,16 @@ class PatternMatch:
     # Matched notes / notes expected for the derived extent, so this is
     # directly comparable to SegmentBoundary.confidence_score.
     confidence: float
+    # Semitones between the hands when both play the drill in parallel; 0 for a
+    # single line. ``start_pitch`` is then the lower hand's.
+    hands_apart: int = 0
 
     @property
-    def pattern_key(self) -> tuple[str, int, int]:
+    def pattern_key(self) -> tuple[str, int, int, int]:
         """Identity used to resolve a match onto a ReferencePiece row.
 
         Deliberately excludes ``octaves`` and every cosmetic shape parameter:
         a shorter take of the same drill must resolve onto the existing row
         rather than spawning a per-extent duplicate.
         """
-        return (self.family, self.tonic_pc, self.start_pitch)
+        return (self.family, self.tonic_pc, self.start_pitch, self.hands_apart)

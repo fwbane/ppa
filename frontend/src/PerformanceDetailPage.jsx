@@ -155,12 +155,22 @@ const Histogram = ({ values, color = '#1976d2', label = '', unit = '', bucketSiz
   )
 }
 
+const measured = (values) => values.filter((v) => v != null)
+
+const describeHandGap = (gapMs, lagMs) => {
+  if (gapMs == null) return 'N/A'
+  const later = Math.abs(lagMs) < 3 ? 'neither hand leads' : `${lagMs > 0 ? 'right' : 'left'} hand usually ${Math.abs(lagMs).toFixed(0)} ms later`
+  return `${gapMs.toFixed(0)} ms (${later})`
+}
+
 const formatMs = (val) => {
+  if (val == null) return 'N/A'
   if (!Number.isFinite(Number(val))) return 'N/A'
   return `${Number(val).toFixed(1)} ms`
 }
 
 const formatScore = (val, decimals = 2) => {
+  if (val == null) return 'N/A'
   if (!Number.isFinite(Number(val))) return 'N/A'
   return Number(val).toFixed(decimals)
 }
@@ -342,29 +352,15 @@ const PerformanceDetailPage = () => {
     [performance],
   )
   const timingValues = React.useMemo(() => matchedNotes.map((n) => n.signed_timing_error), [matchedNotes])
-  // null jerkiness = not measured (no same-register neighbour); keep it out of the histogram.
-  const dynamicsValues = React.useMemo(
-    () => matchedNotes.map((n) => n.dynamic_jerkiness).filter((v) => v != null),
+  // null = not measured for that note; keep those out of the histograms.
+  const dynamicsValues = React.useMemo(() => measured(matchedNotes.map((n) => n.velocity_deviation)), [matchedNotes])
+  const evennessValues = React.useMemo(
+    () => measured(matchedNotes.map((n) => n.tempo_ratio_delta)).map((v) => v * 100),
     [matchedNotes],
   )
-  const evennessValues = React.useMemo(() => matchedNotes.map((n) => n.tempo_evenness), [matchedNotes])
   const velocityValues = React.useMemo(() => (performance?.performance_notes || []).map((n) => n.velocity), [performance])
   const durationValues = React.useMemo(() => matchedNotes.map((n) => n.duration_error), [matchedNotes])
-  const clusterOffsets = React.useMemo(() => {
-    const byCluster = new Map()
-    matchedNotes.forEach((note) => {
-      if (note.cluster_id == null) return
-      if (!byCluster.has(note.cluster_id)) byCluster.set(note.cluster_id, [])
-      byCluster.get(note.cluster_id).push(note)
-    })
-    const offsets = []
-    byCluster.forEach((group) => {
-      if (group.length < 2) return
-      const centroid = group.reduce((sum, n) => sum + n.onset, 0) / group.length
-      group.forEach((n) => offsets.push(n.onset - centroid))
-    })
-    return offsets
-  }, [matchedNotes])
+  const clusterOffsets = React.useMemo(() => measured(matchedNotes.map((n) => n.chord_offset)), [matchedNotes])
 
   const stats = performance?.aggregate_stats
 
@@ -427,21 +423,23 @@ const PerformanceDetailPage = () => {
         return (
           <Box>
             <StatsTable stats={stats.timing_error_stats} unit="ms" label="Timing Error" />
+            <Typography variant="body2">Pauses: {stats.pause_count ?? 0}</Typography>
+            <Typography variant="body2">Tempo variation: {formatScore(stats.tempo_variation_percent, 1)}%</Typography>
             <Histogram values={timingValues} color="#1976d2" label="Timing Error" unit="ms" bucketSize={5} />
           </Box>
         )
       case 'dynamics':
         return (
           <Box>
-            <StatsTable stats={stats.jerkiness_stats} label="Dynamic Jerkiness" />
-            <Histogram values={dynamicsValues} color="#9c27b0" label="Dynamic Jerkiness" bucketSize={0.02} />
+            <StatsTable stats={stats.velocity_deviation_stats} label="Louder (+) or softer (−) than its line" />
+            <Histogram values={dynamicsValues} color="#9c27b0" label="velocity deviation" bucketSize={2} />
           </Box>
         )
       case 'evenness':
         return (
           <Box>
             <StatsTable stats={stats.tempo_evenness_stats} label="Tempo Evenness" />
-            <Histogram values={evennessValues} color="#4caf50" label="Tempo Evenness" bucketSize={0.02} />
+            <Histogram values={evennessValues} color="#4caf50" label="hurried (+) or dragged (−) steps" unit="%" bucketSize={2} />
           </Box>
         )
       case 'velocity':
@@ -462,6 +460,7 @@ const PerformanceDetailPage = () => {
         return (
           <Box>
             <StatsTable stats={stats.cluster_offset_stats} unit="ms" label="Cluster Onset Offset" />
+            <Typography variant="body2">Gap between hands: {describeHandGap(stats.hand_gap_ms, stats.hand_lag_ms)}</Typography>
             <Histogram values={clusterOffsets} color="#3f51b5" label="Cluster Onset Offset" unit="ms" bucketSize={5} />
           </Box>
         )
@@ -541,6 +540,13 @@ const PerformanceDetailPage = () => {
 
             <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
               <Typography variant="subtitle2" color="text.secondary">
+                Execution (timing, touch, evenness)
+              </Typography>
+              <Typography variant="h6">{formatScore(stats?.execution_score_percent, 1)}%</Typography>
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, minWidth: 200, flex: '1 1 200px' }}>
+              <Typography variant="subtitle2" color="text.secondary">
                 Coverage
               </Typography>
               <Typography variant="h6">{formatScore(stats?.coverage_percent, 1)}%</Typography>
@@ -574,7 +580,8 @@ const PerformanceDetailPage = () => {
               <Typography variant="body2">Speed: {formatScore(stats?.notes_per_second, 1)} nps</Typography>
               <Typography variant="body2">Alignment cost: {formatScore(stats?.alignment_cost, 4)}</Typography>
               <Typography variant="body2">Matched notes: {stats?.matched_count ?? 0}</Typography>
-              <Typography variant="body2">Togetherness: {formatScore(stats?.avg_togetherness, 4)}</Typography>
+              <Typography variant="body2">Togetherness: {formatScore(stats?.avg_togetherness, 3)}</Typography>
+              <Typography variant="body2">Gap between hands: {describeHandGap(stats?.hand_gap_ms, stats?.hand_lag_ms)}</Typography>
             </Stack>
           </Box>
 

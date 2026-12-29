@@ -405,13 +405,9 @@ const PianoRollPlot = React.memo(({
     ]
 
     const modeItems = {
-      // Dynamics still carries only a magnitude from the new backend (no
-      // "direction" concept -- dev's own legend never had one for this mode
-      // either, see PianoRollPlot.jsx on dev), so its legend describes
-      // severity, not direction. Pitch and evenness are signed, and (unlike
-      // timing/duration/cluster below) keep all 3 severity tiers per
-      // direction rather than collapsing to just the two extremes -- "how
-      // fast" matters as much as "which way" for both.
+      // Pitch and evenness (unlike timing/dynamics/duration/cluster below)
+      // keep all 3 severity tiers per direction rather than collapsing to
+      // just the two extremes -- "how much" matters as much as "which way".
       pitch: [
         { name: '4+ semitones too low', color: COLOR_MAP['---'] },
         { name: '2-3 semitones too low', color: COLOR_MAP['--'] },
@@ -427,18 +423,18 @@ const PianoRollPlot = React.memo(({
         { name: 'Late', color: COLOR_MAP['+++'] },
       ],
       dynamics: [
-        { name: 'Smooth', color: COLOR_MAP['0'] },
-        { name: 'Somewhat Jerky', color: COLOR_MAP['++'] },
-        { name: 'Jerky', color: COLOR_MAP['+++'] },
+        { name: 'Softer than its line', color: COLOR_MAP['---'] },
+        { name: 'Even', color: COLOR_MAP['0'] },
+        { name: 'Louder than its line', color: COLOR_MAP['+++'] },
       ],
       evenness: [
-        { name: 'Slowing rapidly', color: COLOR_MAP['---'] },
-        { name: 'Slowing moderately', color: COLOR_MAP['--'] },
-        { name: 'Slowing slightly', color: COLOR_MAP['-'] },
-        { name: 'Steady Tempo', color: COLOR_MAP['0'] },
-        { name: 'Accelerating slightly', color: COLOR_MAP['+'] },
-        { name: 'Accelerating moderately', color: COLOR_MAP['++'] },
-        { name: 'Accelerating rapidly', color: COLOR_MAP['+++'] },
+        { name: 'Dragged a lot', color: COLOR_MAP['---'] },
+        { name: 'Dragged moderately', color: COLOR_MAP['--'] },
+        { name: 'Dragged slightly', color: COLOR_MAP['-'] },
+        { name: 'Even', color: COLOR_MAP['0'] },
+        { name: 'Hurried slightly', color: COLOR_MAP['+'] },
+        { name: 'Hurried moderately', color: COLOR_MAP['++'] },
+        { name: 'Hurried a lot', color: COLOR_MAP['+++'] },
       ],
       velocity: [
         { name: 'pp', color: COLOR_MAP['---'] },

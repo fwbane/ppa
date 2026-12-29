@@ -110,6 +110,7 @@ def _seed_repository_fixture(session: Session) -> None:
                 velocity=80,
                 mapped_ref_note_index=0,
                 cluster_id=1,
+                chord_offset=0.0,
                 signed_timing_error=5.0,
                 pitch_mismatch_error=0.0,
                 duration_error=10.0,
@@ -321,6 +322,7 @@ def test_reference_repository_historical_togetherness_reflects_real_cluster_offs
                     velocity=80,
                     mapped_ref_note_index=0,
                     cluster_id=1,
+                    chord_offset=-20.0,
                     error_cost=0.1,
                 ),
                 PerformanceNote(
@@ -332,6 +334,7 @@ def test_reference_repository_historical_togetherness_reflects_real_cluster_offs
                     velocity=80,
                     mapped_ref_note_index=1,
                     cluster_id=1,
+                    chord_offset=20.0,
                     error_cost=0.1,
                 ),
             ]
@@ -342,12 +345,9 @@ def test_reference_repository_historical_togetherness_reflects_real_cluster_offs
         rows = repo.get_historical_note_averages("ref-togetherness")
         by_index = {row["ref_note_index"]: row for row in rows}
 
-        # Cluster mean onset is 120.0; each note is 20ms off it, so
-        # score = 1.0 - 20/25 = 0.2 for both -- a real, sub-1.0 value,
-        # not the always-1.0-if-clustered value the old (buggy) binary
-        # implementation produced.
-        assert by_index[0]["avg_togetherness"] == pytest.approx(0.2)
-        assert by_index[1]["avg_togetherness"] == pytest.approx(0.2)
+        # Each note is 20ms off its chord: 1 - 20/50, as in the per-take score.
+        assert by_index[0]["avg_togetherness"] == pytest.approx(0.6)
+        assert by_index[1]["avg_togetherness"] == pytest.approx(0.6)
 
 
 def test_reference_repository_trend_timeline_grouped_by_day(sqlite_engine):

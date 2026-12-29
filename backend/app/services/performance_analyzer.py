@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Hashable, Mapping
+from dataclasses import dataclass, field
 from statistics import fmean, median, pstdev
 
 from app.schemas.note import AggregateStats, AlignedNote, MetricStatBundle, NoteEvent
+from app.services.chord_timing import measure_chord_timing
+from app.services.dynamics_curve import fit_velocity_deviations
 from app.services.metrics import (
     build_reference_clusters,
-    compute_dynamic_jerkiness,
     compute_error_cost,
-    compute_expected_start_times,
     compute_match_counts,
-    compute_tempo_evenness,
-    compute_tempo_ratio_delta,
-    compute_tempo_ratios_for_pairs,
     compute_togetherness_score,
 )
+from app.services.tempo_curve import fit_tempo_curve
 
 # AggregateStats integer count fields: computed per segment by
 # compute_match_counts and summed when segments are pooled.
@@ -32,6 +31,20 @@ _COUNT_FIELDS = (
 )
 
 
+# AggregateStats fields measured on a take as a whole. They cannot be rebuilt
+# from its notes, so whoever recomputes a segment's stats must carry them over.
+TAKE_LEVEL_FIELDS = ("pause_count", "tempo_variation_percent", "hand_gap_ms", "hand_lag_ms")
+
+
+@dataclass(frozen=True)
+class ReferenceLayout:
+    """What only a score (or a synthesized drill) knows, by reference index."""
+
+    voices: Mapping[int, Hashable] = field(default_factory=dict)
+    staves: Mapping[int, int] = field(default_factory=dict)
+    arpeggiated: Collection[int] = frozenset()
+
+
 class PerformanceAnalyzer:
     """Compute aligned-note analytics and aggregate summary metrics."""
 
@@ -39,7 +52,6 @@ class PerformanceAnalyzer:
         self,
         chord_cluster_window_ms: float = 15.0,
         togetherness_window_ms: float = 50.0,
-        timing_lookback_notes: int = 10,
     ):
         # Tight window for detecting genuine chords in the (quantized)
         # reference score -- see build_reference_clusters' docstring for why
@@ -49,7 +61,6 @@ class PerformanceAnalyzer:
         # its cluster's mean, tolerating human timing imprecision -- see
         # compute_togetherness_score's docstring.
         self.togetherness_window_ms = togetherness_window_ms
-        self.timing_lookback_notes = timing_lookback_notes
 
     def calculate_note_metrics(
         self,
@@ -61,6 +72,8 @@ class PerformanceAnalyzer:
         segment_start: float | None = None,
         segment_end: float | None = None,
         ornament_map: Mapping[int, int] | None = None,
+        timing_summary: dict[str, float | None] | None = None,
+        layout: ReferenceLayout | None = None,
     ) -> list[AlignedNote]:
         """Produce per-note analytical payload from a fine alignment map.
 
@@ -70,6 +83,13 @@ class PerformanceAnalyzer:
         and every metric field are ``None``. Without them only matched notes
         are returned. ``ornament_map`` (practice index to reference index)
         marks which of them belong to a written ornament.
+
+        ``timing_summary``, if given, receives the ``TAKE_LEVEL_FIELDS`` of
+        ``AggregateStats``. ``layout`` adds the score's voices, hands and
+        written arpeggios; without it, lines are told apart by register and the
+        gap between the hands is not measured. ``reference_title`` and
+        ``reference_timing_metadata`` are accepted for the callers' sake; the
+        tempo curve needs neither.
         """
         if not practice_notes or not reference_notes or not alignment_map:
             return []
@@ -86,48 +106,56 @@ class PerformanceAnalyzer:
             reference_notes=reference_notes,
             cluster_window_ms=self.chord_cluster_window_ms,
         )
-        ratios = compute_tempo_ratios_for_pairs(
-            ordered_alignment_pairs=valid_pairs,
-            practice_notes=practice_notes,
-            reference_notes=reference_notes,
-            lookback_notes=self.timing_lookback_notes,
+        layout = layout or ReferenceLayout()
+        ornament_starts = self._ornament_starts(valid_pairs, practice_notes, ornament_map or {})
+        ornament_ends = self._ornament_ends(valid_pairs, practice_notes, ornament_map or {})
+        curve = fit_tempo_curve(
+            valid_pairs,
+            practice_notes,
+            reference_notes,
+            onset_overrides=ornament_starts,
+            chord_window_ms=self.chord_cluster_window_ms,
         )
-        expected_by_practice_idx = compute_expected_start_times(
-            ordered_alignment_pairs=valid_pairs,
-            practice_notes=practice_notes,
-            reference_notes=reference_notes,
-            ratios=ratios,
-            reference_title=reference_title,
-            reference_timing_metadata=reference_timing_metadata,
+        chords = measure_chord_timing(
+            valid_pairs,
+            practice_notes,
+            reference_notes,
+            cluster_by_reference_idx,
+            onset_overrides=ornament_starts,
+            staves=layout.staves,
+            arpeggiated=layout.arpeggiated,
         )
-        jerk_by_practice_idx = compute_dynamic_jerkiness(
-            ordered_alignment_pairs=valid_pairs,
-            practice_notes=practice_notes,
-            reference_notes=reference_notes,
-            max_pitch_distance=7,
-        )
-        evenness = compute_tempo_evenness(ratios=ratios)
-        tempo_ratio_delta = compute_tempo_ratio_delta(ratios=ratios)
+        velocity_deviations = fit_velocity_deviations(valid_pairs, practice_notes, reference_notes, layout.voices)
+        if timing_summary is not None:
+            timing_summary["pause_count"] = curve.pause_count
+            timing_summary["tempo_variation_percent"] = round(curve.tempo_variation_percent, 3)
+            gaps = chords.hand_gaps
+            timing_summary["hand_gap_ms"] = round(median(map(abs, gaps)), 3) if gaps else None
+            timing_summary["hand_lag_ms"] = round(median(gaps), 3) if gaps else None
 
         aligned: list[AlignedNote] = []
-        for pos, (practice_idx, reference_idx) in enumerate(valid_pairs):
+        for practice_idx, reference_idx in valid_pairs:
             practice_note = practice_notes[practice_idx]
             reference_note = reference_notes[reference_idx]
-            local_tempo_ratio = ratios[pos] if pos < len(ratios) else 1.0
 
-            expected_start_time = expected_by_practice_idx.get(practice_idx, practice_note.onset)
-            signed_timing_error = practice_note.onset - expected_start_time
+            expected_start_time = curve.expected_onset[practice_idx]
+            signed_timing_error = curve.timing_error[practice_idx]
             # Signed (positive = played sharp/too-high, negative = played
             # flat/too-low) -- compute_error_cost below re-abs()es this, so
             # the magnitude-based error scoring is unaffected by the sign.
             pitch_mismatch_error = float(practice_note.pitch - reference_note.pitch)
-            expected_duration = reference_note.duration * local_tempo_ratio
-            duration_error = practice_note.duration - expected_duration
-            # None = no same-register neighbour: not measured. Stored as None, but
-            # compute_error_cost counts it as 0 jerk at the usual weight.
-            dynamic_jerkiness = jerk_by_practice_idx[practice_idx]
-            tempo_evenness = evenness[pos] if pos < len(evenness) else 1.0
-            note_tempo_ratio_delta = tempo_ratio_delta[pos] if pos < len(tempo_ratio_delta) else 0.0
+            expected_duration = reference_note.duration * curve.local_tempo[practice_idx]
+            # A trill lasts from its first attack to the release of its last.
+            played_from = ornament_starts.get(practice_idx, practice_note.onset)
+            played_until = ornament_ends.get(practice_idx, practice_note.onset + practice_note.duration)
+            duration_error = (played_until - played_from) - expected_duration
+            # None = nothing to compare the note with: not measured. Stored as
+            # None; compute_error_cost counts it as no error at the usual weight.
+            velocity_deviation = velocity_deviations.get(practice_idx)
+            dynamic_jerkiness = None if velocity_deviation is None else abs(velocity_deviation) / 127.0
+            step_deviation = curve.step_deviation.get(practice_idx)
+            tempo_evenness = None if step_deviation is None else 1.0 - min(abs(step_deviation), 1.0)
+            chord_offset = chords.offsets.get(practice_idx)
             error_cost = compute_error_cost(
                 signed_timing_error=signed_timing_error,
                 pitch_mismatch_error=pitch_mismatch_error,
@@ -150,9 +178,11 @@ class PerformanceAnalyzer:
                     signed_timing_error=round(signed_timing_error, 6),
                     pitch_mismatch_error=round(pitch_mismatch_error, 6),
                     duration_error=round(duration_error, 6),
-                    dynamic_jerkiness=round(dynamic_jerkiness, 6) if dynamic_jerkiness is not None else None,
-                    tempo_evenness=round(tempo_evenness, 6),
-                    tempo_ratio_delta=round(note_tempo_ratio_delta, 6),
+                    dynamic_jerkiness=_rounded(dynamic_jerkiness),
+                    velocity_deviation=_rounded(velocity_deviation),
+                    tempo_evenness=_rounded(tempo_evenness),
+                    tempo_ratio_delta=_rounded(step_deviation),
+                    chord_offset=_rounded(chord_offset),
                     error_cost=round(error_cost, 6),
                 )
             )
@@ -189,8 +219,11 @@ class PerformanceAnalyzer:
         against its own reference to get match-classification counts
         (matched/wrong/missed/extra/unplayed), coverage, and accuracy:
 
-            accuracy = 100 * sum(1 - min(error_cost, 1) over matched notes)
+            accuracy = 100 * matched_count
                        / (attempted_reference_note_count + extra_count)
+
+        Accuracy is about the notes alone; how well they were played (timing,
+        duration, dynamics, evenness) is ``execution_score_percent``.
 
         ``segment_stats``: for pooled aggregates (a whole practice, or every
         take of a reference) pass the per-segment stats instead. There's no
@@ -224,12 +257,7 @@ class PerformanceAnalyzer:
             match_counts = compute_match_counts(aligned_notes, reference_notes)
             count_fields = self._count_fields(match_counts)
             denominator = count_fields["attempted_reference_note_count"] + count_fields["extra_count"]
-            credit = sum(
-                1.0 - min(max(note.error_cost, 0.0), 1.0)
-                for note in aligned_notes
-                if note.ref_note_index is not None and note.error_cost is not None
-            )
-            accuracy = 100.0 * credit / denominator if denominator else 0.0
+            accuracy = 100.0 * count_fields["matched_count"] / denominator if denominator else 0.0
         elif segment_stats:
             count_fields = self._pooled_count_fields(segment_stats)
             accuracy = count_fields.pop("accuracy_percent")
@@ -249,9 +277,8 @@ class PerformanceAnalyzer:
                 self._mean(abs(note.signed_timing_error) for note in aligned_notes if note.signed_timing_error is not None),
                 6,
             ),
-            avg_togetherness=round(
-                compute_togetherness_score(aligned_notes=aligned_notes, cluster_window_ms=self.togetherness_window_ms),
-                6,
+            avg_togetherness=_rounded(
+                compute_togetherness_score(aligned_notes=aligned_notes, cluster_window_ms=self.togetherness_window_ms)
             ),
             avg_dynamic_jerkiness=round(
                 self._mean(note.dynamic_jerkiness for note in aligned_notes if note.dynamic_jerkiness is not None),
@@ -276,11 +303,50 @@ class PerformanceAnalyzer:
             tempo_evenness_stats=self._stat_bundle(
                 note.tempo_evenness for note in aligned_notes if note.tempo_evenness is not None
             ),
+            velocity_deviation_stats=self._stat_bundle(
+                note.velocity_deviation for note in aligned_notes if note.velocity_deviation is not None
+            ),
             # Raw MIDI velocity, including unmatched/"extra" notes -- matches
             # the frontend's velocity histogram scope (all performance notes).
             velocity_stats=self._stat_bundle(note.velocity for note in aligned_notes),
-            cluster_offset_stats=self._stat_bundle(self._cluster_onset_offsets(aligned_notes)),
+            cluster_offset_stats=self._stat_bundle(
+                note.chord_offset for note in aligned_notes if note.chord_offset is not None
+            ),
         )
+
+    @staticmethod
+    def _ornament_starts(
+        pairs: list[tuple[int, int]], practice_notes: list[NoteEvent], ornament_map: Mapping[int, int]
+    ) -> dict[int, float]:
+        """First attack of each ornament, keyed by its matched practice note.
+
+        A trill often begins on the upper note, so the note paired with the
+        written pitch may be its second attack.
+        """
+        first_by_ref: dict[int, float] = {}
+        for practice_idx, ref_idx in ornament_map.items():
+            onset = practice_notes[practice_idx].onset
+            first_by_ref[ref_idx] = min(onset, first_by_ref.get(ref_idx, onset))
+        return {
+            practice_idx: min(practice_notes[practice_idx].onset, first_by_ref[ref_idx])
+            for practice_idx, ref_idx in pairs
+            if ref_idx in first_by_ref
+        }
+
+    @staticmethod
+    def _ornament_ends(
+        pairs: list[tuple[int, int]], practice_notes: list[NoteEvent], ornament_map: Mapping[int, int]
+    ) -> dict[int, float]:
+        """Release of each ornament's last attack, keyed by its matched practice note."""
+        last_by_ref: dict[int, float] = {}
+        for practice_idx, ref_idx in ornament_map.items():
+            end = practice_notes[practice_idx].onset + practice_notes[practice_idx].duration
+            last_by_ref[ref_idx] = max(end, last_by_ref.get(ref_idx, end))
+        return {
+            practice_idx: max(practice_notes[practice_idx].onset + practice_notes[practice_idx].duration, last_by_ref[ref_idx])
+            for practice_idx, ref_idx in pairs
+            if ref_idx in last_by_ref
+        }
 
     @staticmethod
     def _count_fields(match_counts: dict[str, float]) -> dict[str, float | int]:
@@ -314,31 +380,6 @@ class PerformanceAnalyzer:
         fields["accuracy_percent"] = round(accuracy_total / accuracy_weight, 3) if accuracy_weight else 0.0
         fields["coverage_percent"] = round(coverage_total / coverage_weight, 3) if coverage_weight else 0.0
         return fields
-
-    @staticmethod
-    def _cluster_onset_offsets(aligned_notes: list[AlignedNote]) -> list[float]:
-        """Per-note onset offset from its chord cluster's centroid onset.
-
-        Only notes with a cluster_id are eligible (aligner only assigns one
-        to matched notes -- see calculate_note_metrics above), and only
-        clusters with 2+ notes have a meaningful centroid. cluster_id is only
-        unique within the segment it came from, so grouping keys on
-        (segment_id, cluster_id) to avoid merging unrelated chords from
-        different segments when notes are pooled across a practice/reference.
-        """
-        grouped: dict[tuple[str | None, int], list[AlignedNote]] = {}
-        for note in aligned_notes:
-            if note.cluster_id is None:
-                continue
-            grouped.setdefault((note.segment_id, note.cluster_id), []).append(note)
-
-        offsets: list[float] = []
-        for group in grouped.values():
-            if len(group) < 2:
-                continue
-            centroid = fmean(note.onset for note in group)
-            offsets.extend(note.onset - centroid for note in group)
-        return offsets
 
     @staticmethod
     def _stat_bundle(values) -> MetricStatBundle:
@@ -418,3 +459,7 @@ class PerformanceAnalyzer:
             return 0.0
         return total_notes / (total_timeline_ms / 1000.0)
 
+
+
+def _rounded(value: float | None) -> float | None:
+    return None if value is None else round(value, 6)

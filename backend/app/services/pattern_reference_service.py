@@ -24,6 +24,8 @@ from sqlalchemy.orm import Session
 from app.alignment.pattern_catalog import FAMILIES_BY_NAME, PatternFamily, PatternMatch
 from app.alignment.pattern_matching import synthesize_pattern_notes
 from app.db.models import ReferenceNote, ReferencePiece
+from app.services.chord_timing import LEFT_HAND, RIGHT_HAND
+from app.schemas.note import NoteEvent
 from app.services.metrics import build_reference_clusters
 from app.services.midi_processor import MidiProcessor
 from app.services.reference_seed_builder import ReferenceSeedBuilder
@@ -67,12 +69,8 @@ def pattern_params_for(
 ) -> dict:
     """Single place the on-disk pattern_params shape gets assembled.
 
-    ``octaves`` is deliberately a caller-supplied parameter rather than
-    ``match.octaves``: when called from a fresh materialization it is the
-    family's (possibly keyboard-clamped) canonical extent, not merely wide
-    enough for the one match that triggered creation, so that a shorter future
-    take of the same drill still resolves onto this same row instead of
-    spawning another one (see resolve_pattern_reference).
+    ``octaves`` is passed separately because the backfill script describes
+    legacy rows with a placeholder match.
     """
     return {
         "tonic_pc": match.tonic_pc,
@@ -80,11 +78,12 @@ def pattern_params_for(
         "octaves": octaves,
         "repeat_apex": repeat_apex,
         "tail_trim": tail_trim,
+        "hands_apart": match.hands_apart,
     }
 
 
 def _clamped_octaves(family: PatternFamily, start_pitch: int) -> int:
-    """Shrink canonical_octaves so the apex never exceeds the top piano key.
+    """The extent a drill is usually played at, shrunk so the apex never exceeds the top piano key.
 
     apex_pitch == start_pitch + octaves*12 exactly for every family in the
     catalog today, since each family's ascending_cycle sums to 12 semitones by
@@ -103,7 +102,9 @@ def _clamped_octaves(family: PatternFamily, start_pitch: int) -> int:
     return max(1, min(family.canonical_octaves, max_octaves))
 
 
-def _canonical_pattern_key_string(family: str, tonic_pc: int, start_pitch: int) -> str:
+def _canonical_pattern_key_string(
+    family: str, tonic_pc: int, start_pitch: int, *, unusual_octaves: int | None = None, hands_apart: int = 0
+) -> str:
     """Deterministic identity string hashed into file_sha256 for a materialized row.
 
     Built from pattern_key's own fields (family, tonic_pc, start_pitch) --
@@ -111,8 +112,24 @@ def _canonical_pattern_key_string(family: str, tonic_pc: int, start_pitch: int) 
     not identity -- so resolving the same drill twice, even via two racing
     requests, hashes to the same file_sha256 and collides on the table's
     existing UNIQUE constraint instead of silently duplicating.
+
+    ``unusual_octaves`` is the octave count of a drill played over another
+    extent than usual. It gets a row beside the usual one, so it must not share
+    that row's identity.
     """
-    return f"pattern:{family}:{tonic_pc}:{start_pitch}"
+    key = f"pattern:{family}:{tonic_pc}:{start_pitch}"
+    if unusual_octaves is not None:
+        key = f"{key}:{unusual_octaves}"
+    return f"{key}:hands{hands_apart}" if hands_apart else key
+
+
+def _with_both_hands(left: list[NoteEvent], hands_apart: int) -> list[NoteEvent]:
+    """The drill doubled ``hands_apart`` semitones higher, in score order."""
+    return [
+        note.model_copy(update={"note_id": f"ref-{2 * index + hand}", "pitch": note.pitch + hand * hands_apart})
+        for index, note in enumerate(left)
+        for hand in (0, 1)
+    ]
 
 
 def _build_timing_metadata(total_duration_ms: float) -> dict:
@@ -147,34 +164,29 @@ def _build_timing_metadata(total_duration_ms: float) -> dict:
 def resolve_pattern_reference(db: Session, match: PatternMatch) -> ReferencePiece:
     """Find or create the ReferencePiece a recognized drill occurrence should score against.
 
-    Reuse comes first and is intentionally lenient on extent: a 4-octave
-    A-major run must land on the existing 6-octave A_major_scale_01 row rather
-    than spawning a per-extent duplicate, so the query below picks the
-    SMALLEST row whose stored extent still covers what was actually played.
-    The unplayed remainder is exactly the partial-play case glocal_align/
-    fine_align already handle for free -- a bad patch or a genuinely unplayed
-    remainder shows up as bounded gap cost against the forced-full-span query,
-    not as a shorter match, and quality is judged only on the chords that
-    actually got a real correspondence (see dtw_aligner.fine_align's comment
-    on match_query_length) -- so nothing downstream needs special-casing for a
-    shorter take of the same drill.
+    The reference spans exactly the octaves played. A longer one would put its
+    unplayed top octave in the middle of the drill, between the way up and the
+    way down, where every note of it counts as missed.
     """
     family = FAMILIES_BY_NAME[match.family]
 
-    existing = db.scalars(
+    same_extent = db.scalars(
         select(ReferencePiece)
         .where(
             ReferencePiece.pattern_family == match.family,
             ReferencePiece.pattern_params["tonic_pc"].as_integer() == match.tonic_pc,
             ReferencePiece.pattern_params["start_pitch"].as_integer() == match.start_pitch,
-            ReferencePiece.pattern_params["octaves"].as_integer() >= match.octaves,
+            ReferencePiece.pattern_params["octaves"].as_integer() == match.octaves,
         )
-        .order_by(ReferencePiece.pattern_params["octaves"].as_integer().asc())
-    ).first()
+    ).all()
+    # Rows older than hands-together drills lack the key; they are single lines.
+    existing = next((row for row in same_extent if row.pattern_params.get("hands_apart", 0) == match.hands_apart), None)
     if existing is not None:
         return existing
 
-    octaves = _clamped_octaves(family, match.start_pitch)
+    # The upper hand is the one that could run off the keyboard.
+    usual_octaves = _clamped_octaves(family, match.start_pitch + match.hands_apart)
+    octaves = match.octaves
     repeat_apex = family.repeat_apex
     # Fresh drills always close on the root (tail_trim=0), unlike the 24
     # legacy hand-authored arp files, which stop one note short of returning
@@ -193,13 +205,26 @@ def resolve_pattern_reference(db: Session, match: PatternMatch) -> ReferencePiec
         repeat_apex=repeat_apex,
         tail_trim=tail_trim,
     )
+    if match.hands_apart:
+        notes = _with_both_hands(notes, match.hands_apart)
     params = pattern_params_for(match, octaves=octaves, repeat_apex=repeat_apex, tail_trim=tail_trim)
-    key_string = _canonical_pattern_key_string(match.family, match.tonic_pc, match.start_pitch)
+    key_string = _canonical_pattern_key_string(
+        match.family,
+        match.tonic_pc,
+        match.start_pitch,
+        unusual_octaves=octaves if octaves != usual_octaves else None,
+        hands_apart=match.hands_apart,
+    )
     file_sha256 = hashlib.sha256(key_string.encode("utf-8")).hexdigest()
     total_duration_ms = notes[-1].onset + notes[-1].duration
 
+    extent = f", {octaves} octaves" if octaves != usual_octaves else ""
+    hands = ", hands together" if match.hands_apart else ""
+    if match.hands_apart > 12:
+        hands += f" {match.hands_apart // 12} octaves apart"
+    title = f"{family.display_name(match.tonic_pc)}{hands} (from {_pitch_name(match.start_pitch)}{extent})"
     reference = ReferencePiece(
-        title=f"{family.display_name(match.tonic_pc)} (from {_pitch_name(match.start_pitch)})",
+        title=title,
         composer="Exercise",
         filename=None,
         file_sha256=file_sha256,
@@ -209,20 +234,23 @@ def resolve_pattern_reference(db: Session, match: PatternMatch) -> ReferencePiec
         pattern_family=match.family,
         pattern_params=params,
     )
-    db.add(reference)
     try:
-        db.flush()
+        # A savepoint, so losing the race below undoes this insert only and
+        # not whatever else the caller has pending (e.g. the practice itself).
+        with db.begin_nested():
+            db.add(reference)
     except IntegrityError:
         # Same drill resolved twice concurrently (or a previous resolve
         # committed between our lookup query and this insert): file_sha256's
         # UNIQUE constraint is the actual idempotency guarantee here, the
         # lookup above is just the fast/common path. Discard our attempted
         # insert and return whichever row actually won.
-        db.rollback()
         return db.scalars(select(ReferencePiece).where(ReferencePiece.file_sha256 == file_sha256)).one()
 
     cluster_by_index = build_reference_clusters(notes)
     for idx, note in enumerate(notes):
+        # Lower and upper note alternate when both hands play.
+        hand = (LEFT_HAND if idx % 2 == 0 else RIGHT_HAND) if match.hands_apart else None
         db.add(
             ReferenceNote(
                 reference_id=reference.id,
@@ -232,6 +260,8 @@ def resolve_pattern_reference(db: Session, match: PatternMatch) -> ReferencePiec
                 duration=note.duration,
                 velocity=note.velocity,
                 cluster_id=cluster_by_index.get(idx),
+                voice=hand,
+                staff=hand,
             )
         )
 

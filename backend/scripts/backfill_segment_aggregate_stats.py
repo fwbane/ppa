@@ -22,7 +22,7 @@ from sqlalchemy import select  # noqa: E402
 from app.db.models import PerformanceNote, ReferenceNote, Segment  # noqa: E402
 from app.db.session import get_session_factory  # noqa: E402
 from app.schemas.note import NoteEvent  # noqa: E402
-from app.services.performance_analyzer import PerformanceAnalyzer  # noqa: E402
+from app.services.performance_analyzer import TAKE_LEVEL_FIELDS, PerformanceAnalyzer  # noqa: E402
 
 
 def _to_note_event(row) -> NoteEvent:
@@ -48,6 +48,9 @@ def _performance_row_to_aligned(row: PerformanceNote):
         duration_error=row.duration_error,
         dynamic_jerkiness=row.dynamic_jerkiness,
         tempo_evenness=row.tempo_evenness,
+        tempo_ratio_delta=row.tempo_ratio_delta,
+        velocity_deviation=row.velocity_deviation,
+        chord_offset=row.chord_offset,
         error_cost=row.error_cost,
     )
 
@@ -67,10 +70,11 @@ def main() -> None:
             ).all()
             aligned_notes = [_performance_row_to_aligned(row) for row in performance_rows]
             reference_notes = [_to_note_event(row) for row in reference_rows]
+            earlier = segment.aggregate_stats or {}
             segment.aggregate_stats = analyzer.aggregate_performance_stats(
                 aligned_notes,
                 reference_notes=reference_notes,
-            ).model_dump()
+            ).model_dump() | {key: earlier[key] for key in TAKE_LEVEL_FIELDS if key in earlier}
         session.commit()
         print("Done.")
     finally:

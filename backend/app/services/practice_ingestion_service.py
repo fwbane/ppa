@@ -22,7 +22,7 @@ from app.repositories.reference_repository import ReferenceRepository
 from app.schemas.note import AggregateStats, AlignedNote, NoteEvent, SegmentBoundary
 from app.services.midi_processor import MidiProcessingError, MidiProcessor
 from app.services.pattern_reference_service import resolve_pattern_reference
-from app.services.performance_analyzer import PerformanceAnalyzer
+from app.services.performance_analyzer import PerformanceAnalyzer, ReferenceLayout
 from app.services.segmentation_service import SegmentationService
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 # overlap by at least this fraction of the shorter segment's duration are
 # treated as the same recognized event -- see consolidate_overlapping_recognitions.
 _CROSS_REFERENCE_OVERLAP_RATIO = 0.8
+
+_MAX_UNMATCHED_EDGE_NOTES = 12
 
 segmentation_service = SegmentationService()
 performance_analyzer = PerformanceAnalyzer()
@@ -55,7 +57,7 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
         for reference in references
         if reference.notes
     ]
-    boundaries = segmentation_service.detect_segments(notes, aligner_library)
+    boundaries = detect_piece_boundaries(notes, aligner_library)
     boundaries.extend(pattern_boundaries(db=db, practice_notes=notes))
     boundaries.sort(key=lambda boundary: (boundary.start_time, -boundary.confidence_score))
     reference_by_id = {reference.id: reference for reference in db.scalars(select(ReferencePiece)).all()}
@@ -103,6 +105,67 @@ def analyze_practice(db: Session, *, practice: PracticeSession, notes: list[Note
         recompute_reference_aggregate_stats(db=db, reference_id=reference_id)
         recompute_reference_note_averages(db=db, reference_id=reference_id)
     return persisted - dropped_segment_count
+
+
+def detect_piece_boundaries(
+    notes: list[NoteEvent],
+    library: list[AlignerReferencePiece],
+) -> list[SegmentBoundary]:
+    """Recognize pieces, ending each take where its playing actually stops.
+
+    A take abandoned halfway tends to be reported as running on into whatever
+    was played next. Each boundary is cut back to its aligned notes, and what
+    was cut off is searched once more as material of its own.
+    """
+    piece_by_id = {piece.reference_id: piece for piece in library}
+    found = segmentation_service.detect_segments(notes, library)
+    result: list[SegmentBoundary] = []
+    leftovers: list[tuple[float, float]] = []
+    for boundary in found:
+        trimmed = _trim_to_aligned(boundary, notes, piece_by_id[boundary.reference_id])
+        result.append(trimmed)
+        if trimmed.start_time > boundary.start_time:
+            leftovers.append((boundary.start_time, trimmed.start_time))
+        if trimmed.end_time < boundary.end_time:
+            next_start = min(
+                (other.start_time for other in found if other.start_time >= boundary.end_time),
+                default=float("inf"),
+            )
+            leftovers.append((trimmed.end_time, next_start))
+
+    for start, end in leftovers:
+        rest = [note for note in notes if start < note.onset < end]
+        for boundary in segmentation_service.detect_segments(rest, library) if rest else []:
+            result.append(_trim_to_aligned(boundary, notes, piece_by_id[boundary.reference_id]))
+    return result
+
+
+def _trim_to_aligned(
+    boundary: SegmentBoundary,
+    notes: list[NoteEvent],
+    piece: AlignerReferencePiece,
+) -> SegmentBoundary:
+    """Cut ``boundary`` at the ends the aligner judged unplayed, if any."""
+    mapping = segmentation_service.align_segment_notes(
+        practice_notes=notes,
+        segment=boundary,
+        reference_notes=piece.notes,
+        reference_title=piece.title,
+        reference_pattern_family=piece.pattern_family,
+    )
+    if not mapping:
+        return boundary
+    aligned = [notes[practice_idx] for practice_idx, _ in mapping]
+    inside = [note.onset for note in notes if boundary.start_time <= note.onset <= boundary.end_time]
+    first, last = min(note.onset for note in aligned), max(note.onset for note in aligned)
+    start, end = boundary.start_time, boundary.end_time
+    # A few unmatched notes at the edge are part of the take (a wrong start, a
+    # closing trill); a longer run of them is something else.
+    if sum(onset < first for onset in inside) > _MAX_UNMATCHED_EDGE_NOTES:
+        start = round(first, 3)
+    if sum(onset > last for onset in inside) > _MAX_UNMATCHED_EDGE_NOTES:
+        end = round(last, 3)
+    return boundary.model_copy(update={"start_time": start, "end_time": max(end, start + 1.0)})
 
 
 INTERRUPTED_BY_RESTART_MESSAGE = "Interrupted by server restart"
@@ -187,6 +250,7 @@ def recompute_and_persist_performance_notes(
         mapping=mapping,
         ornaments=reference_ornaments(db, boundary.reference_id),
     )
+    timing_summary: dict[str, float | None] = {}
     aligned_notes = performance_analyzer.calculate_note_metrics(
         practice_notes=practice_notes,
         reference_notes=reference_notes,
@@ -196,6 +260,8 @@ def recompute_and_persist_performance_notes(
         segment_start=boundary.start_time,
         segment_end=boundary.end_time,
         ornament_map=ornament_map,
+        timing_summary=timing_summary,
+        layout=reference_layout(db, boundary.reference_id),
     )
     # Roll up the aggregate stats once, here, and persist them on the segment
     # -- callers (the practice detail response, the session table, etc.)
@@ -203,7 +269,7 @@ def recompute_and_persist_performance_notes(
     segment.aggregate_stats = performance_analyzer.aggregate_performance_stats(
         aligned_notes,
         reference_notes=reference_notes,
-    ).model_dump()
+    ).model_dump() | timing_summary
     for note in aligned_notes:
         db.add(
             PerformanceNote(
@@ -222,6 +288,8 @@ def recompute_and_persist_performance_notes(
                 dynamic_jerkiness=note.dynamic_jerkiness,
                 tempo_evenness=note.tempo_evenness,
                 tempo_ratio_delta=note.tempo_ratio_delta,
+                velocity_deviation=note.velocity_deviation,
+                chord_offset=note.chord_offset,
                 error_cost=note.error_cost,
             )
         )
@@ -396,13 +464,20 @@ def infer_performed_at(
     *,
     file_created_at: float | None = None,
 ) -> datetime:
-    """Best-effort practice date: browser file mtime, then filename, then file
+    """Best-effort practice date: filename, then browser file mtime, then file
     creation time, then upload time.
+
+    A date written in the filename wins because copying a file, or checking it
+    out of git, resets its mtime.
 
     Upload time (the default if no other source is available/valid) is
     almost never the actual practice date -- it's just when the file
     happened to be uploaded to this app.
     """
+    from_filename = parse_date_from_filename(filename)
+    if from_filename is not None:
+        return from_filename
+
     if client_modified_at:
         try:
             from_mtime = datetime.fromtimestamp(client_modified_at / 1000.0, tz=timezone.utc)
@@ -410,10 +485,6 @@ def infer_performed_at(
             from_mtime = None
         if from_mtime is not None and 1990 <= from_mtime.year <= datetime.now(timezone.utc).year + 1:
             return from_mtime
-
-    from_filename = parse_date_from_filename(filename)
-    if from_filename is not None:
-        return from_filename
 
     if file_created_at:
         try:
@@ -471,6 +542,20 @@ def reference_ornaments(db: Session, reference_id: str) -> dict[int, str]:
     return {int(index): sign for index, sign in rows}
 
 
+def reference_layout(db: Session, reference_id: str) -> ReferenceLayout:
+    """Voices, hands and written arpeggios; empty for references without a score."""
+    rows = db.execute(
+        select(ReferenceNote.note_index, ReferenceNote.voice, ReferenceNote.staff, ReferenceNote.arpeggiated)
+        .where(ReferenceNote.reference_id == reference_id)
+        .where(ReferenceNote.voice.is_not(None))
+    ).all()
+    return ReferenceLayout(
+        voices={index: (staff, voice) for index, voice, staff, _ in rows},
+        staves={index: staff for index, _, staff, _ in rows if staff is not None},
+        arpeggiated=frozenset(index for index, _, _, arpeggiated in rows if arpeggiated),
+    )
+
+
 def match_segment_ornaments(
     *,
     practice_notes: list[NoteEvent],
@@ -513,6 +598,8 @@ def performance_row_to_aligned(row: PerformanceNote) -> AlignedNote:
         dynamic_jerkiness=row.dynamic_jerkiness,
         tempo_evenness=row.tempo_evenness,
         tempo_ratio_delta=row.tempo_ratio_delta,
+        velocity_deviation=row.velocity_deviation,
+        chord_offset=row.chord_offset,
         error_cost=row.error_cost,
     )
 

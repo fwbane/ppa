@@ -14,6 +14,8 @@ const perfNote = (overrides) => ({
   pitch_mismatch_error: 0,
   duration_error: 0,
   dynamic_jerkiness: 0,
+  velocity_deviation: 0,
+  chord_offset: null,
   tempo_evenness: 1,
   cluster_id: null,
   ...overrides,
@@ -90,7 +92,7 @@ describe('colorPerformanceNotes', () => {
     expect(early).not.toBe(late)
   })
 
-  it('evenness mode bands the signed tempo ratio change at 0.01 / 0.02 / 0.05', () => {
+  it('evenness mode bands the signed step deviation at 10 / 20 / 40%', () => {
     const colorFor = (tempo_ratio_delta) =>
       colorPerformanceNotes({
         referenceNotes: [refNote()],
@@ -98,19 +100,19 @@ describe('colorPerformanceNotes', () => {
         vizType: 'evenness',
       }).performanceNotes[0].color
     const steady = colorFor(0)
-    // One value inside each tier: steady, slight, moderate, rapid.
-    const accelerating = [0.008, 0.015, 0.03, 0.06].map(colorFor)
-    const slowing = [-0.008, -0.015, -0.03, -0.06].map(colorFor)
-    expect(accelerating[0]).toBe(steady)
-    expect(slowing[0]).toBe(steady)
-    expect(new Set(accelerating).size).toBe(4)
-    expect(new Set(slowing).size).toBe(4)
+    // One value inside each tier: even, slight, moderate, a lot.
+    const hurried = [0.08, 0.15, 0.3, 0.6].map(colorFor)
+    const dragged = [-0.08, -0.15, -0.3, -0.6].map(colorFor)
+    expect(hurried[0]).toBe(steady)
+    expect(dragged[0]).toBe(steady)
+    expect(new Set(hurried).size).toBe(4)
+    expect(new Set(dragged).size).toBe(4)
     // Same magnitude, opposite direction: different colour in every non-steady tier.
-    for (const tier of [1, 2, 3]) expect(accelerating[tier]).not.toBe(slowing[tier])
+    for (const tier of [1, 2, 3]) expect(hurried[tier]).not.toBe(dragged[tier])
     // Each tier's upper bound is inclusive.
-    expect(colorFor(0.01)).toBe(steady)
-    expect(colorFor(0.02)).toBe(accelerating[1])
-    expect(colorFor(0.05)).toBe(accelerating[2])
+    expect(colorFor(0.1)).toBe(steady)
+    expect(colorFor(0.2)).toBe(hurried[1])
+    expect(colorFor(0.4)).toBe(hurried[2])
   })
 
   it('velocity mode compares each note against the mean of its own note set', () => {
@@ -125,7 +127,7 @@ describe('colorPerformanceNotes', () => {
   })
 
   it('cluster mode leaves unclustered notes visually distinct from an on-time cluster member', () => {
-    const clustered = perfNote({ cluster_id: 1, onset: 0, start_time: 0 })
+    const clustered = perfNote({ cluster_id: 1, chord_offset: 0 })
     const solo = perfNote({ cluster_id: null, ref_note_index: 1, note_id: 'p2' })
     const { performanceNotes } = colorPerformanceNotes({
       referenceNotes: [refNote({ ref_note_index: 0 }), refNote({ ref_note_index: 1, note_index: 1 })],
@@ -135,9 +137,9 @@ describe('colorPerformanceNotes', () => {
     expect(performanceNotes[0].color).not.toBe(performanceNotes[1].color)
   })
 
-  it('dynamics mode shows unmeasured jerkiness as not measured, not as smooth', () => {
-    const smooth = perfNote({ dynamic_jerkiness: 0 })
-    const unmeasured = perfNote({ dynamic_jerkiness: null, ref_note_index: 1, note_id: 'p2' })
+  it('dynamics mode shows unmeasured notes as not measured, not as smooth', () => {
+    const smooth = perfNote({ velocity_deviation: 0 })
+    const unmeasured = perfNote({ velocity_deviation: null, ref_note_index: 1, note_id: 'p2' })
     const { performanceNotes } = colorPerformanceNotes({
       referenceNotes: [refNote({ ref_note_index: 0 }), refNote({ ref_note_index: 1, note_index: 1 })],
       performanceNotes: [smooth, unmeasured],
@@ -145,7 +147,24 @@ describe('colorPerformanceNotes', () => {
     })
     expect(performanceNotes[1].color).not.toBe(performanceNotes[0].color)
     expect(performanceNotes[1].hover_text).toContain('not measured')
-    expect(performanceNotes[0].hover_text).toContain('jerkiness 0.00')
+    expect(performanceNotes[0].hover_text).toContain('0 louder than its line')
+  })
+})
+
+describe('direction wording', () => {
+  const hover = (vizType, overrides) =>
+    colorPerformanceNotes({ referenceNotes: [refNote()], performanceNotes: [perfNote(overrides)], vizType })
+      .performanceNotes[0].hover_text
+
+  it('calls a step shorter than the local tempo hurried and a longer one dragged', () => {
+    expect(hover('evenness', { tempo_ratio_delta: 0.25 })).toContain('hurried (step 25% shorter)')
+    expect(hover('evenness', { tempo_ratio_delta: -0.25 })).toContain('dragged (step 25% longer)')
+  })
+
+  it('says louder or softer, and does not score a rolled chord', () => {
+    expect(hover('dynamics', { velocity_deviation: -12 })).toContain('12 softer')
+    expect(hover('dynamics', { velocity_deviation: 12 })).toContain('12 louder')
+    expect(hover('cluster', { cluster_id: 3, chord_offset: null })).toContain('rolled')
   })
 })
 

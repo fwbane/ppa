@@ -37,7 +37,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--references-dir",
         default=str((BACKEND_ROOT / ".." / "data" / "reference").resolve()),
-        help="Folder of *.mid reference files (default: ../data/reference).",
+        help="Folder of *.mid references; scores are read from the scores folder beside it "
+        "(default: ../data/reference and ../data/scores).",
     )
     parser.add_argument(
         "--performance-dir",

@@ -141,3 +141,30 @@ def test_trill_in_a_practice_is_not_counted_as_extra_notes():
         assert {row.ornament_ref_note_index for row in absorbed} == {trilled.note_index}
         assert all(row.mapped_ref_note_index is None for row in absorbed)
     engine.dispose()
+
+
+def _score_with(parts: str) -> bytes:
+    ids = [f"P{i + 1}" for i in range(parts.count("<part "))]
+    listed = "".join(f'<score-part id="{i}"><part-name>x</part-name></score-part>' for i in ids)
+    return f'<score-partwise version="3.1"><part-list>{listed}</part-list>{parts}</score-partwise>'.encode()
+
+
+def _bar(*notes: str) -> str:
+    return (
+        '<measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>'
+        f'</attributes>{"".join(notes)}</measure>'
+    )
+
+
+def _whole(octave: int, staff: str = "") -> str:
+    return f"<note><pitch><step>C</step><octave>{octave}</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type>{staff}</note>"
+
+
+def test_hands_come_from_staves_or_from_two_parts():
+    staves = _bar(_whole(5, "<staff>1</staff>"), "<backup><duration>4</duration></backup>", _whole(3, "<staff>2</staff>"))
+    one_part = import_score(_score_with(f'<part id="P1">{staves}</part>'))
+    two_parts = import_score(_score_with(f'<part id="P1">{_bar(_whole(5))}</part><part id="P2">{_bar(_whole(3))}</part>'))
+    single_line = import_score(_score_with(f'<part id="P1">{_bar(_whole(5))}</part>'))
+    for score in (one_part, two_parts):
+        assert [(note.pitch, info.staff) for note, info in zip(score.notes, score.info)] == [(48, 2), (72, 1)]
+    assert [info.staff for info in single_line.info] == [None]

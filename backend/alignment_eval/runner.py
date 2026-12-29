@@ -26,6 +26,7 @@ from app.alignment.base import ReferencePiece
 from app.alignment.dtw_aligner import DTWSequenceAligner
 from app.schemas.note import NoteEvent, SegmentBoundary
 from app.services.midi_processor import MidiProcessingError, MidiProcessor
+from app.services.score_import import ScoreImportError, import_score, is_score_filename
 
 # A few real references picked to exercise different material: a polyphonic
 # prelude, a chordal/contrapuntal one, and a monophonic scale (which also
@@ -57,8 +58,12 @@ def _mean(values: list[float]) -> float | None:
 def load_reference_library(
     references_dir: Path,
     notes: list[str] | None = None,
+    scores_dir: Path | None = None,
 ) -> dict[str, ReferencePiece]:
-    """Parse every reference MIDI once, keyed by filename stem.
+    """Parse every reference MIDI and score once, keyed by filename stem.
+
+    ``scores_dir`` holds MusicXML scores and defaults to ``scores`` beside
+    ``references_dir``; a score replaces a MIDI file of the same name.
 
     The stem doubles as ``reference_id`` and ``title`` -- titles drive the
     scale/arp threshold overrides in ``DTWSequenceAligner``, and manifests
@@ -79,6 +84,18 @@ def load_reference_library(
                 notes.append(f"reference library: could not parse {path.name}, skipped ({exc})")
             continue
         library[stem] = ReferencePiece(reference_id=stem, notes=ref_notes, title=stem)
+
+    scores_dir = scores_dir or references_dir.parent / "scores"
+    for path in sorted(scores_dir.glob("*")) if scores_dir.is_dir() else []:
+        if not is_score_filename(path.name):
+            continue
+        try:
+            score = import_score(path.read_bytes())
+        except ScoreImportError as exc:
+            if notes is not None:
+                notes.append(f"reference library: could not parse {path.name}, skipped ({exc})")
+            continue
+        library[path.stem] = ReferencePiece(reference_id=path.stem, notes=score.notes, title=path.stem)
     return library
 
 

@@ -34,7 +34,7 @@ const TREND_METRIC_OPTIONS = [
   { value: 'alignment_cost', label: 'Alignment Cost', formatter: (v) => Number(v).toFixed(4) },
   { value: 'notes_per_second', label: 'Notes/s', formatter: (v) => Number(v).toFixed(2) },
   { value: 'avg_togetherness', label: 'Togetherness', formatter: (v) => Number(v).toFixed(3) },
-  { value: 'avg_dynamic_jerkiness', label: 'Dynamic Jerkiness', formatter: (v) => Number(v).toFixed(3) },
+  { value: 'avg_dynamic_jerkiness', label: 'Dynamic Unevenness (velocity)', formatter: (v) => (Number(v) * 127).toFixed(1) },
 ]
 
 /**

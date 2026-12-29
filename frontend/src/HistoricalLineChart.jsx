@@ -140,6 +140,7 @@ const HistoricalLineChart = ({
         : [0, 100]
     }
     const values = chartData
+      .filter((item) => item[dataKey] != null)
       .map((item) => Number(item[dataKey]))
       .filter((score) => Number.isFinite(score))
     if (!values.length) {
